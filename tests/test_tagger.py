@@ -370,3 +370,25 @@ def test_unmentioned_tags_is_a_loose_word_match():
     text = "A girl with long red hair holds a sword and stands beside a wooden fence."
     tags = parse_tags("1girl, solo, long hair, holding sword, fence, straw hat, looking at viewer, hatsune miku (cosplay), kandrevel")
     assert unmentioned_tags(tags, text, {"solo", "kandrevel"}) == ["straw_hat", "looking_at_viewer"]
+
+
+async def test_sweet_talk_is_given_the_tags_and_the_hint(api, mock_url):
+    await api.put("/api/dataset/settings", json={"caption_opening": "KountKandy, painterly"})
+    (await api.post("/api/run/start", json={})).raise_for_status()
+    await server.state.runner.wait()
+    mine = next(i for i in server.state.project.store.images() if i["rel"] == "c mine.png")
+    await api.put(f"/api/image/{mine['id']}/note", json={"text": "She is holding an ocarina."})
+    requests = mock_url[1].state.mock["requests"]
+
+    async def said():
+        requests.clear()
+        reply = await api.post(f"/api/review/{mine['id']}/chat", json={"messages": [{"role": "user", "content": "Add what the tags say."}]})
+        assert reply.status_code == 200, reply.text
+        chat = next(r["body"] for r in requests if "chat_fields" in json.dumps(r["body"]))
+        return next(part["text"] for part in chat["messages"][1]["content"] if part["type"] == "text")
+
+    first = await said()
+    assert "kept tag" in first and "hints that may be wrong" in first and "holding an ocarina" in first
+    assert "KountKandy, painterly" not in first              # the opening is the app's, not the model's to repeat
+    await api.put("/api/dataset/settings", json={"tags_trusted": True})
+    assert "checked by a person" in await said()

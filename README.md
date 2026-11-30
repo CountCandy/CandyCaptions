@@ -162,6 +162,8 @@ Tags come from the tagger, descriptions from the model, and each is used to chec
 
 - When an image is captioned, its tags are given to the model as hints that may be wrong.
 - Flavor Clash flags a description that disagrees with a tag.
+- Sweet Talk (the review chat) is given the image's tags and hint along with the fields and caption, so you
+  can ask it to add what the tags say.
 - In the Sorting Table, **Tagged, but not found in the caption** lists things the tagger named that the
   description does not seem to mention. It is a rough word match, so some will be covered in other words.
 

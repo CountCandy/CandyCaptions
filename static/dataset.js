@@ -68,7 +68,7 @@
                 h('button', { class: 'quiet', onclick: () => browse(input) }, 'Browse…'),
                 h('button', { onclick: (e) => openFolder(input.value, e.target) }, d.open ? 'Open' : 'Open folder')),
             (d.recent || []).length ? h('div', { class: 'chips', style: 'margin-top:10px' }, h('span', { class: 'hint' }, 'Recent:'),
-                d.recent.map((path) => h('span', { class: 'chip neutral clickable', title: path, onclick: () => openFolder(path) }, path.split(/[\\/]/).slice(-2).join('/')))) : null,
+                d.recent.map((path) => h('span', { class: 'chip neutral clickable', title: path, onclick: () => openFolder(path) }, path.split(/[\\/]/).filter(Boolean).slice(-3).join('/')))) : null,
             d.open ? null : h('div', { class: 'empty' }, 'The jar is empty. Point me at a folder of images.'));
     }
 

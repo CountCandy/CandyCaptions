@@ -19,7 +19,7 @@ from . import signals as sig
 from .client import ModelClient, ModelServerError, Reply, image_part, text_part
 from .dataset import Project
 from .imaging import prepare_data_url
-from .prefills import (caption_fields, compose_messages, field_schema, find_banned, get_prefill,
+from .prefills import (KNOWN_FACTS, caption_fields, compose_messages, field_schema, find_banned, get_prefill,
                        look_messages, parse_fields)
 
 CHECK_SYSTEM = "You verify claims about an image. Answer with one word: yes or no."
@@ -351,7 +351,16 @@ class Captioner:
                    conversation: list[dict[str, str]]) -> dict[str, Any]:
         """One turn of review chat. The conversation holds only this image and the user's messages."""
         form = "\n".join(f"- {f['key']} ({f['name']}): {f['holds']}" for f in self.prefill["fields"])
-        opening = f"Current fields:\n{json.dumps(fields, ensure_ascii=False, indent=1)}\n\nCurrent caption: {caption}"
+        # The caption is shown without the dataset's opening, which the app adds and the model must not echo.
+        opening = (f"Current fields:\n{json.dumps(fields, ensure_ascii=False, indent=1)}"
+                   f"\n\nCurrent caption: {self.project.body(caption)}")
+        # The same tags and hint the look step was given, so "add what the tags say" can be asked for.
+        tags = self.project.read_tags(image)
+        if tags:
+            how = "checked by a person; treat them as facts" if self.snapshot.get("tags_trusted") else "from a tagger; hints that may be wrong"
+            opening += f"\n\nTags for this image ({how}): {tags}"
+        if (image.get("note") or "").strip():
+            opening += "\n\n" + KNOWN_FACTS.format(note=image["note"].strip())
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": CHAT_SYSTEM + "\n\nFields:\n" + form},
             {"role": "user", "content": [image_part(await asyncio.to_thread(self.image_url, image)), text_part(opening)]},

@@ -177,7 +177,7 @@
             h('div', { class: 'row', style: 'align-items:flex-start' },
                 h('img', { src: thumbUrl(image.id), style: 'width:96px; height:96px; object-fit:cover; border-radius:8px' }),
                 h('p', { class: 'grow', style: 'font-size:14px' }, image.caption)),
-            h('p', { class: 'hint' }, 'Say what is wrong and the model does the rewriting. This conversation holds only this image, and closing it discards it.'),
+            h('p', { class: 'hint' }, 'Say what is wrong and the model does the rewriting. It can see the image, the fields, the caption, this image\'s tags and its hint, so you can ask it to "add what the tags say". This conversation holds only this image, and closing it discards it.'),
             log,
             h('div', { class: 'chips' }, QUICK.filter(([label]) => label !== 'Mentions the style' || (image.snapshot && /style/i.test(image.snapshot.prefill)))
                 .map(([label, template]) => h('span', { class: 'chip neutral clickable', onclick: () => { input.value = template; input.focus(); const at = template.indexOf('  '); if (at >= 0) input.setSelectionRange(at + 1, at + 1); } }, label))),
