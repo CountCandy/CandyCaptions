@@ -105,12 +105,14 @@
         const log = h('div', { class: 'chat-log' });
         const input = h('textarea', { rows: 2, placeholder: 'She\'s holding a phone, not a cup, and the scarf is orange.' });
         const ruleSlot = h('div');
+        let starters = null;     // the suggested openers; only useful before the first message
         const names = Object.fromEntries(image.field_defs.map((f) => [f.key, f.name]));
 
         const send = (button) => act(button, async () => {
             const text = input.value.trim();
             if (!text) return;
             messages.push({ role: 'user', content: text });
+            if (starters) { starters.remove(); starters = null; }
             log.append(h('div', { class: 'bubble user' }, text));
             input.value = '';
             const waiting = h('div', { class: 'bubble model hint' }, 'Rewriting…');
@@ -179,7 +181,7 @@
                 h('p', { class: 'grow', style: 'font-size:14px' }, image.caption)),
             h('p', { class: 'hint' }, 'Say what is wrong and the model does the rewriting. It can see the image, the fields, the caption, this image\'s tags and its hint, so you can ask it to "add what the tags say". This conversation holds only this image, and closing it discards it.'),
             log,
-            h('div', { class: 'chips' }, QUICK.filter(([label]) => label !== 'Mentions the style' || (image.snapshot && /style/i.test(image.snapshot.prefill)))
+            starters = h('div', { class: 'chips' }, QUICK.filter(([label]) => label !== 'Mentions the style' || (image.snapshot && /style/i.test(image.snapshot.prefill)))
                 .map(([label, template]) => h('span', { class: 'chip neutral clickable', onclick: () => { input.value = template; input.focus(); const at = template.indexOf('  '); if (at >= 0) input.setSelectionRange(at + 1, at + 1); } }, label))),
             h('div', { class: 'row', style: 'align-items:flex-end' }, h('div', { class: 'grow' }, input), h('button', { onclick: (e) => send(e.target) }, 'Send')),
             ruleSlot), { onclose: () => { chatOpen = false; } });
