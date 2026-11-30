@@ -142,6 +142,10 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             note = "monochrome pencil sketch with rough hatching" if is_gray(image) else "digital illustration with clean line work and flat shading"
             return 200, json.dumps({"style": note}), {}
 
+        if schema_name == "opening_suggestion":
+            return 200, json.dumps({"descriptors": ["Painterly", "soft shading.", "painterly"],
+                                    "tags": ["orange_hair", "made up style tag", "1girl"]}), {}
+
         if lower.startswith("you are given style notes"):
             return 200, "Digital illustration with clean line work and flat shading. Colors are saturated and evenly lit.", {}
 

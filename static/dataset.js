@@ -161,6 +161,9 @@
                     h('label', null, 'Tags never to write', h('span', { class: 'plain' }, 'separated by commas; * stands for anything')),
                     h('textarea', { rows: 3, value: d.settings.tags_never || '', disabled: running, placeholder: 'for a character LoRA, the fixed traits the trigger word should carry: * hair, * eyes', onchange: (e) => saveTagList({ tags_never: e.target.value }) }),
                     h('p', { class: 'hint', style: 'margin-top:4px' }, 'Leaving a trait out of the tags lets the trigger word absorb it. The model cannot strike or change a tag from the first list.'))),
+            h('label', { class: 'check', title: 'Normally the captioner is told the tags are hints that may be wrong. Tick this once you have been through them, and it is told they were checked by a person and that everything they name should end up in the caption\'s fields. It takes effect the next time an image is captioned or regenerated.' },
+                h('input', { type: 'checkbox', checked: !!d.settings.tags_trusted, disabled: running, onchange: (e) => saveTagList({ tags_trusted: e.target.checked }) }),
+                'I have checked the tags', h('span', { class: 'plain' }, 'the captioner relies on them instead of treating them as hints')),
             h('div', { class: 'row' },
                 h('button', { class: 'quiet small', disabled: running || !d.tagged, title: 'Rewrites the tag files that do not follow the lists yet. The old tags stay in each image\'s history.',
                     onclick: (e) => act(e.target, async () => {

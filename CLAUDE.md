@@ -22,6 +22,10 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   app's data folder, never in the dataset.
 - Review chat is the only place a conversation exists, it covers one image, and it is discarded on close.
   Promote-to-rule is the only way information moves between images.
+  Two features summarize across a dataset, and both are started and approved by the user: the Flavor Profile
+  style check, and "Suggest style words" for the caption opening. Neither feeds back into captioning by itself.
+- The caption opening is added by code in `Captioner.compose`. The model never sees or writes it, and
+  comparisons between captions (`Project.body`) leave it out.
 - Every candy name in the UI shows its plain name next to it. Errors say what is wrong in plain words.
 - TagGUI is GPL-3.0: borrow ideas, not code.
 

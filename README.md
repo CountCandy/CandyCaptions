@@ -134,6 +134,42 @@ local tagger folder for offline use.
 Tags help the captioner too: they are given to it as hints, and Flavor Clash flags a caption that disagrees
 with them.
 
+### Trigger words: the tag files and the descriptions
+
+The two files get their trigger words separately, both set in the recipe card (Taste Test or Candy Factory).
+
+- **Trigger word** is the made-up word itself, such as `KountKandy`. The Label Maker puts it first in every
+  tag file. The Character and Concept recipes also use it to name the subject. The Style recipe does not
+  write it into descriptions, because a model asked to weave a word in rewords it or drops it.
+- **Caption opening** is for the descriptions. Whatever you type, such as
+  `KountKandy, painterly and soft shading`, becomes the first sentence of every description. The app adds it
+  after the model has finished, so it is identical on every image, the model never sees it, and the recipe's
+  banned words do not apply to it. It is always kept to one sentence, so BluFlow's
+  `nl_keep_first_sentence` can hold it in place. Same Old Flavor and Two of a Kind ignore it.
+
+**Put it on the existing descriptions** adds the opening to descriptions written earlier, swaps an old
+opening for a new one, or takes it off when the box is empty. A description without it is flagged in the
+Freshness Check.
+
+**Suggest style words** has the Captioner read the Style and medium notes it wrote while captioning this
+dataset and propose the two to four style words most of them share, plus the closest tags. Only tags the
+tagger knows are offered. Nothing changes until you press **Use for the descriptions** or **Use for the tag
+files**, and you can edit the opening afterwards.
+
+### Tags and descriptions together
+
+Tags come from the tagger, descriptions from the model, and each is used to check the other:
+
+- When an image is captioned, its tags are given to the model as hints that may be wrong.
+- Flavor Clash flags a description that disagrees with a tag.
+- In the Sorting Table, **Tagged, but not found in the caption** lists things the tagger named that the
+  description does not seem to mention. It is a rough word match, so some will be covered in other words.
+
+Once you have been through the tags, tick **I have checked the tags** on the Label Maker card. The model is
+then told the tags were checked by a person and that everything they name belongs in the description. It
+takes effect when an image is captioned again: Regenerate one image, or run the batch with existing
+descriptions set to be replaced.
+
 ### Hints
 
 A vision model misreads some images every time: a small figure, an odd pose, an object it does not know.

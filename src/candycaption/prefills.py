@@ -343,7 +343,12 @@ def look_messages(snapshot: dict[str, Any], image_url: str, tags: str, filename:
         "Fields:\n" + form,
         "Reply with one JSON object that has exactly these keys, each a string.",
     ])
-    tag_text = f"Tags from the tagger (hints, may be wrong): {tags}" if tags else "No tags are available for this image."
+    if tags and snapshot.get("tags_trusted"):
+        tag_text = ("Tags for this image, checked by a person. Treat them as facts about what is in the image: "
+                    "everything they name should appear in the field where it belongs. They list contents and "
+                    f"are not a description, so still describe what you see: {tags}")
+    else:
+        tag_text = f"Tags from the tagger (hints, may be wrong): {tags}" if tags else "No tags are available for this image."
     if note.strip():
         tag_text += "\n\n" + KNOWN_FACTS.format(note=note.strip())
     return [

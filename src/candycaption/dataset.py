@@ -30,8 +30,21 @@ HEALTH_CHECKS = {
     "missing_files": ("Missing files", "Unwrapped", "An image without tags or a description trains on less."),
     "too_many_tokens": ("Too many tokens", "Overstuffed", "Tags plus description do not fit in the trainer's caption limit."),
     "stale_caption": ("Old description", "Stale Wrapper", "The image was replaced after its description was written, so the description is about the old image. The next run rewrites it."),
+    "opening_missing": ("Opening missing", "No Bow on Top", "This description does not start with the dataset's caption opening, so the trigger words are not trained with it."),
     "name_clash": ("Name clash", "Mixed-Up Wrappers", "Two images with the same name would share one tag file and one description."),
 }
+
+
+def opening_sentence(text: str) -> str:
+    """Turn what the user typed into exactly one sentence, since the trainer can keep the first sentence in place.
+
+    Sentence-ending marks inside it would split it in two there, so they become commas.
+    """
+    text = " ".join((text or "").split()).rstrip(".!?,; ")
+    if not text:
+        return ""
+    text = re.sub(r"[.!?]+(?=\s)", ",", text)
+    return text + "."
 
 
 class Project:
@@ -79,6 +92,43 @@ class Project:
         replaced_at = (image.get("health") or {}).get("replaced_at")
         path = self.caption_path(image)
         return bool(replaced_at) and path.exists() and path.stat().st_mtime < replaced_at
+
+    # -- the caption opening: trigger words the code puts in front of every description --
+
+    def opening(self) -> str:
+        """The dataset's opening as one sentence ("KountKandy, painterly and soft shading."), or ""."""
+        return opening_sentence(self.store.settings().get("caption_opening") or "")
+
+    def body(self, caption: str) -> str:
+        """The description without its opening: the part the model wrote, and the part worth comparing."""
+        for known in [self.opening()] + list(self.store.get_meta("openings_used") or []):
+            if known and caption.startswith(known):
+                return caption[len(known):].lstrip()
+        return caption
+
+    def with_opening(self, caption: str) -> str:
+        """The description with the current opening in front, replacing any earlier opening."""
+        opening, body = self.opening(), self.body(caption.strip())
+        if not opening:
+            return body
+        used = list(self.store.get_meta("openings_used") or [])
+        if opening not in used:
+            # Remembered so that changing the opening later can find and replace this one.
+            self.store.set_meta("openings_used", (used + [opening])[-20:])
+        return f"{opening} {body}".strip()
+
+    def apply_opening(self) -> int:
+        """Put the current opening on every description that exists (or take the old one off). Returns how many changed."""
+        changed = 0
+        for image in self.store.images():
+            if not self.has_caption(image):
+                continue
+            old = self.read_caption(image)
+            new = self.with_opening(old)
+            if new != old:
+                self.write_caption(image, new, "caption opening applied")
+                changed += 1
+        return changed
 
     def write_caption(self, image: dict[str, Any], text: str, reason: str) -> None:
         """Write <stem>_nl.txt (UTF-8), keeping the previous version in history."""
@@ -241,6 +291,9 @@ class Project:
         missing = [name for name, path in wanted if not path.exists()]
         if missing:
             out.append({"check": "missing_files", "detail": "no " + " or ".join(missing) + " file"})
+        opening = self.opening()
+        if opening and self.has_caption(image) and not self.read_caption(image).startswith(opening):
+            out.append({"check": "opening_missing", "detail": f"does not start with \"{opening}\""})
         if self.caption_is_stale(image):
             out.append({"check": "stale_caption", "detail": "the image was replaced after this description was written"})
         limit = int(app_settings.get("token_limit", 512))

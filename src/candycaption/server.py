@@ -38,7 +38,7 @@ from .runner import Broadcaster, Runner
 from . import similar
 from . import tagger
 from . import style as flavor
-from .signals import combine
+from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from .testbench import promote, request_preview, run_bench, summarize
 from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
@@ -383,6 +383,8 @@ def dataset_payload() -> dict[str, Any]:
         "tagged": sum(1 for i in images if i["has_tags"]),
         "tags_changed": sum(1 for i in all_images if (i.get("tagging") or {}).get("removed") or (i.get("tagging") or {}).get("replaced")),
         "tags_unchecked": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("checked_by")),
+        "opening": proj.opening(),
+        "opening_missing": sum(1 for i in all_images if proj.has_caption(i) and proj.opening() and not proj.read_caption(i).startswith(proj.opening())),
         "tags_stale": sum(1 for i in all_images if (i.get("tagging") or {}).get("stale")),
         "tagger": tagger.status(settings),
         "tag_job": state.tag_job.status() if state.tag_job else None,
@@ -596,6 +598,11 @@ def review_row(proj: Project, image: dict[str, Any], settings: dict[str, Any], n
         "reviewed": bool(image["reviewed"]), "status": image["status"], "error": image["error"],
         "words": len(caption.split()), "tokens": proj.token_count(image, settings, tags, caption),
         "fields": image["fields"], "note": image.get("note") or "", "tagging": image.get("tagging") or None,
+        # Things the tagger named that the caption and fields do not seem to mention.
+        "unmentioned": unmentioned_tags(
+            parse_tags(tags), caption + " " + " ".join(str(v) for v in (image["fields"] or {}).values()),
+            {t.replace(" ", "_").lower() for t in tagger.tag_rules(proj.store.settings())[0]}
+            | set((load_wordlists()["tag_map"].get("absence_skip") or [])) | {"solo"}) if tags and caption else [],
     }
     if detail:
         snapshot = proj.store.snapshot(image["snapshot_id"])
@@ -719,6 +726,84 @@ async def tagger_run(body: dict = Body(default={})):
     state.tag_job.start(scope=scope, check=check)
     await asyncio.sleep(0)
     return state.tag_job.status()
+
+
+@app.post("/api/opening/apply")
+async def opening_apply():
+    """Put the dataset's caption opening on every description that exists, replacing an earlier opening."""
+    proj = project()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    changed = await asyncio.to_thread(proj.apply_opening)
+    return {"changed": changed, "opening": proj.opening()}
+
+
+SUGGEST_SYSTEM = (
+    "You are given style notes written about many images that belong to one training set. Find what most of "
+    "the notes agree on about the style and the medium, and ignore what only a few say. Reply with one JSON object:\n"
+    "- \"descriptors\": two to four short phrases of one to three plain lowercase words each, for the look the "
+    "set shares (for example \"painterly\", \"soft shading\", \"flat colors\"). No subject matter, no artist "
+    "names, no quality words such as \"beautiful\".\n"
+    "- \"tags\": up to six Danbooru-style tags that say the same things (for example \"watercolor (medium)\", "
+    "\"flat color\", \"sketch\"). Only tags you are confident exist."
+)
+SUGGEST_SCHEMA = {
+    "type": "object",
+    "properties": {"descriptors": {"type": "array", "items": {"type": "string"}},
+                   "tags": {"type": "array", "items": {"type": "string"}}},
+    "required": ["descriptors", "tags"], "additionalProperties": False,
+}
+SUGGEST_MIN = 5
+
+
+@app.post("/api/opening/suggest")
+async def opening_suggest():
+    """Have the model propose style words for the caption opening, from this dataset's own style notes.
+
+    Nothing is changed. The proposal comes back for the user to edit, accept or ignore.
+    """
+    proj, settings = project(), load_settings()
+    if not settings.get("model"):
+        raise fail(400, "Pick a Captioner model in the Candy Shop tab first.")
+    notes = [str((i.get("fields") or {}).get("style") or "").strip() for i in proj.store.images()]
+    notes = [n[:240] for n in notes if n and n.lower().strip(". ") not in ("none", "n/a")]
+    if len(notes) < SUGGEST_MIN:
+        raise fail(400, f"This needs the Style and medium notes of at least {SUGGEST_MIN} captioned images, and "
+                        f"there are {len(notes)}. Caption the dataset first; the notes are written during captioning.")
+    step = max(1, len(notes) // 80)
+    sample = notes[::step][:80]
+    snapshot = build_snapshot(proj, settings)
+    client = ModelClient(settings)
+    try:
+        reply = await client.complete(
+            snapshot["model"],
+            [{"role": "system", "content": SUGGEST_SYSTEM},
+             {"role": "user", "content": "\n".join(f"- {n}" for n in sample)}],
+            sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=200, schema=("opening_suggestion", SUGGEST_SCHEMA))
+        start, end = reply.text.find("{"), reply.text.rfind("}")
+        data = json.loads(reply.text[start:end + 1])
+    except ModelServerError as exc:
+        raise fail(502, str(exc)) from exc
+    except ValueError as exc:
+        raise fail(502, "The model's suggestion could not be read. Try again.") from exc
+    finally:
+        await client.close()
+    words = [" ".join(str(d).lower().split()).strip(" .,") for d in (data.get("descriptors") or [])]
+    words = [w for w in dict.fromkeys(words) if w and len(w.split()) <= 4][:4]
+    if not words:
+        raise fail(502, "The model found nothing the style notes agree on.")
+    known = await asyncio.to_thread(tagger.known_tags, settings)
+    asked = [tagger.tidy(" ".join(str(t).lower().split())) for t in (data.get("tags") or [])]
+    asked = [t for t in dict.fromkeys(asked) if t][:6]
+    trigger = (proj.store.settings().get("trigger") or "").strip()
+    phrase = ", ".join(words[:-1]) + (" and " if len(words) > 1 else "") + words[-1]
+    return {
+        "opening": f"{trigger}, {phrase}" if trigger else phrase, "descriptors": words,
+        # Only tags the tagger knows are offered as real tags; the rest are shown as not found.
+        "tags": [t for t in asked if known is None or t in known],
+        "unknown_tags": [t for t in asked if known is not None and t not in known],
+        "tags_checked": known is not None, "based_on": len(notes), "sampled": len(sample),
+    }
 
 
 @app.post("/api/tagger/apply")

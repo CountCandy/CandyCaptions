@@ -36,6 +36,10 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_trigger_first": True,
     "tags_first": "",
     "tags_never": "",
+    # The captioner is told the tags were checked by a person and can be relied on.
+    "tags_trusted": False,
+    # Words the code puts at the start of every description, as one sentence. The model never writes them.
+    "caption_opening": "",
 }
 
 SCHEMA = """

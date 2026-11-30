@@ -52,6 +52,7 @@ def build_snapshot(project: Project, app_settings: dict[str, Any]) -> dict[str, 
         "prefill": copy.deepcopy(get_prefill(ds["prefill_id"])),
         "extra_instructions": ds["extra_instructions"],
         "trigger": ds["trigger"],
+        "tags_trusted": bool(ds.get("tags_trusted")),
         "preset": ds["preset"],
         "sampling": dict(ds["sampling"]),
         "field_checks": ds["field_checks"],
@@ -200,7 +201,9 @@ class Captioner:
             reply = again if not caption else reply
         if not caption:
             raise CaptionError(reply.why_empty() or "The model returned an empty caption.")
-        return caption, time.monotonic() - started
+        # The dataset's opening goes on last, by code: the model never writes it, and the banned-word and
+        # spelling passes above never see it.
+        return self.project.with_opening(caption), time.monotonic() - started
 
     def checkable(self, fields: dict[str, str]) -> list[str]:
         keys = []
@@ -385,7 +388,8 @@ class Captioner:
 def refresh_template(project: Project, app_settings: dict[str, Any]) -> None:
     """Recompute template repetition across the dataset and each image's combined score."""
     images = [i for i in project.store.images() if i["status"] == "done" and i["signals"] is not None]
-    captions = {i["id"]: project.read_caption(i) for i in images}
+    # Without the opening: every caption shares it on purpose, and it must not read as a repeated template.
+    captions = {i["id"]: project.body(project.read_caption(i)) for i in images}
     repeated = sig.template_repetition(captions)
     weights = app_settings.get("score_weights") or {}
     for image in images:

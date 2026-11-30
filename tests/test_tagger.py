@@ -281,3 +281,92 @@ async def test_a_lost_server_ends_the_tag_check_cleanly(api):
     # Nothing was half done, and another job can start.
     assert "mock_wrong" in (api.folder / "c mine.txt").read_text(encoding="utf-8")
     assert server.something_running() is None
+
+
+# -- the caption opening, suggested style words, and checked tags ------------
+
+async def test_the_opening_is_put_on_by_the_app_and_kept_out_of_the_comparisons(api, mock_url):
+    from candycaption.dataset import opening_sentence
+
+    assert opening_sentence("  KountKandy, painterly. Soft shading!  ") == "KountKandy, painterly, Soft shading."
+    assert opening_sentence("") == "" and opening_sentence("KountKandy") == "KountKandy."
+
+    folder, store = api.folder, None
+    await api.put("/api/dataset/settings", json={"trigger": "KountKandy", "caption_opening": "KountKandy, painterly and soft shading"})
+    assert (await api.get("/api/dataset")).json()["opening"] == "KountKandy, painterly and soft shading."
+    assert (await api.post("/api/run/start", json={})).status_code == 200
+    await server.state.runner.wait()
+    proj = server.state.project
+    captions = {p.name: p.read_text(encoding="utf-8").strip() for p in folder.glob("*_nl.txt")}
+    assert len(captions) == 4 and all(c.startswith("KountKandy, painterly and soft shading. ") for c in captions.values())
+    # The model was never shown the opening, and never asked to write it.
+    assert not any("painterly" in json.dumps(r["body"]) for r in mock_url[1].state.mock["requests"])
+    # Sharing it is not "the same template", and not "too alike".
+    images = proj.store.images()
+    assert all(not (i["signals"]["template"]["items"]) for i in images)
+    pairs = (await api.get("/api/similar")).json()["pairs"]
+    assert all("painterly" not in text for p in pairs for text in (p["captions"] or []))
+    assert (await api.get("/api/dataset")).json()["opening_missing"] == 0
+
+    # Changing it swaps the old opening for the new one; it is never stacked.
+    await api.put("/api/dataset/settings", json={"caption_opening": "KountKandy, flat colors"})
+    data = (await api.get("/api/dataset")).json()
+    assert data["opening_missing"] == 4 and any(b["check"] == "opening_missing" for i in data["images"] for b in i["health"])
+    assert (await api.post("/api/opening/apply")).json() == {"changed": 4, "opening": "KountKandy, flat colors."}
+    after = {p.name: p.read_text(encoding="utf-8").strip() for p in folder.glob("*_nl.txt")}
+    assert all(c.startswith("KountKandy, flat colors. ") and "painterly" not in c for c in after.values())
+    assert (await api.post("/api/opening/apply")).json()["changed"] == 0
+
+    # Recomposing keeps one opening, and emptying the box takes it off again.
+    one = next(i for i in proj.store.images() if i["rel"] == "a red.png")
+    again = (await api.put(f"/api/review/{one['id']}/fields", json={"fields": dict(one["fields"], setting="a quiet harbor")})).json()
+    assert again["caption"].count("KountKandy, flat colors.") == 1
+    await api.put("/api/dataset/settings", json={"caption_opening": ""})
+    assert (await api.post("/api/opening/apply")).json()["changed"] == 4
+    assert not any("KountKandy" in p.read_text(encoding="utf-8") for p in folder.glob("*_nl.txt"))
+
+
+async def test_style_words_are_suggested_from_the_dataset_and_only_real_tags_are_offered(api):
+    await api.put("/api/dataset/settings", json={"trigger": "KountKandy"})
+    early = await api.post("/api/opening/suggest")
+    assert early.status_code == 400 and "at least 5 captioned images" in early.json()["detail"]
+    make_image(api.folder / "e more.png", tags="1girl")
+    await api.post("/api/dataset/rescan")
+    assert (await api.post("/api/run/start", json={})).status_code == 200
+    await server.state.runner.wait()
+    reply = await api.post("/api/opening/suggest")
+    assert reply.status_code == 200, reply.text
+    idea = reply.json()
+    # Tidied and de-duplicated, with the trigger word in front. Nothing is applied by asking.
+    assert idea["opening"] == "KountKandy, painterly and soft shading" and idea["based_on"] == 5
+    assert idea["tags"] == ["orange hair", "1girl"] and idea["unknown_tags"] == ["made up style tag"] and idea["tags_checked"]
+    assert (await api.get("/api/dataset")).json()["opening"] == ""
+
+
+async def test_checked_tags_are_given_to_the_captioner_as_facts_and_missed_ones_are_listed(api, mock_url):
+    requests = mock_url[1].state.mock["requests"]
+
+    async def look_text():
+        requests.clear()
+        await api.put("/api/dataset/settings", json={"overwrite": True})
+        (await api.post("/api/run/start", json={})).raise_for_status()
+        await server.state.runner.wait()
+        texts = [json.dumps(r["body"]) for r in requests if "caption_fields" in json.dumps(r["body"])]
+        return next(t for t in texts if "kept tag" in t)
+
+    assert "hints, may be wrong" in await look_text()
+    await api.put("/api/dataset/settings", json={"tags_trusted": True})
+    trusted = await look_text()
+    assert "checked by a person" in trusted and "may be wrong" not in trusted
+
+    mine = next(i for i in server.state.project.store.images() if i["rel"] == "c mine.png")
+    detail = (await api.get(f"/api/review/{mine['id']}")).json()
+    assert "kept_tag" in detail["unmentioned"] and "1girl" not in detail["unmentioned"]
+
+
+def test_unmentioned_tags_is_a_loose_word_match():
+    from candycaption.signals import parse_tags, unmentioned_tags
+
+    text = "A girl with long red hair holds a sword and stands beside a wooden fence."
+    tags = parse_tags("1girl, solo, long hair, holding sword, fence, straw hat, looking at viewer, hatsune miku (cosplay), kandrevel")
+    assert unmentioned_tags(tags, text, {"solo", "kandrevel"}) == ["straw_hat", "looking_at_viewer"]

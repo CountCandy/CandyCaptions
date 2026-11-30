@@ -315,6 +315,8 @@
                     h('label', null, 'Tags', h('span', { class: 'plain' }, d.rel.replace(/\.[^.]+$/, '') + '.txt')),
                     h('textarea', { rows: 3, value: d.tags, onchange: (e) => act(null, () => saveText('tags', e.target.value)) }),
                     tagChanges(d.id, d.tagging, (reply) => refreshFrom(reply)),
+                    (d.unmentioned || []).length ? h('p', { class: 'hint', style: 'margin-top:6px', title: 'A rough word match: the caption may cover some of these in other words. To have the model use the tags, tick "I have checked the tags" in the Pantry\'s Label Maker, then Regenerate.' },
+                        h('b', null, 'Tagged, but not found in the caption: '), d.unmentioned.map((t) => t.replace(/_/g, ' ')).join(', ')) : null,
                     h('div', { class: 'row', style: 'align-items:flex-end; margin-top:12px' }, hint,
                         h('button', {
                             id: 'reviewRegenerate', class: 'quiet', onclick: (e) => act(e.target, async () => {

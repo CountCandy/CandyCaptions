@@ -189,6 +189,16 @@ def status(settings: dict[str, Any]) -> dict[str, Any]:
             "general": float(settings.get("tagger_general", 0.35)), "character": float(settings.get("tagger_character", 0.85))}
 
 
+def known_tags(settings: dict[str, Any]) -> set[str] | None:
+    """Every tag the tagger knows, read from its tag list without loading the model. None if it is not on disk."""
+    folder, _ = tagger_folder(settings)
+    try:
+        with open(folder / TAGS_FILE, newline="", encoding="utf-8") as handle:
+            return {tidy(row["name"]).lower() for row in csv.DictReader(handle) if int(row["category"]) != RATING}
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def get_tagger(settings: dict[str, Any]) -> Tagger:
     """Load the tagger, downloading it the first time. Slow the first time, instant after."""
     folder, source = tagger_folder(settings)
