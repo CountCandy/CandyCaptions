@@ -505,3 +505,21 @@ async def test_doubtful_tags_are_settled_with_yes_or_no(api, mock_url):
     assert split_tags(back["tags"]) == ["1girl", "^_^", "red hair"] and back["tagging"]["added"] == []
     # Tag files with no confidence on record (c mine, d wipe) are checked as before, with no questions asked.
     assert "faint thing" not in (folder / "c mine.txt").read_text(encoding="utf-8")
+
+
+async def test_a_plain_tag_is_dropped_when_a_specific_one_covers_it(api):
+    from candycaption.tagger import arrange, drop_general, tag_rules
+
+    tags = ["1girl", "dress", "blue dress", "hair", "long hair", "hair ornament", "bow", "hair bow", "rainbow", "sky", "Blue_Sky", "eyes"]
+    assert drop_general(tags, set()) == ["1girl", "blue dress", "long hair", "hair ornament", "hair bow", "rainbow", "Blue_Sky", "eyes"]
+    assert drop_general(["dress", "blue dress"], {"dress"}) == ["dress", "blue dress"]       # a first tag is never dropped
+    assert drop_general(["dress", "dress"], set()) == ["dress", "dress"]                     # a tag does not cover itself
+
+    off, on = tag_rules({"tags_never": "hat"}), tag_rules({"tags_never": "hat", "tags_drop_general": True})
+    assert arrange(["hat", "dress", "blue dress"], *off) == ["dress", "blue dress"]
+    assert arrange(["hat", "dress", "blue dress"], *on) == ["blue dress"]
+
+    (api.folder / "c mine.txt").write_text("1girl, dress, blue dress, hair, long hair, kept tag", encoding="utf-8")
+    await api.put("/api/dataset/settings", json={"tags_drop_general": True})
+    assert (await api.post("/api/tagger/apply")).json() == {"changed": 1}
+    assert split_tags((api.folder / "c mine.txt").read_text(encoding="utf-8")) == ["1girl", "blue dress", "long hair", "kept tag"]

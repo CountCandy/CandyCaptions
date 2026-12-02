@@ -63,7 +63,27 @@ def tag_rules(ds: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(tags that always lead the file, patterns for tags that are never written) for this dataset."""
     first = split_tags(ds.get("trigger") or "") if ds.get("tags_trigger_first", True) else []
     first += [t for t in split_tags(ds.get("tags_first") or "") if _same(t) not in {_same(f) for f in first}]
-    return first, split_tags(ds.get("tags_never") or "")
+    never = split_tags(ds.get("tags_never") or "")
+    # Carried in the same list so every place that applies the lists applies this too.
+    return first, never + ([DROP_GENERAL] if ds.get("tags_drop_general") else [])
+
+
+DROP_GENERAL = "<drop the general tag when a specific one is there>"
+
+
+def drop_general(tags: list[str], keep: set[str]) -> list[str]:
+    """Take out a plain tag when a more specific tag that ends in it is in the list too.
+
+    "dress" goes when "blue dress" is there, "hair" when "long hair" is. Only whole words at the end
+    count, so "hair" stays next to "hair ornament" and "bow" stays next to "rainbow".
+    """
+    names = [_same(t) for t in tags]
+    out = []
+    for tag, name in zip(tags, names):
+        covered = name not in keep and any(other != name and other.endswith(" " + name) for other in names)
+        if not covered:
+            out.append(tag)
+    return out
 
 
 def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
@@ -73,6 +93,8 @@ def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
     kept, even when a never pattern would match it.
     """
     lead = {_same(t) for t in first}
+    if DROP_GENERAL in never:
+        tags, never = drop_general(tags, lead), [p for p in never if p != DROP_GENERAL]
     patterns = [_same(p) for p in never]
     out, seen = list(first), set(lead)
     for tag in tags:
@@ -349,7 +371,7 @@ ADD_AT, DROP_AT = 0.75, 0.25               # how much "yes" adds a near-miss, an
 def doubtful_tags(tags: list[str], scores: dict[str, float], bar: float, never: list[str]) -> tuple[list[str], list[str]]:
     """(tags written although the tagger was unsure, tags left out although it nearly wrote them)."""
     have = {_same(t) for t in tags}
-    blocked = [_same(p) for p in never]
+    blocked = [_same(p) for p in never if p != DROP_GENERAL]
     shaky = sorted((abs(float(scores[t]) - bar), t) for t in tags if t in scores and float(scores[t]) < CONFIRM_HIGH)
     missed = sorted((bar - float(s), t) for t, s in scores.items()
                     if CONFIRM_LOW <= float(s) < bar and _same(t) not in have

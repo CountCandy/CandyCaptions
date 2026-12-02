@@ -123,6 +123,9 @@ tags stay in the image's history. The check also works on tag files that came fr
   leads the file.
 - **Tags never to write.** For a character LoRA, list the fixed traits the trigger word should carry, so they
   are left out of the tags. `*` stands for anything: `* hair, * eyes` drops every hair and eye tag.
+- **Drop the plain tag when a specific one is there** leaves out `dress` next to `blue dress`, or `hair`
+  next to `long hair`. Only a whole word at the end counts, so `hair` stays next to `hair ornament`. Leave it
+  off if you want the LoRA to answer to the plain tag on its own as well.
 - **Apply the lists to the tag files now** brings existing files in line after you change a list.
 
 The tagger uses the graphics card. The NVIDIA libraries it needs are installed with the app by `uv sync`
