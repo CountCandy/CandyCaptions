@@ -113,8 +113,15 @@ struck or corrected tag to undo it. If the model wants to change more than half 
 changed and the image is marked for you to check by hand, because that is a model misreading the image, not a
 tagger that bad.
 
-Tag files you already have are never replaced unless you choose **Tag every image again**, and then the old
-tags stay in the image's history. The check also works on tag files that came from another tagger.
+Tag files you already have are never replaced by the tagger unless you choose **Tag every image again**, and
+then the old tags stay in the image's history. They can still be changed in two other ways: the model's
+check strikes and corrects tags in any file it has not checked yet, and the dataset's tag lists are applied
+to every file.
+
+If a dataset comes with tags you trust, tick **Lock the tag files that are already here** before running
+anything. A tag file that exists is then never changed by the tagger, the model's check, the lists or Run
+everything. Images with no tag file still get one, you can still edit tags by hand, and the captioner still
+reads the locked tags as hints.
 
 **This dataset's tag lists**, on the same card, shape every tag file the Label Maker writes or checks:
 

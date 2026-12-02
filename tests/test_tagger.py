@@ -523,3 +523,43 @@ async def test_a_plain_tag_is_dropped_when_a_specific_one_covers_it(api):
     await api.put("/api/dataset/settings", json={"tags_drop_general": True})
     assert (await api.post("/api/tagger/apply")).json() == {"changed": 1}
     assert split_tags((api.folder / "c mine.txt").read_text(encoding="utf-8")) == ["1girl", "blue dress", "long hair", "kept tag"]
+
+
+async def test_locked_tag_files_are_never_changed_by_anything_automatic(api, mock_url, tmp_path):
+    folder = api.folder
+    mine = (folder / "c mine.txt").read_bytes()          # has tags the model's check would strike and correct
+    wipe = (folder / "d wipe.txt").read_bytes()
+    await api.put("/api/dataset/settings", json={"tags_locked": True, "trigger": "KountKandy", "tags_never": "kept tag",
+                                                 "tags_drop_general": True, "auto": {"confirm_tags": True}})
+    untouched = lambda: (folder / "c mine.txt").read_bytes() == mine and (folder / "d wipe.txt").read_bytes() == wipe
+
+    # Tagging with the check: the two images with no tag file get one, lists and all. Yours are not opened for writing.
+    job = await run_tagger(api, scope="missing", check=True)
+    assert job["state"] == "done" and job["written"] == 2 and job["step_total"] == 2      # only the two new files were checked
+    assert (folder / "a red.txt").read_text(encoding="utf-8").startswith("KountKandy, 1girl") and untouched()
+
+    # "Tag every image again" and a check on its own change nothing of yours either, and say why.
+    job = await run_tagger(api, scope="all", check=False)
+    assert job["written"] == 0 and "locked" in job["note"] and untouched()
+    job = await run_tagger(api, scope="none", check=True)
+    assert job["step_total"] == 0 and untouched()
+    refused = await api.post("/api/tagger/apply")
+    assert refused.status_code == 409 and "locked" in refused.json()["detail"] and untouched()
+
+    # Recording confidence is allowed: it writes to the app's own data, never to a tag file.
+    job = await run_tagger(api, scope="scores")
+    assert job["written"] == 2 and untouched()
+
+    # Run everything: same promise.
+    save_settings(dict(server.load_settings()))
+    (await api.post("/api/autopilot/start")).raise_for_status()
+    await server.state.auto_run.wait()
+    assert server.state.auto_run.status()["state"] == "done" and untouched()
+    assert len(list(folder.glob("*_nl.txt"))) == 4      # and the captions were still written, with your tags as hints
+
+    # Your own edits still go through, and unlocking brings the automatic steps back.
+    row = next(i for i in server.state.project.store.images() if i["rel"] == "d wipe.png")
+    await api.put(f"/api/review/{row['id']}/tags", json={"text": "1girl, hat, by hand"})
+    assert (folder / "d wipe.txt").read_text(encoding="utf-8").strip() == "1girl, hat, by hand"
+    await api.put("/api/dataset/settings", json={"tags_locked": False})
+    assert (await api.post("/api/tagger/apply")).json()["changed"] >= 1 and not untouched()

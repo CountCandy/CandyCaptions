@@ -392,6 +392,7 @@ def dataset_payload() -> dict[str, Any]:
         "opening": proj.opening(),
         "opening_missing": sum(1 for i in all_images if proj.has_caption(i) and proj.opening() and not proj.read_caption(i).startswith(proj.opening())),
         "tags_unscored": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("scores")),
+        "tags_locked": bool(proj.store.settings().get("tags_locked")),
         "tags_stale": sum(1 for i in all_images if (i.get("tagging") or {}).get("stale")),
         "report": auto_report(proj),
         "auto_run": state.auto_run.status() if state.auto_run else None,
@@ -939,6 +940,9 @@ async def tagger_apply():
     proj = project()
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
+    if proj.store.settings().get("tags_locked"):
+        raise fail(409, "This dataset's tag files are locked, so the lists were not applied. Untick \"Lock the tag files "
+                        "that are already here\" on the Label Maker card first.")
     changed = await asyncio.to_thread(tagger.apply_rules, proj)
     if changed:
         await asyncio.to_thread(refresh_tag_signals, proj, load_settings(), load_wordlists())

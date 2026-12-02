@@ -151,6 +151,10 @@
                     }) }, 'Make the labels')),
             line ? h('p', { id: 'tagLine', class: job.state === 'failed' ? 'notice' : 'hint', style: 'margin-top:10px' }, line) : h('p', { id: 'tagLine', class: 'hint', style: 'margin-top:10px' }),
             job.note ? h('p', { class: 'notice', style: 'margin-top:6px' }, job.note) : null,
+            h('label', { class: 'check', style: 'margin-top:12px', title: 'For a dataset that already has tags you trust. With this on, a tag file that exists is never changed by anything automatic: not re-tagged, not edited by the model\'s check, not rewritten by the lists below. Images with no tag file still get one, and you can still edit tags by hand in the Sorting Table. Recording how sure the tagger is stays allowed, because it changes no file.' },
+                h('input', { type: 'checkbox', checked: !!d.settings.tags_locked, disabled: running, onchange: (e) => act(null, async () => { await saveTagList({ tags_locked: e.target.checked }); d.tags_locked = e.target.checked; render(); }) }),
+                '🔒 Lock the tag files that are already here', h('span', { class: 'plain' }, 'the tagger, the model\'s check and the lists leave them untouched')),
+            d.tags_locked ? h('p', { class: 'hint', style: 'margin:2px 0 0 26px' }, `Locked: the ${d.tagged} existing tag file${d.tagged === 1 ? ' is' : 's are'} safe from the Label Maker and from Run everything. Only images with no tag file are tagged.`) : null,
             h('h3', { style: 'margin-top:16px' }, 'This dataset\'s tag lists', h('span', { class: 'plain' }, 'applied to every tag file the Label Maker writes or checks')),
             h('div', { class: 'grid2' },
                 h('div', { class: 'field' },
@@ -170,7 +174,7 @@
                 h('input', { type: 'checkbox', checked: !!d.settings.tags_trusted, disabled: running, onchange: (e) => saveTagList({ tags_trusted: e.target.checked }) }),
                 'I have checked the tags', h('span', { class: 'plain' }, 'the captioner relies on them instead of treating them as hints')),
             h('div', { class: 'row' },
-                h('button', { class: 'quiet small', disabled: running || !d.tagged, title: 'Rewrites the tag files that do not follow the lists yet. The old tags stay in each image\'s history.',
+                h('button', { class: 'quiet small', disabled: running || !d.tagged || d.tags_locked, title: d.tags_locked ? 'The tag files are locked. Untick the lock above to apply the lists.' : 'Rewrites the tag files that do not follow the lists yet. The old tags stay in each image\'s history.',
                     onclick: (e) => act(e.target, async () => {
                         const result = await api('/api/tagger/apply', 'POST');
                         toast(result.changed ? `${result.changed} tag file${result.changed === 1 ? '' : 's'} brought in line with the lists.` : 'Every tag file already follows the lists.');

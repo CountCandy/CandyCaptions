@@ -106,12 +106,16 @@ def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
     return out
 
 
-def apply_rules(project: Project) -> int:
-    """Bring every existing tag file in line with the dataset's lists. Returns how many files changed."""
+def apply_rules(project: Project, only: set[int] | None = None) -> int:
+    """Bring tag files in line with the dataset's lists. Returns how many files changed.
+
+    `only` limits it to those images. With the dataset's tag files locked, that is the images the Label
+    Maker has just tagged, so a file that was already there is left exactly as it was.
+    """
     first, never = tag_rules(project.store.settings())
     changed = 0
     for image in project.store.images():
-        if not project.tags_path(image).exists():
+        if not project.tags_path(image).exists() or (only is not None and image["id"] not in only):
             continue
         old = split_tags(project.read_tags(image))
         new = arrange(old, first, never)
@@ -481,12 +485,17 @@ class TagJob:
         images = self._images()
         # "missing" also takes an image whose picture was replaced after it was tagged: those tags describe the old one.
         measure_only = scope == "scores"
+        locked = bool(ds.get("tags_locked"))
+        if locked and scope == "all":
+            scope = "missing"          # "tag every image again" would replace the very files the lock protects
+            self.note = "Your tag files are locked, so only images with no tag file were tagged."
         if measure_only:
             # Tag files that are already there, whoever wrote them, and that have no confidence on record yet.
             to_tag, check = [i for i in images if project.tags_path(i).exists() and not (i.get("tagging") or {}).get("scores")], False
         else:
+            # A locked tag file is never replaced, not even one whose picture has since been swapped.
             to_tag = [] if scope == "none" else [i for i in images if scope == "all" or not project.tags_path(i).exists()
-                                                 or (i.get("tagging") or {}).get("stale")]
+                                                 or (not locked and (i.get("tagging") or {}).get("stale"))]
         confirm = bool(check and not measure_only and auto_settings(ds)["confirm_tags"])
         self.steps = (1 if to_tag else 0) + (1 if check else 0)
         self.step_number = 0
@@ -527,10 +536,11 @@ class TagJob:
                     self.step_done += 1
                     self._tell()
             # Tag files from elsewhere follow the dataset's lists too, before the model looks at them.
+            fresh = {i["id"] for i in to_tag}
             if not measure_only:
-                await asyncio.to_thread(apply_rules, project)
+                await asyncio.to_thread(apply_rules, project, fresh if locked else None)
             if check and not self._stop:
-                await self._check(scope, {i["id"] for i in to_tag}, vocabulary, background, confirm, general)
+                await self._check(scope, fresh, vocabulary, background, confirm, general, only_fresh=locked)
             parts = []
             if measure_only:
                 parts.append(f"confidence recorded for {self.written} image{'s' if self.written != 1 else ''}; no tag file was changed")
@@ -558,7 +568,7 @@ class TagJob:
             self._tell()
 
     async def _check(self, scope: str, just_tagged: set[int], vocabulary: set[str] | None, background: str,
-                     confirm: bool = False, bar: float = 0.35) -> None:
+                     confirm: bool = False, bar: float = 0.35, only_fresh: bool = False) -> None:
         project, store = self.project, self.project.store
         snapshot = build_snapshot(project, self.app)
         if not snapshot["model"]:
@@ -574,7 +584,8 @@ class TagJob:
             if not project.tags_path(image).exists():
                 continue
             # Everything just tagged, and every tag file the model has not looked at yet (yours included).
-            if image["id"] in just_tagged or not (image.get("tagging") or {}).get("checked_by"):
+            # With the tag files locked, only the ones written in this run are the model's to change.
+            if image["id"] in just_tagged or (not only_fresh and not (image.get("tagging") or {}).get("checked_by")):
                 todo.append(image)
         self.step, self.step_done, self.step_total = "The model is checking the tags", 0, len(todo)
         self.step_number += 1
