@@ -146,6 +146,61 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
                          "text", "signature", "background"],
         "people_tag": "no_humans",
         "attributes_version": 2,
+        # Which field a tag most likely belongs to, so the captioner is shown its tags sorted. The first
+        # entry with a matching pattern wins; * stands for anything. A tag that matches nothing goes under "Other".
+        "tag_groups": [
+            {"field": "subjects", "patterns": ["1girl", "1boy", "1other", "?girls", "?boys", "6+girls", "6+boys", "multiple_*", "solo",
+                                               "solo_focus", "no_humans", "cat", "dog", "bird", "horse", "fish", "rabbit", "fox", "dragon",
+                                               "animal", "robot", "monster", "creature"]},
+            {"field": "quality", "patterns": ["watermark", "signature", "artist_name", "web_address", "jpeg_artifacts", "border", "*_border",
+                                              "letterboxed", "pillarboxed", "blurry", "lowres", "scan*", "dated", "username", "logo"]},
+            {"field": "style", "patterns": ["monochrome", "greyscale", "sketch", "lineart", "traditional_media", "*_(medium)", "pixel_art",
+                                            "chibi", "realistic", "flat_color", "painterly", "comic", "4koma", "spot_color", "limited_palette",
+                                            "sepia", "cel_shading", "3d", "photo*", "official_art", "retro_artstyle", "*_style"]},
+            {"field": "text", "patterns": ["*_text", "text_focus", "speech_bubble", "thought_bubble", "sound_effects", "character_name", "copyright_name"]},
+            {"field": "camera", "patterns": ["full_body", "upper_body", "lower_body", "cowboy_shot", "portrait", "close-up", "from_*", "dutch_angle",
+                                             "pov", "profile", "straight-on", "wide_shot", "very_wide_shot", "*_focus", "depth_of_field",
+                                             "fisheye", "perspective", "foreshortening", "cropped_*", "out_of_frame", "head_out_of_frame"]},
+            {"field": "lighting", "patterns": ["day", "night", "sunset", "sunrise", "twilight", "dusk", "dawn", "evening", "sunlight", "moonlight",
+                                               "backlighting", "sidelighting", "lens_flare", "light_rays", "shadow", "dappled_sunlight",
+                                               "dark", "glowing", "*_lighting", "rain", "snowing", "fog", "sunbeam"]},
+            {"field": "setting", "patterns": ["indoors", "outdoors", "*_background", "background", "sky", "*_sky", "cloud", "clouds", "cloudy_sky",
+                                              "tree", "grass", "forest", "nature", "mountain", "water", "ocean", "sea", "beach", "river", "lake",
+                                              "field", "garden", "city", "cityscape", "street", "building", "house", "room", "bedroom",
+                                              "kitchen", "classroom", "library", "window", "door", "wall", "floor", "bed", "chair", "table",
+                                              "desk", "couch", "fence", "bridge", "road", "stairs", "snow", "moon", "sun", "star_(sky)",
+                                              "scenery", "landscape", "ruins", "castle", "shrine", "train*", "plant", "potted_plant", "bush"]},
+            {"field": "expression", "patterns": ["smile", "grin", "blush", "frown", "open_mouth", "closed_mouth", "closed_eyes", "one_eye_closed",
+                                                 "half-closed_eyes", "looking_*", "expressionless", "tears", "crying", "angry", "sad", "happy",
+                                                 "surprised", "embarrassed", "tongue", "tongue_out", "teeth", "fang", "fangs", "pout", "smirk",
+                                                 "light_smile", "laughing", ":d", ":o", ":3", ";)", "^_^", ">_<", "parted_lips", "eye_contact",
+                                                 "serious", "nervous", "sleepy", "wince", "sweat", "sweatdrop"]},
+            {"field": "action", "patterns": ["sitting", "standing", "lying", "on_back", "on_side", "on_stomach", "kneeling", "squatting", "walking",
+                                             "running", "jumping", "leaning*", "holding", "holding_*", "arm_*", "arms_*", "hand_*", "hands_*",
+                                             "leg_*", "legs_*", "pointing", "waving", "reaching", "eating", "drinking", "reading", "writing",
+                                             "sleeping", "dancing", "flying", "floating", "fighting", "hug", "hugging", "carrying", "riding",
+                                             "playing_*", "crossed_arms", "crossed_legs", "outstretched_*", "v", "peace_sign", "salute",
+                                             "stretching", "seiza", "wariza", "indian_style", "head_tilt", "*_pose", "wading", "swimming"]},
+            {"field": "clothing", "patterns": ["hair_ornament", "hair_ribbon", "hair_bow", "hair_flower", "hairclip", "hairband", "hairpin", "scrunchie",
+                                               "*_shirt", "shirt", "*_dress", "dress", "*_skirt", "skirt", "*_jacket", "jacket", "*_coat", "coat",
+                                               "*_pants", "pants", "*_shorts", "shorts", "*_hat", "hat", "*_gloves", "gloves", "*_boots", "boots",
+                                               "*_shoes", "shoes", "*_footwear", "*_socks", "socks", "*_legwear", "thighhighs", "pantyhose",
+                                               "kneehighs", "*_ribbon", "ribbon", "*_bow", "bow", "bowtie", "*_bowtie", "*_scarf", "scarf",
+                                               "*_necktie", "necktie", "*_uniform", "uniform", "serafuku", "kimono", "*_kimono", "yukata",
+                                               "*_sweater", "sweater", "hoodie", "*_hoodie", "cardigan", "*_cardigan", "vest", "*_vest", "cape",
+                                               "*_cape", "cloak", "armor", "*_armor", "apron", "*_apron", "glasses", "*_glasses", "sunglasses",
+                                               "jewelry", "earrings", "necklace", "bracelet", "ring", "choker", "*_choker", "collar", "*_collar",
+                                               "belt", "*_belt", "bag", "backpack", "*_sleeves", "sleeveless", "hood", "hood_up", "hood_down",
+                                               "mask", "*_mask", "headphones", "crown", "tiara", "helmet", "beret", "*_headwear", "sandals",
+                                               "sneakers", "barefoot", "suit", "*_suit", "robe", "overalls", "leotard", "bodysuit", "swimsuit",
+                                               "*_swimsuit", "frills", "lace", "*_trim", "buttons", "zipper", "pocket", "tattoo", "nail_polish"]},
+            {"field": "appearance", "patterns": ["*_hair", "hair_*", "*_eyes", "*_eyebrows", "eyelashes", "*_skin", "*_ears", "animal_ears",
+                                                 "*_tail", "tail", "*_horns", "horns", "*_wings", "wings", "bangs", "*_bangs", "ponytail",
+                                                 "*_ponytail", "twintails", "*_twintails", "braid", "*_braid", "twin_braids", "ahoge", "hair_bun",
+                                                 "double_bun", "sidelocks", "freckles", "mole", "mole_*", "beard", "mustache", "facial_hair",
+                                                 "scar", "*_scar", "muscular", "*_nails", "*_lips", "makeup", "lipstick", "eyeshadow", "heterochromia",
+                                                 "pointy_ears", "elf", "halo", "aged_*", "child", "old", "tall", "petite", "pale_skin", "tan", "dark_skin"]},
+        ],
         # Booru color words that are not in the colors list under the same spelling.
         "color_aliases": {"blonde": "yellow", "grey": "gray", "silver": "gray", "aqua": "aqua", "light_brown": "brown",
                            "dark_blue": "blue", "light_blue": "blue", "dark_green": "green", "light_purple": "purple"},
@@ -178,7 +233,7 @@ def load_wordlists() -> dict[str, Any]:
         saved["tag_map"]["color_aliases"] = saved["tag_map"].pop("colour_aliases")
     # Lists saved before Flavor Clash was widened get the new parts. Entries already there are left as they are.
     default = DEFAULT_WORDLISTS["tag_map"]
-    for key in ("opposites", "absence_skip", "people_tag"):
+    for key in ("opposites", "absence_skip", "people_tag", "tag_groups"):
         if key not in saved["tag_map"]:
             saved["tag_map"][key] = copy.deepcopy(default[key])
     if saved["tag_map"].get("attributes_version", 1) < 2:

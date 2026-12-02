@@ -27,7 +27,9 @@ from .client import ModelClient, ModelServerError, image_part, text_part
 from .config import data_dir
 from .dataset import Project
 from .imaging import prepare_data_url, upright_filled
+from .autopilot import auto_settings
 from .pipeline import build_snapshot, refresh_tag_signals
+from .signals import yes_probability
 from .prefills import KNOWN_FACTS
 
 logger = logging.getLogger(__name__)
@@ -61,7 +63,27 @@ def tag_rules(ds: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(tags that always lead the file, patterns for tags that are never written) for this dataset."""
     first = split_tags(ds.get("trigger") or "") if ds.get("tags_trigger_first", True) else []
     first += [t for t in split_tags(ds.get("tags_first") or "") if _same(t) not in {_same(f) for f in first}]
-    return first, split_tags(ds.get("tags_never") or "")
+    never = split_tags(ds.get("tags_never") or "")
+    # Carried in the same list so every place that applies the lists applies this too.
+    return first, never + ([DROP_GENERAL] if ds.get("tags_drop_general") else [])
+
+
+DROP_GENERAL = "<drop the general tag when a specific one is there>"
+
+
+def drop_general(tags: list[str], keep: set[str]) -> list[str]:
+    """Take out a plain tag when a more specific tag that ends in it is in the list too.
+
+    "dress" goes when "blue dress" is there, "hair" when "long hair" is. Only whole words at the end
+    count, so "hair" stays next to "hair ornament" and "bow" stays next to "rainbow".
+    """
+    names = [_same(t) for t in tags]
+    out = []
+    for tag, name in zip(tags, names):
+        covered = name not in keep and any(other != name and other.endswith(" " + name) for other in names)
+        if not covered:
+            out.append(tag)
+    return out
 
 
 def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
@@ -71,6 +93,8 @@ def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
     kept, even when a never pattern would match it.
     """
     lead = {_same(t) for t in first}
+    if DROP_GENERAL in never:
+        tags, never = drop_general(tags, lead), [p for p in never if p != DROP_GENERAL]
     patterns = [_same(p) for p in never]
     out, seen = list(first), set(lead)
     for tag in tags:
@@ -82,12 +106,16 @@ def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
     return out
 
 
-def apply_rules(project: Project) -> int:
-    """Bring every existing tag file in line with the dataset's lists. Returns how many files changed."""
+def apply_rules(project: Project, only: set[int] | None = None) -> int:
+    """Bring tag files in line with the dataset's lists. Returns how many files changed.
+
+    `only` limits it to those images. With the dataset's tag files locked, that is the images the Label
+    Maker has just tagged, so a file that was already there is left exactly as it was.
+    """
     first, never = tag_rules(project.store.settings())
     changed = 0
     for image in project.store.images():
-        if not project.tags_path(image).exists():
+        if not project.tags_path(image).exists() or (only is not None and image["id"] not in only):
             continue
         old = split_tags(project.read_tags(image))
         new = arrange(old, first, never)
@@ -151,8 +179,11 @@ class Tagger:
             scores = self.session.run(None, {self.input_name: self._prepare(path, background)})[0][0]
         found: list[tuple[int, float, str]] = []
         rating, rating_score = "", -1.0
+        seen: dict[str, float] = {}       # every tag the tagger gave any real weight, kept and not
         for name, category, score in zip(self.names, self.categories, scores):
             score = float(score)
+            if category != RATING and score >= 0.05:
+                seen[name] = round(score, 3)
             if category == RATING:
                 if score > rating_score:
                     rating, rating_score = name, score
@@ -161,7 +192,11 @@ class Tagger:
             elif category == GENERAL and score >= general:
                 found.append((1, -score, name))
         found.sort()
-        return {"tags": [name for _, _, name in found], "scores": {name: round(-s, 3) for _, s, name in found}, "rating": rating}
+        # "seen" is capped: it is kept with the image so a tag's confidence can be shown later, even for
+        # tag files that were written before, or by, something else.
+        top = dict(sorted(seen.items(), key=lambda item: -item[1])[:200])
+        return {"tags": [name for _, _, name in found], "scores": {name: round(-s, 3) for _, s, name in found},
+                "seen": top, "rating": rating}
 
 
 _loaded: dict[tuple[str, str, str], Tagger] = {}
@@ -187,6 +222,16 @@ def status(settings: dict[str, Any]) -> dict[str, Any]:
             # Known only once the tagger has been loaded: which of the two it is really running on.
             "device": loaded.device if loaded else None, "source": source, "folder": str(folder), "local": bool((settings.get("tagger_path") or "").strip()),
             "general": float(settings.get("tagger_general", 0.35)), "character": float(settings.get("tagger_character", 0.85))}
+
+
+def known_tags(settings: dict[str, Any]) -> set[str] | None:
+    """Every tag the tagger knows, read from its tag list without loading the model. None if it is not on disk."""
+    folder, _ = tagger_folder(settings)
+    try:
+        with open(folder / TAGS_FILE, newline="", encoding="utf-8") as handle:
+            return {tidy(row["name"]).lower() for row in csv.DictReader(handle) if int(row["category"]) != RATING}
+    except (OSError, KeyError, ValueError):
+        return None
 
 
 def get_tagger(settings: dict[str, Any]) -> Tagger:
@@ -248,8 +293,12 @@ def check_schema(tags: list[str]) -> dict[str, Any]:
     }
 
 
-def check_messages(tags: list[str], image_url: str, note: str = "") -> list[dict[str, Any]]:
+def check_messages(tags: list[str], image_url: str, note: str = "", scores: dict[str, float] | None = None) -> list[dict[str, Any]]:
     text = "Tags to check: " + ", ".join(tags)
+    # Where the tagger itself was unsure is where its mistakes are, so the model is pointed there.
+    doubtful = sorted(((float(scores[t]), t) for t in tags if scores and t in scores and float(scores[t]) < 0.6))[:12]
+    if doubtful:
+        text += "\nThe tagger was least sure about: " + ", ".join(f"{t} ({round(s * 100)}%)" for s, t in doubtful) + "."
     if note.strip():
         text += "\n\n" + KNOWN_FACTS.format(note=note.strip())
     return [{"role": "system", "content": CHECK_SYSTEM},
@@ -305,10 +354,10 @@ def apply_check(tags: list[str], reply: str, protected: set[str], vocabulary: se
 
 
 async def check_tags(client: ModelClient, snapshot: dict[str, Any], image_url: str, tags: list[str], note: str,
-                     protected: set[str], vocabulary: set[str] | None) -> dict[str, Any]:
+                     protected: set[str], vocabulary: set[str] | None, scores: dict[str, float] | None = None) -> dict[str, Any]:
     """One request with one image: which of these tags are clearly wrong?"""
     reply = await client.complete(
-        snapshot["model"], check_messages(tags, image_url, note),
+        snapshot["model"], check_messages(tags, image_url, note, scores),
         sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=120 + 12 * len(tags),
         schema=("tag_check", check_schema(tags)), think=True)
     if not reply.text:
@@ -316,10 +365,59 @@ async def check_tags(client: ModelClient, snapshot: dict[str, Any], image_url: s
     return apply_check(tags, reply.text, protected, vocabulary)
 
 
+CONFIRM_SYSTEM = ("You answer one question about one image with a single word: yes or no. Say yes only when the "
+                  "image clearly shows it.")
+CONFIRM_LOW, CONFIRM_HIGH = 0.20, 0.50     # the tagger's doubtful band: below its bar but close, or only just over it
+CONFIRM_MOST = 12                          # questions per image, the ones nearest the bar first
+ADD_AT, DROP_AT = 0.75, 0.25               # how much "yes" adds a near-miss, and how little drops a written tag
+
+
+def doubtful_tags(tags: list[str], scores: dict[str, float], bar: float, never: list[str]) -> tuple[list[str], list[str]]:
+    """(tags written although the tagger was unsure, tags left out although it nearly wrote them)."""
+    have = {_same(t) for t in tags}
+    blocked = [_same(p) for p in never if p != DROP_GENERAL]
+    shaky = sorted((abs(float(scores[t]) - bar), t) for t in tags if t in scores and float(scores[t]) < CONFIRM_HIGH)
+    missed = sorted((bar - float(s), t) for t, s in scores.items()
+                    if CONFIRM_LOW <= float(s) < bar and _same(t) not in have
+                    and not any(fnmatch.fnmatchcase(_same(t), pattern) for pattern in blocked))
+    picked = sorted([(d, "w", t) for d, t in shaky] + [(d, "m", t) for d, t in missed])[:CONFIRM_MOST]
+    return [t for _, kind, t in picked if kind == "w"], [t for _, kind, t in picked if kind == "m"]
+
+
+async def confirm_tags(client: ModelClient, snapshot: dict[str, Any], image_url: str, tags: list[str],
+                       scores: dict[str, float], bar: float, protected: set[str], never: list[str]) -> dict[str, Any]:
+    """Ask yes or no about each doubtful tag. Returns {"tags", "added", "removed"}.
+
+    The model can only confirm a real tag the tagger already half saw, or reject one it only just wrote;
+    it never comes up with a tag of its own.
+    """
+    shaky, missed = doubtful_tags(tags, scores, bar, never)
+    guarded = {_same(t) for t in protected}
+
+    async def ask(tag: str) -> float:
+        question = f"Does the tag \"{tag}\" correctly describe something visible in this image? Answer yes or no."
+        reply = await client.complete(
+            snapshot["model"],
+            [{"role": "system", "content": CONFIRM_SYSTEM}, {"role": "user", "content": [image_part(image_url), text_part(question)]}],
+            sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=4, want_logprobs=True, top_logprobs=10)
+        return yes_probability(reply.text, reply.tokens)[0]
+
+    asked = [t for t in shaky if _same(t) not in guarded] + missed
+    answers = dict(zip(asked, await asyncio.gather(*(ask(t) for t in asked)))) if asked else {}
+    removed = [t for t in shaky if t in answers and answers[t] <= DROP_AT]
+    added = [t for t in missed if answers[t] >= ADD_AT]
+    kept = [t for t in tags if t not in removed] + added
+    return {"tags": kept, "added": added, "removed": removed}
+
+
 def undo_change(project: Project, image: dict[str, Any], tag: str) -> None:
-    """Put back a tag the model removed, or the original of one it replaced."""
+    """Put back a tag the model removed, the original of one it replaced, or take out one it added."""
     record = dict(image.get("tagging") or {})
     tags = split_tags(project.read_tags(image))
+    if tag in (record.get("added") or []):
+        project.write_tags(image, ", ".join(t for t in tags if t != tag), "removed a tag the model had added")
+        project.store.update_image(image["id"], tagging={**record, "added": [t for t in record["added"] if t != tag]})
+        return
     removed = [t for t in record.get("removed") or [] if t != tag]
     replaced = []
     for old, new in record.get("replaced") or []:
@@ -377,7 +475,8 @@ class TagJob:
         return [i for i in self.project.store.images() if not (i.get("health") or {}).get("unreadable")]
 
     async def _run(self, scope: str, check: bool) -> None:
-        """scope: "missing" tags images with no tag file, "all" tags every image again, "none" only checks."""
+        """scope: "missing" tags images with no tag file, "all" tags every image again, "none" only checks,
+        "scores" changes no tag file and only records how sure the tagger is about each tag."""
         project, store = self.project, self.project.store
         ds = store.settings()
         background = ds.get("background", "#ffffff")
@@ -385,8 +484,19 @@ class TagJob:
         first, never = tag_rules(ds)
         images = self._images()
         # "missing" also takes an image whose picture was replaced after it was tagged: those tags describe the old one.
-        to_tag = [] if scope == "none" else [i for i in images if scope == "all" or not project.tags_path(i).exists()
-                                             or (i.get("tagging") or {}).get("stale")]
+        measure_only = scope == "scores"
+        locked = bool(ds.get("tags_locked"))
+        if locked and scope == "all":
+            scope = "missing"          # "tag every image again" would replace the very files the lock protects
+            self.note = "Your tag files are locked, so only images with no tag file were tagged."
+        if measure_only:
+            # Tag files that are already there, whoever wrote them, and that have no confidence on record yet.
+            to_tag, check = [i for i in images if project.tags_path(i).exists() and not (i.get("tagging") or {}).get("scores")], False
+        else:
+            # A locked tag file is never replaced, not even one whose picture has since been swapped.
+            to_tag = [] if scope == "none" else [i for i in images if scope == "all" or not project.tags_path(i).exists()
+                                                 or (not locked and (i.get("tagging") or {}).get("stale"))]
+        confirm = bool(check and not measure_only and auto_settings(ds)["confirm_tags"])
         self.steps = (1 if to_tag else 0) + (1 if check else 0)
         self.step_number = 0
         vocabulary: set[str] | None = None
@@ -396,7 +506,7 @@ class TagJob:
                 self._tell()
                 tagger = await asyncio.to_thread(self.tagger_factory, self.app)
                 vocabulary = getattr(tagger, "vocabulary", None)
-                self.step = f"Tagging each image (on the {getattr(tagger, 'device', 'CPU')})"
+                self.step = f"{'Measuring' if measure_only else 'Tagging'} each image (on the {getattr(tagger, 'device', 'CPU')})"
                 if getattr(tagger, "wanted_gpu", False) and getattr(tagger, "device", "CPU") == "CPU":
                     self.note = ("The tagger is running on the CPU because the graphics card could not be used. It still "
                                  "works, only slower. An up-to-date NVIDIA driver is what it usually needs.")
@@ -405,10 +515,20 @@ class TagJob:
                         break
                     try:
                         result = await asyncio.to_thread(tagger.tag, project.path(image), general, character, background)
+                        if measure_only:
+                            record = dict(store.image(image["id"]).get("tagging") or {})
+                            record.pop("stale", None)
+                            record["scores"] = result.get("seen") or result.get("scores") or {}
+                            store.update_image(image["id"], tagging=record)
+                            self.written += 1
+                            self.step_done += 1
+                            self._tell()
+                            continue
                         project.write_tags(image, ", ".join(arrange(result["tags"], first, never)), "tagged again by the tagger")
                         store.update_image(image["id"], tagging={
                             "by": getattr(tagger, "source", "tagger"), "at": time.time(), "count": len(result["tags"]),
-                            "rating": result.get("rating", ""), "removed": [], "replaced": [], "checked_by": "", "refused": ""})
+                            "scores": result.get("seen") or result.get("scores") or {}, "by_hand": [],
+                            "removed": [], "replaced": [], "checked_by": "", "refused": ""})
                         self.written += 1
                     except (OSError, ValueError) as exc:
                         self.failed += 1
@@ -416,11 +536,15 @@ class TagJob:
                     self.step_done += 1
                     self._tell()
             # Tag files from elsewhere follow the dataset's lists too, before the model looks at them.
-            await asyncio.to_thread(apply_rules, project)
+            fresh = {i["id"] for i in to_tag}
+            if not measure_only:
+                await asyncio.to_thread(apply_rules, project, fresh if locked else None)
             if check and not self._stop:
-                await self._check(scope, {i["id"] for i in to_tag}, vocabulary, background)
+                await self._check(scope, fresh, vocabulary, background, confirm, general, only_fresh=locked)
             parts = []
-            if to_tag:
+            if measure_only:
+                parts.append(f"confidence recorded for {self.written} image{'s' if self.written != 1 else ''}; no tag file was changed")
+            elif to_tag:
                 parts.append(f"{self.written} tag file{'s' if self.written != 1 else ''} written")
             if check:
                 parts.append(f"{self.changed} image{'s' if self.changed != 1 else ''} had a tag struck or corrected")
@@ -443,7 +567,8 @@ class TagJob:
                 logger.warning("Could not refresh Flavor Clash after tagging: %s", exc)
             self._tell()
 
-    async def _check(self, scope: str, just_tagged: set[int], vocabulary: set[str] | None, background: str) -> None:
+    async def _check(self, scope: str, just_tagged: set[int], vocabulary: set[str] | None, background: str,
+                     confirm: bool = False, bar: float = 0.35, only_fresh: bool = False) -> None:
         project, store = self.project, self.project.store
         snapshot = build_snapshot(project, self.app)
         if not snapshot["model"]:
@@ -459,14 +584,16 @@ class TagJob:
             if not project.tags_path(image).exists():
                 continue
             # Everything just tagged, and every tag file the model has not looked at yet (yours included).
-            if image["id"] in just_tagged or not (image.get("tagging") or {}).get("checked_by"):
+            # With the tag files locked, only the ones written in this run are the model's to change.
+            if image["id"] in just_tagged or (not only_fresh and not (image.get("tagging") or {}).get("checked_by")):
                 todo.append(image)
         self.step, self.step_done, self.step_total = "The model is checking the tags", 0, len(todo)
         self.step_number += 1
         self._tell()
         if not todo:
             return
-        protected = set(tag_rules(store.settings())[0]) | set(split_tags(snapshot.get("trigger") or ""))
+        first, never = tag_rules(store.settings())
+        protected = set(first) | set(split_tags(snapshot.get("trigger") or ""))
         long_side = int(snapshot["sampling"].get("long_side", 1536))
         gate = asyncio.Semaphore(max(1, min(8, int(store.settings().get("parallel", 4)))))
         client = self.client_factory(self.app)
@@ -479,18 +606,26 @@ class TagJob:
                 if tags:
                     try:
                         url = await asyncio.to_thread(prepare_data_url, project.path(image), long_side, background)
-                        result = await check_tags(client, snapshot, url, tags, image.get("note") or "", protected, vocabulary)
+                        scores = (image.get("tagging") or {}).get("scores") or {}
+                        settled = {"added": [], "removed": []}
+                        if confirm and scores:
+                            # First the tagger's own doubts, one yes or no each; then the model reads the whole list.
+                            settled = await confirm_tags(client, snapshot, url, tags, scores, bar, protected, never)
+                            tags = settled["tags"]
+                        result = await check_tags(client, snapshot, url, tags, image.get("note") or "", protected, vocabulary, scores)
+                        result["removed"] = settled["removed"] + result["removed"]
+                        result["added"] = [t for t in settled["added"] if t in result["tags"]]
                     except ModelServerError as exc:
                         if exc.kind == "connect":
                             self._stop = True       # the server is gone: let the other images finish quickly
                             raise
-                        result = {"tags": tags, "removed": [], "replaced": [], "refused": str(exc)}
+                        result = {"tags": tags, "removed": [], "replaced": [], "added": [], "refused": str(exc)}
                         self.failed += 1
-                    if result["removed"] or result["replaced"]:
+                    if result["removed"] or result["replaced"] or result.get("added"):
                         project.write_tags(image, ", ".join(result["tags"]), "tags checked by the model")
                         self.changed += 1
                     record = dict(store.image(image["id"]).get("tagging") or {})
-                    record.update(removed=result["removed"], replaced=result["replaced"], refused=result["refused"],
+                    record.update(removed=result["removed"], replaced=result["replaced"], added=result.get("added") or [], refused=result["refused"],
                                   checked_by=snapshot["model"], checked_at=time.time())
                     store.update_image(image["id"], tagging=record)
                 self.step_done += 1

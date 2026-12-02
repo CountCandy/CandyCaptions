@@ -31,6 +31,7 @@ from .connect import test_connection
 from .dataset import HEALTH_CHECKS, Project
 from .filters import FilterError, compile_filter
 from .imaging import prepare_bytes, tiny_test_image, upright_filled
+from .autopilot import auto_settings
 from .pipeline import CaptionError, Captioner, build_snapshot, refresh_tag_signals, refresh_template
 from .prefills import (BASE_FIELDS, DEFAULT_SAMPLING, default_prefill, get_prefill, load_prefills, load_presets,
                        save_prefills, save_presets)
@@ -38,7 +39,7 @@ from .runner import Broadcaster, Runner
 from . import similar
 from . import tagger
 from . import style as flavor
-from .signals import combine
+from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from .testbench import promote, request_preview, run_bench, summarize
 from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
@@ -70,6 +71,7 @@ class State:
     bench_busy = False
     style_job: "flavor.StyleJob | None" = None
     tag_job: "tagger.TagJob | None" = None
+    auto_run: "AutoRun | None" = None
 
 
 state = State()
@@ -108,6 +110,8 @@ def something_running() -> str | None:
         return "The style check is running in the Flavor Profile tab."
     if state.tag_job and state.tag_job.busy:
         return "Tagging is running in the Pantry tab."
+    if state.auto_run and state.auto_run.busy:
+        return "The Conveyor Belt is running in the Candy Factory tab."
     return None
 
 
@@ -350,9 +354,10 @@ async def share_import(body: dict = Body(...)):
 def _tag_changes(image: dict[str, Any]) -> dict[str, Any] | None:
     """What the model did to this image's tags, when it did anything worth showing."""
     record = image.get("tagging") or {}
-    if not (record.get("removed") or record.get("replaced") or record.get("refused")):
+    if not (record.get("removed") or record.get("replaced") or record.get("added") or record.get("refused")):
         return None
-    return {"removed": record.get("removed") or [], "replaced": record.get("replaced") or [], "refused": record.get("refused") or ""}
+    return {"removed": record.get("removed") or [], "replaced": record.get("replaced") or [],
+            "added": record.get("added") or [], "refused": record.get("refused") or ""}
 
 
 def dataset_payload() -> dict[str, Any]:
@@ -381,9 +386,16 @@ def dataset_payload() -> dict[str, Any]:
         "tokenizer": tokens.status(settings), "token_limit": settings.get("token_limit", 512),
         "captioned": sum(1 for i in images if i["has_caption"]), "recent": settings.get("recent", []),
         "tagged": sum(1 for i in images if i["has_tags"]),
-        "tags_changed": sum(1 for i in all_images if (i.get("tagging") or {}).get("removed") or (i.get("tagging") or {}).get("replaced")),
+        "tags_changed": sum(1 for i in all_images if any((i.get("tagging") or {}).get(k) for k in ("removed", "replaced", "added"))),
+        "auto": auto_settings(proj.store.settings()),
         "tags_unchecked": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("checked_by")),
+        "opening": proj.opening(),
+        "opening_missing": sum(1 for i in all_images if proj.has_caption(i) and proj.opening() and not proj.read_caption(i).startswith(proj.opening())),
+        "tags_unscored": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("scores")),
+        "tags_locked": bool(proj.store.settings().get("tags_locked")),
         "tags_stale": sum(1 for i in all_images if (i.get("tagging") or {}).get("stale")),
+        "report": auto_report(proj),
+        "auto_run": state.auto_run.status() if state.auto_run else None,
         "tagger": tagger.status(settings),
         "tag_job": state.tag_job.status() if state.tag_job else None,
     }
@@ -412,6 +424,7 @@ async def open_dataset(body: dict = Body(...)):
     state.runner = Runner(proj, load_settings(), publish=state.broadcaster.publish, image_base_url=state.base_url)
     state.style_job = None
     state.tag_job = None
+    state.auto_run = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
     save_settings(settings)
@@ -430,8 +443,8 @@ async def put_dataset_settings(body: dict = Body(...)):
     settings = proj.store.settings()
     rescan = body.get("recursive", settings["recursive"]) != settings["recursive"]
     for key, value in body.items():
-        if key == "sampling" and isinstance(value, dict):
-            settings["sampling"].update(value)
+        if key in ("sampling", "auto") and isinstance(value, dict):
+            settings[key] = {**(settings.get(key) or {}), **value}
         elif key in settings:
             settings[key] = value
     settings["parallel"] = max(1, min(8, int(settings["parallel"])))
@@ -500,13 +513,14 @@ def _clear_thumbs(proj: Project) -> None:
         thumb.unlink(missing_ok=True)
 
 
-def _thumb(proj: Project, image: dict[str, Any]) -> bytes:
-    cached = _thumb_dir(proj) / f"{image['id']}-{int(image['mtime'] or 0)}-{image['size'] or 0}.jpg"
+def _thumb(proj: Project, image: dict[str, Any], side: int = 360) -> bytes:
+    """A small copy of the image, kept in the app's data folder. `side` 360 for thumbnails, 900 for the large list."""
+    cached = _thumb_dir(proj) / f"{image['id']}-{int(image['mtime'] or 0)}-{image['size'] or 0}{'' if side == 360 else f'-{side}'}.jpg"
     if cached.exists():
         return cached.read_bytes()
     with Image.open(proj.path(image)) as opened:
         img = upright_filled(opened, proj.store.settings().get("background", "#ffffff"))
-    img.thumbnail((360, 360), Image.LANCZOS)
+    img.thumbnail((side, side), Image.LANCZOS)
     buffer = io.BytesIO()
     img.save(buffer, "JPEG", quality=85)
     cached.write_bytes(buffer.getvalue())
@@ -529,6 +543,8 @@ async def get_image(image_id: int, request: Request, size: str = "thumb"):
             return FileResponse(proj.path(image), headers={"Cache-Control": "no-store"})
         if size == "prepared":
             data = await asyncio.to_thread(prepare_bytes, proj.path(image), int(ds["sampling"].get("long_side", 1536)), ds["background"])
+        elif size == "preview":
+            data = await asyncio.to_thread(_thumb, proj, image, 900)
         else:
             data = await asyncio.to_thread(_thumb, proj, image)
     except Exception:
@@ -593,9 +609,16 @@ def review_row(proj: Project, image: dict[str, Any], settings: dict[str, Any], n
         reason["field_name"] = names.get(reason["field"]) if reason["field"] else None
     row = {
         "id": image["id"], "rel": image["rel"], "caption": caption, "tags": tags, "score": score, "reasons": reasons,
-        "reviewed": bool(image["reviewed"]), "status": image["status"], "error": image["error"],
+        "reviewed": bool(image["reviewed"]), "auto_approved": image["reviewed"] == 2,
+        "auto": (image["signals"] or {}).get("auto") or None,
+        "status": image["status"], "error": image["error"],
         "words": len(caption.split()), "tokens": proj.token_count(image, settings, tags, caption),
         "fields": image["fields"], "note": image.get("note") or "", "tagging": image.get("tagging") or None,
+        # Things the tagger named that the caption and fields do not seem to mention.
+        "unmentioned": unmentioned_tags(
+            parse_tags(tags), caption + " " + " ".join(str(v) for v in (image["fields"] or {}).values()),
+            {t.replace(" ", "_").lower() for t in tagger.tag_rules(proj.store.settings())[0]}
+            | set((load_wordlists()["tag_map"].get("absence_skip") or [])) | {"solo"}) if tags and caption else [],
     }
     if detail:
         snapshot = proj.store.snapshot(image["snapshot_id"])
@@ -687,7 +710,15 @@ async def edit_caption(image_id: int, body: dict = Body(...)):
 async def edit_tags(image_id: int, body: dict = Body(...)):
     proj, settings = project(), load_settings()
     image = image_or_404(image_id)
+    before = {t.lower() for t in tagger.split_tags(proj.read_tags(image))}
     proj.write_tags(image, body.get("text") or "", "edited by hand")
+    # A tag typed in by a person is remembered as such: the captioner is shown it without a tagger percentage.
+    now = tagger.split_tags(body.get("text") or "")
+    record = dict(image.get("tagging") or {})
+    kept = [t for t in record.get("by_hand") or [] if t.lower() in {n.lower() for n in now}]
+    record["by_hand"] = kept + [t for t in now if t.lower() not in before and t.lower() not in {k.lower() for k in kept}]
+    proj.store.update_image(image_id, tagging=record)
+    image = proj.store.image(image_id)
     if image["fields"]:
         cap = Captioner(proj, None, settings, build_snapshot(proj, settings), load_wordlists())  # type: ignore[arg-type]
         _rescore(proj, image, settings, cap.signals_for(image, image["fields"], None, None, image["signals"]))
@@ -709,7 +740,7 @@ async def tagger_run(body: dict = Body(default={})):
     proj, settings = project(), load_settings()
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
-    scope = body.get("scope") if body.get("scope") in ("missing", "all", "none") else "missing"
+    scope = body.get("scope") if body.get("scope") in ("missing", "all", "none", "scores") else "missing"
     check = bool(body.get("check"))
     if scope == "none" and not check:
         raise fail(400, "Nothing to do: choose to tag images, to check tags, or both.")
@@ -721,12 +752,197 @@ async def tagger_run(body: dict = Body(default={})):
     return state.tag_job.status()
 
 
+def auto_report(proj: Project) -> dict[str, int]:
+    """Where the dataset stands after a run: how much settled itself, and how much is waiting for a person."""
+    images = proj.store.images()
+    done = [i for i in images if i["status"] == "done" and proj.has_caption(i)]
+    auto = [(i["signals"] or {}).get("auto") or {} for i in done]
+    return {
+        "images": len(images), "captioned": len(done),
+        "auto_approved": sum(1 for i in done if i["reviewed"] == 2),
+        "approved_by_you": sum(1 for i in done if i["reviewed"] == 1),
+        "need_you": sum(1 for i in done if not i["reviewed"]),
+        "repaired": sum(1 for a in auto if a.get("repaired")),
+        "sentences_removed": sum(len(a.get("removed") or []) for a in auto),
+        "failed": sum(1 for i in images if i["status"] == "failed"),
+    }
+
+
+class AutoRun:
+    """Run everything: tag what has no tags and check them, then caption with the dataset's stages."""
+
+    def __init__(self, proj: Project):
+        self.proj = proj
+        self.state, self.stage, self.message = "idle", "", ""
+        self._task: asyncio.Task | None = None
+        self._stop = False
+
+    @property
+    def busy(self) -> bool:
+        return self.state == "running"
+
+    def status(self) -> dict[str, Any]:
+        return {"state": self.state, "stage": self.stage, "message": self.message}
+
+    def _tell(self) -> None:
+        state.broadcaster.publish({"type": "auto_run", **self.status()})
+
+    def start(self) -> None:
+        self.state, self._stop = "running", False
+        self._task = asyncio.create_task(self._run())
+
+    async def wait(self) -> None:
+        if self._task:
+            await self._task
+
+    def stop(self) -> None:
+        self._stop = True
+        if state.tag_job and state.tag_job.busy:
+            state.tag_job.stop()
+        if state.runner and state.runner.busy:
+            state.runner.stop()
+
+    async def _run(self) -> None:
+        proj, settings = self.proj, load_settings()
+        try:
+            self.stage = "tags"
+            self._tell()
+            state.tag_job = tagger.TagJob(proj, settings, state.broadcaster.publish)
+            state.tag_job.start(scope="missing", check=True)
+            await state.tag_job.wait()
+            if state.tag_job.state == "failed":
+                # Tags help the captions but are not needed for them. Say so and carry on.
+                self.message = f"Tagging did not finish ({state.tag_job.message}) Captioning went ahead without it. "
+            if not self._stop:
+                self.stage = "captions"
+                self._tell()
+                run = state.runner
+                assert run is not None
+                run.app = settings
+                run.start(mode="caption")
+                await run.wait()
+                if run.state == "paused":
+                    self.state, self.message = "failed", self.message + run.message
+                    return
+            report = auto_report(proj)
+            self.state = "stopped" if self._stop else "done"
+            self.message += ("Stopped. " if self._stop else "") + (
+                f"{report['captioned']} of {report['images']} captioned: {report['auto_approved']} approved by the autopilot, "
+                f"{report['need_you']} waiting for you" + (f", {report['failed']} failed" if report["failed"] else "") + ".")
+        except Exception as exc:  # noqa: BLE001
+            self.state, self.message = "failed", f"The run stopped on an unexpected error ({type(exc).__name__}: {exc})."
+        finally:
+            self.stage = ""
+            self._tell()
+
+
+@app.post("/api/autopilot/start")
+async def autopilot_start():
+    proj, settings = project(), load_settings()
+    if not settings.get("model"):
+        raise fail(409, "No model is chosen. Pick one in the Candy Shop tab first.")
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    state.auto_run = AutoRun(proj)
+    state.auto_run.start()
+    await asyncio.sleep(0)
+    return state.auto_run.status()
+
+
+@app.post("/api/autopilot/stop")
+async def autopilot_stop():
+    if state.auto_run:
+        state.auto_run.stop()
+    return state.auto_run.status() if state.auto_run else {"state": "idle"}
+
+
+@app.post("/api/opening/apply")
+async def opening_apply():
+    """Put the dataset's caption opening on every description that exists, replacing an earlier opening."""
+    proj = project()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    changed = await asyncio.to_thread(proj.apply_opening)
+    return {"changed": changed, "opening": proj.opening()}
+
+
+SUGGEST_SYSTEM = (
+    "You are given style notes written about many images that belong to one training set. Find what most of "
+    "the notes agree on about the style and the medium, and ignore what only a few say. Reply with one JSON object:\n"
+    "- \"descriptors\": two to four short phrases of one to three plain lowercase words each, for the look the "
+    "set shares (for example \"painterly\", \"soft shading\", \"flat colors\"). No subject matter, no artist "
+    "names, no quality words such as \"beautiful\".\n"
+    "- \"tags\": up to six Danbooru-style tags that say the same things (for example \"watercolor (medium)\", "
+    "\"flat color\", \"sketch\"). Only tags you are confident exist."
+)
+SUGGEST_SCHEMA = {
+    "type": "object",
+    "properties": {"descriptors": {"type": "array", "items": {"type": "string"}},
+                   "tags": {"type": "array", "items": {"type": "string"}}},
+    "required": ["descriptors", "tags"], "additionalProperties": False,
+}
+SUGGEST_MIN = 5
+
+
+@app.post("/api/opening/suggest")
+async def opening_suggest():
+    """Have the model propose style words for the caption opening, from this dataset's own style notes.
+
+    Nothing is changed. The proposal comes back for the user to edit, accept or ignore.
+    """
+    proj, settings = project(), load_settings()
+    if not settings.get("model"):
+        raise fail(400, "Pick a Captioner model in the Candy Shop tab first.")
+    notes = [str((i.get("fields") or {}).get("style") or "").strip() for i in proj.store.images()]
+    notes = [n[:240] for n in notes if n and n.lower().strip(". ") not in ("none", "n/a")]
+    if len(notes) < SUGGEST_MIN:
+        raise fail(400, f"This needs the Style and medium notes of at least {SUGGEST_MIN} captioned images, and "
+                        f"there are {len(notes)}. Caption the dataset first; the notes are written during captioning.")
+    step = max(1, len(notes) // 80)
+    sample = notes[::step][:80]
+    snapshot = build_snapshot(proj, settings)
+    client = ModelClient(settings)
+    try:
+        reply = await client.complete(
+            snapshot["model"],
+            [{"role": "system", "content": SUGGEST_SYSTEM},
+             {"role": "user", "content": "\n".join(f"- {n}" for n in sample)}],
+            sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=200, schema=("opening_suggestion", SUGGEST_SCHEMA))
+        start, end = reply.text.find("{"), reply.text.rfind("}")
+        data = json.loads(reply.text[start:end + 1])
+    except ModelServerError as exc:
+        raise fail(502, str(exc)) from exc
+    except ValueError as exc:
+        raise fail(502, "The model's suggestion could not be read. Try again.") from exc
+    finally:
+        await client.close()
+    words = [" ".join(str(d).lower().split()).strip(" .,") for d in (data.get("descriptors") or [])]
+    words = [w for w in dict.fromkeys(words) if w and len(w.split()) <= 4][:4]
+    if not words:
+        raise fail(502, "The model found nothing the style notes agree on.")
+    known = await asyncio.to_thread(tagger.known_tags, settings)
+    asked = [tagger.tidy(" ".join(str(t).lower().split())) for t in (data.get("tags") or [])]
+    asked = [t for t in dict.fromkeys(asked) if t][:6]
+    trigger = (proj.store.settings().get("trigger") or "").strip()
+    phrase = ", ".join(words[:-1]) + (" and " if len(words) > 1 else "") + words[-1]
+    return {
+        "opening": f"{trigger}, {phrase}" if trigger else phrase, "descriptors": words,
+        # Only tags the tagger knows are offered as real tags; the rest are shown as not found.
+        "tags": [t for t in asked if known is None or t in known],
+        "unknown_tags": [t for t in asked if known is not None and t not in known],
+        "tags_checked": known is not None, "based_on": len(notes), "sampled": len(sample),
+    }
+
+
 @app.post("/api/tagger/apply")
 async def tagger_apply():
     """Bring the existing tag files in line with this dataset's "always first" and "never write" lists."""
     proj = project()
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
+    if proj.store.settings().get("tags_locked"):
+        raise fail(409, "This dataset's tag files are locked, so the lists were not applied. Untick \"Lock the tag files "
+                        "that are already here\" on the Label Maker card first.")
     changed = await asyncio.to_thread(tagger.apply_rules, proj)
     if changed:
         await asyncio.to_thread(refresh_tag_signals, proj, load_settings(), load_wordlists())

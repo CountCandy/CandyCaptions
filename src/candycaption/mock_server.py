@@ -142,6 +142,10 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             note = "monochrome pencil sketch with rough hatching" if is_gray(image) else "digital illustration with clean line work and flat shading"
             return 200, json.dumps({"style": note}), {}
 
+        if schema_name == "opening_suggestion":
+            return 200, json.dumps({"descriptors": ["Painterly", "soft shading.", "painterly"],
+                                    "tags": ["orange_hair", "made up style tag", "1girl"]}), {}
+
         if lower.startswith("you are given style notes"):
             return 200, "Digital illustration with clean line work and flat shading. Colors are saturated and evenly lit.", {}
 
@@ -153,8 +157,11 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             return 200, "The first image is a monochrome pencil sketch, while the others are flat-colored digital illustrations.", {}
 
         if schema_name == "caption_fields":
-            tag_line = re.search(r"Tags from the tagger[^:]*: (.*)", text)
-            tags = [t.strip().lower().replace(" ", "_") for t in tag_line.group(1).split(",")] if tag_line else []
+            # The tags arrive sorted under field names, one "- Field: tag 97%, tag" line each.
+            tags = []
+            if re.search(r"^Tags (from a tagger|for this image)", text, re.M):
+                for line in re.findall(r"^- [^:\n]+: (.*)$", text, re.M):
+                    tags += [re.sub(r"\s+\d+%$", "", t.strip()).lower().replace(" ", "_") for t in line.split(",") if t.strip()]
             if "mock_error" in tags:
                 return 500, "mock server error", {}
             if "mock_empty" in tags:
@@ -169,12 +176,25 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
 
         if schema_name == "chat_fields":
             current = json.loads(re.search(r"Current fields:\n(\{.*?\n\})", text, re.S).group(1))
-            last = next(m["content"] for m in reversed(messages) if m["role"] == "user" and isinstance(m["content"], str))
+            # A chat turn is a plain message; the autopilot's single request carries its ask after the image.
+            last_user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+            last = last_user if isinstance(last_user, str) else last_user[-1]["text"].split("Settle these doubts", 1)[-1]
+            # The autopilot's repair request: a color the tagger disagrees with is corrected, and a doubt the
+            # yes/no check raised about the clothing is settled by naming the garment plainly.
+            for old, noun, new in re.findall(r"says (\w+) (\w+), but the tagger says (\w+)_\2", last):
+                current = {k: re.sub(rf"\b{re.escape(old)}(?= {re.escape(noun)}\b)", new, v) for k, v in current.items()}
+            if "would not confirm it" in last and "clothing" in current and "mock stubborn" not in text.lower().replace("_", " "):
+                current["clothing"] = "a plain coat"
             for new, old in re.findall(r"(\w+),? not (?:an? |the )?(\w+)", last):
                 current = {k: re.sub(rf"\b{re.escape(old)}\b", new, v) for k, v in current.items()}
             for old, new in re.findall(r"(\w+) (?:is|are|should be) (?:an? |the )?(\w+)\s*(?:[.,]|$)", last):
                 current = {k: re.sub(rf"\b\w+(?= {re.escape(old)}\b)", new, v) for k, v in current.items()}
             return 200, json.dumps(current, ensure_ascii=False), {}
+
+        if schema_name == "unsupported_sentences":
+            listed = re.findall(r"^(\d+)\. (.*)$", text, re.M)
+            # The mock "cannot see" anything said about the light.
+            return 200, json.dumps({"unsupported": [int(n) for n, s in listed if re.search(r"\b(light|lighting|lit|lamps?|sunlight)\b", s.lower())]}), {}
 
         if schema_name == "fact_scores":
             caption = re.search(r"Caption: (.*)", text).group(1).lower()
@@ -203,8 +223,17 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
         if schema_name:
             return 200, json.dumps({"answer": "ok"}), {}
 
+        if lower.startswith("you are shown one part of a larger image"):
+            return 200, "a tiny brass key; one girl", {}
+
+        if lower.startswith("you answer one question about one image"):
+            # A tag named "faint thing" is really there; anything with "mock_shaky" in it is not.
+            there = "faint thing" in lower and "mock_shaky" not in lower
+            return 200, "yes" if there else "no", {"__yes__": ("", 0.95 if there else 0.05)}
+
         if "answer yes or no" in lower:
-            doubted = image_key in state["doubt"] and "field: clothing" in lower
+            # The doubt is about what the field first said. Once it has been rewritten, the answer is yes.
+            doubted = image_key in state["doubt"] and "field: clothing" in lower and "claim: a plain coat" not in lower
             return 200, "no" if doubted else "yes", {"__yes__": ("", 0.2 if doubted else 0.97)}
 
         if lower.rstrip().endswith("say ok."):

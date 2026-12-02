@@ -105,12 +105,14 @@
         const log = h('div', { class: 'chat-log' });
         const input = h('textarea', { rows: 2, placeholder: 'She\'s holding a phone, not a cup, and the scarf is orange.' });
         const ruleSlot = h('div');
+        let starters = null;     // the suggested openers; only useful before the first message
         const names = Object.fromEntries(image.field_defs.map((f) => [f.key, f.name]));
 
         const send = (button) => act(button, async () => {
             const text = input.value.trim();
             if (!text) return;
             messages.push({ role: 'user', content: text });
+            if (starters) { starters.remove(); starters = null; }
             log.append(h('div', { class: 'bubble user' }, text));
             input.value = '';
             const waiting = h('div', { class: 'bubble model hint' }, 'Rewriting…');
@@ -177,9 +179,9 @@
             h('div', { class: 'row', style: 'align-items:flex-start' },
                 h('img', { src: thumbUrl(image.id), style: 'width:96px; height:96px; object-fit:cover; border-radius:8px' }),
                 h('p', { class: 'grow', style: 'font-size:14px' }, image.caption)),
-            h('p', { class: 'hint' }, 'Say what is wrong and the model does the rewriting. This conversation holds only this image, and closing it discards it.'),
+            h('p', { class: 'hint' }, 'Say what is wrong and the model does the rewriting. It can see the image, the fields, the caption, this image\'s tags and its hint, so you can ask it to "add what the tags say". This conversation holds only this image, and closing it discards it.'),
             log,
-            h('div', { class: 'chips' }, QUICK.filter(([label]) => label !== 'Mentions the style' || (image.snapshot && /style/i.test(image.snapshot.prefill)))
+            starters = h('div', { class: 'chips' }, QUICK.filter(([label]) => label !== 'Mentions the style' || (image.snapshot && /style/i.test(image.snapshot.prefill)))
                 .map(([label, template]) => h('span', { class: 'chip neutral clickable', onclick: () => { input.value = template; input.focus(); const at = template.indexOf('  '); if (at >= 0) input.setSelectionRange(at + 1, at + 1); } }, label))),
             h('div', { class: 'row', style: 'align-items:flex-end' }, h('div', { class: 'grow' }, input), h('button', { onclick: (e) => send(e.target) }, 'Send')),
             ruleSlot), { onclose: () => { chatOpen = false; } });
@@ -312,9 +314,19 @@
                     h('div', { class: 'row', style: 'margin:10px 0 14px' },
                         h('button', { onclick: (e) => act(e.target, approve) }, d.reviewed ? 'Put back in the queue' : 'Approve'),
                         h('button', { class: 'quiet', onclick: openChat, disabled: !d.fields, title: d.fields ? 'Tell the model what is wrong and let it rewrite the caption' : 'Sweet Talk works from the fields the model filled in, and this caption has none. Regenerate it first.' }, candy('Sweet Talk', 'review chat'))),
+                    d.auto ? h('div', { class: 'notice', style: 'margin-bottom:14px' },
+                        h('b', null, candy('Conveyor Belt', 'what the autopilot did to this caption')),
+                        d.auto_approved ? h('div', null, h('span', { class: 'chip good' }, '✓'), ' Approved by the autopilot: nothing was flagged and the Taste Tester confirmed every field. Put it back in the queue if you disagree.') : null,
+                        (d.auto.repaired || []).length ? h('div', null, `Looked again and corrected: ${d.auto.repaired.join(', ')}.`) : ((d.auto.doubts || []).length ? h('div', null, 'Looked again at the flags below and kept the fields as they were.') : null),
+                        (d.auto.doubts || []).length ? h('div', { class: 'hint' }, 'The doubts it was given: ', d.auto.doubts.join('; ')) : null,
+                        (d.auto.closer || []).length ? h('div', { class: 'hint' }, 'Found up close: ', d.auto.closer.join('; ')) : null,
+                        (d.auto.removed || []).length ? h('div', null, 'Took out, as not shown in the image: ', d.auto.removed.map((s) => h('span', { class: 'chip neutral', style: 'margin:2px' }, s)), h('span', { class: 'hint' }, ' The earlier caption is in the history below.')) : null,
+                        d.auto.error ? h('div', { class: 'hint' }, d.auto.error) : null) : null,
                     h('label', null, 'Tags', h('span', { class: 'plain' }, d.rel.replace(/\.[^.]+$/, '') + '.txt')),
                     h('textarea', { rows: 3, value: d.tags, onchange: (e) => act(null, () => saveText('tags', e.target.value)) }),
                     tagChanges(d.id, d.tagging, (reply) => refreshFrom(reply)),
+                    (d.unmentioned || []).length ? h('p', { class: 'hint', style: 'margin-top:6px', title: 'A rough word match: the caption may cover some of these in other words. To have the model use the tags, tick "I have checked the tags" in the Pantry\'s Label Maker, then Regenerate.' },
+                        h('b', null, 'Tagged, but not found in the caption: '), d.unmentioned.map((t) => t.replace(/_/g, ' ')).join(', ')) : null,
                     h('div', { class: 'row', style: 'align-items:flex-end; margin-top:12px' }, hint,
                         h('button', {
                             id: 'reviewRegenerate', class: 'quiet', onclick: (e) => act(e.target, async () => {
@@ -366,6 +378,11 @@
                         const all = h('span', { class: 'chip neutral clickable' + (query.trim() ? '' : ' selected'), title: 'Clear the filter and show the whole queue' }, 'All');
                         all.onclick = () => applyFilter('');
                         return all;
+                    })(),
+                    (() => {
+                        const chip = h('span', { class: 'chip good clickable' + (query.trim() === 'reviewed:auto' ? ' selected' : ''), title: 'Captions the autopilot approved by itself: nothing was flagged and the Taste Tester confirmed every field. They are left out of the normal queue. Spot-check a few here.' }, '✓ Autopilot');
+                        chip.onclick = () => applyFilter(query.trim() === 'reviewed:auto' ? '' : 'reviewed:auto');
+                        return chip;
                     })(),
                     Object.keys(FLAGS).map((signal) => {
                         const chip = flagChip(signal, false);

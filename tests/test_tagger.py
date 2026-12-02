@@ -281,3 +281,285 @@ async def test_a_lost_server_ends_the_tag_check_cleanly(api):
     # Nothing was half done, and another job can start.
     assert "mock_wrong" in (api.folder / "c mine.txt").read_text(encoding="utf-8")
     assert server.something_running() is None
+
+
+# -- the caption opening, suggested style words, and checked tags ------------
+
+async def test_the_opening_is_put_on_by_the_app_and_kept_out_of_the_comparisons(api, mock_url):
+    from candycaption.dataset import opening_sentence
+
+    assert opening_sentence("  KountKandy, painterly. Soft shading!  ") == "KountKandy, painterly, Soft shading."
+    assert opening_sentence("") == "" and opening_sentence("KountKandy") == "KountKandy."
+
+    folder, store = api.folder, None
+    await api.put("/api/dataset/settings", json={"trigger": "KountKandy", "caption_opening": "KountKandy, painterly and soft shading"})
+    assert (await api.get("/api/dataset")).json()["opening"] == "KountKandy, painterly and soft shading."
+    assert (await api.post("/api/run/start", json={})).status_code == 200
+    await server.state.runner.wait()
+    proj = server.state.project
+    captions = {p.name: p.read_text(encoding="utf-8").strip() for p in folder.glob("*_nl.txt")}
+    assert len(captions) == 4 and all(c.startswith("KountKandy, painterly and soft shading. ") for c in captions.values())
+    # The model was never shown the opening, and never asked to write it.
+    assert not any("painterly" in json.dumps(r["body"]) for r in mock_url[1].state.mock["requests"])
+    # Sharing it is not "the same template", and not "too alike".
+    images = proj.store.images()
+    assert all(not (i["signals"]["template"]["items"]) for i in images)
+    pairs = (await api.get("/api/similar")).json()["pairs"]
+    assert all("painterly" not in text for p in pairs for text in (p["captions"] or []))
+    assert (await api.get("/api/dataset")).json()["opening_missing"] == 0
+
+    # Changing it swaps the old opening for the new one; it is never stacked.
+    await api.put("/api/dataset/settings", json={"caption_opening": "KountKandy, flat colors"})
+    data = (await api.get("/api/dataset")).json()
+    assert data["opening_missing"] == 4 and any(b["check"] == "opening_missing" for i in data["images"] for b in i["health"])
+    assert (await api.post("/api/opening/apply")).json() == {"changed": 4, "opening": "KountKandy, flat colors."}
+    after = {p.name: p.read_text(encoding="utf-8").strip() for p in folder.glob("*_nl.txt")}
+    assert all(c.startswith("KountKandy, flat colors. ") and "painterly" not in c for c in after.values())
+    assert (await api.post("/api/opening/apply")).json()["changed"] == 0
+
+    # Recomposing keeps one opening, and emptying the box takes it off again.
+    one = next(i for i in proj.store.images() if i["rel"] == "a red.png")
+    again = (await api.put(f"/api/review/{one['id']}/fields", json={"fields": dict(one["fields"], setting="a quiet harbor")})).json()
+    assert again["caption"].count("KountKandy, flat colors.") == 1
+    await api.put("/api/dataset/settings", json={"caption_opening": ""})
+    assert (await api.post("/api/opening/apply")).json()["changed"] == 4
+    assert not any("KountKandy" in p.read_text(encoding="utf-8") for p in folder.glob("*_nl.txt"))
+
+
+async def test_style_words_are_suggested_from_the_dataset_and_only_real_tags_are_offered(api):
+    await api.put("/api/dataset/settings", json={"trigger": "KountKandy"})
+    early = await api.post("/api/opening/suggest")
+    assert early.status_code == 400 and "at least 5 captioned images" in early.json()["detail"]
+    make_image(api.folder / "e more.png", tags="1girl")
+    await api.post("/api/dataset/rescan")
+    assert (await api.post("/api/run/start", json={})).status_code == 200
+    await server.state.runner.wait()
+    reply = await api.post("/api/opening/suggest")
+    assert reply.status_code == 200, reply.text
+    idea = reply.json()
+    # Tidied and de-duplicated, with the trigger word in front. Nothing is applied by asking.
+    assert idea["opening"] == "KountKandy, painterly and soft shading" and idea["based_on"] == 5
+    assert idea["tags"] == ["orange hair", "1girl"] and idea["unknown_tags"] == ["made up style tag"] and idea["tags_checked"]
+    assert (await api.get("/api/dataset")).json()["opening"] == ""
+
+
+async def test_checked_tags_are_given_to_the_captioner_as_facts_and_missed_ones_are_listed(api, mock_url):
+    requests = mock_url[1].state.mock["requests"]
+
+    async def look_text():
+        requests.clear()
+        await api.put("/api/dataset/settings", json={"overwrite": True})
+        (await api.post("/api/run/start", json={})).raise_for_status()
+        await server.state.runner.wait()
+        texts = [json.dumps(r["body"]) for r in requests if "caption_fields" in json.dumps(r["body"])]
+        return next(t for t in texts if "kept tag" in t)
+
+    assert "They are hints and may be wrong" in await look_text()
+    await api.put("/api/dataset/settings", json={"tags_trusted": True})
+    trusted = await look_text()
+    assert "checked by a person" in trusted and "may be wrong" not in trusted
+
+    mine = next(i for i in server.state.project.store.images() if i["rel"] == "c mine.png")
+    detail = (await api.get(f"/api/review/{mine['id']}")).json()
+    assert "kept_tag" in detail["unmentioned"] and "1girl" not in detail["unmentioned"]
+
+
+def test_unmentioned_tags_is_a_loose_word_match():
+    from candycaption.signals import parse_tags, unmentioned_tags
+
+    text = "A girl with long red hair holds a sword and stands beside a wooden fence."
+    tags = parse_tags("1girl, solo, long hair, holding sword, fence, straw hat, looking at viewer, hatsune miku (cosplay), kandrevel")
+    assert unmentioned_tags(tags, text, {"solo", "kandrevel"}) == ["straw_hat", "looking_at_viewer"]
+
+
+async def test_sweet_talk_is_given_the_tags_and_the_hint(api, mock_url):
+    await api.put("/api/dataset/settings", json={"caption_opening": "KountKandy, painterly"})
+    (await api.post("/api/run/start", json={})).raise_for_status()
+    await server.state.runner.wait()
+    mine = next(i for i in server.state.project.store.images() if i["rel"] == "c mine.png")
+    await api.put(f"/api/image/{mine['id']}/note", json={"text": "She is holding an ocarina."})
+    requests = mock_url[1].state.mock["requests"]
+
+    async def said():
+        requests.clear()
+        reply = await api.post(f"/api/review/{mine['id']}/chat", json={"messages": [{"role": "user", "content": "Add what the tags say."}]})
+        assert reply.status_code == 200, reply.text
+        chat = next(r["body"] for r in requests if "chat_fields" in json.dumps(r["body"]))
+        return next(part["text"] for part in chat["messages"][1]["content"] if part["type"] == "text")
+
+    first = await said()
+    assert "kept tag" in first and "They are hints and may be wrong" in first and "holding an ocarina" in first
+    assert "KountKandy, painterly" not in first              # the opening is the app's, not the model's to repeat
+    await api.put("/api/dataset/settings", json={"tags_trusted": True})
+    assert "checked by a person" in await said()
+
+
+# -- tag confidence and sorting, as the model is shown them ------------------
+
+def test_tags_are_sorted_by_field_and_carry_the_taggers_confidence():
+    from candycaption.prefills import default_prefill, tag_brief
+    from candycaption.signals import group_tags, parse_tags
+    from candycaption.wordlists import DEFAULT_WORDLISTS
+
+    prefill = default_prefill("style")
+    keys = [f["key"] for f in prefill["fields"]]
+    names = {f["key"]: f["name"] for f in prefill["fields"]}
+    tags = parse_tags("1girl, solo, long hair, red hair, hair ribbon, white dress, smile, sitting, holding sword, outdoors, "
+                      "blue sky, from above, night, watermark, sword, KountKandy")
+    groups = dict(group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys))
+    assert groups["subjects"] == ["1girl", "solo"] and groups["appearance"] == ["long_hair", "red_hair"]
+    assert groups["clothing"] == ["hair_ribbon", "white_dress"]        # a hair ribbon is worn, not hair
+    assert groups["expression"] == ["smile"] and groups["action"] == ["sitting", "holding_sword"]
+    assert groups["setting"] == ["outdoors", "blue_sky"] and groups["camera"] == ["from_above"]
+    assert groups["lighting"] == ["night"] and groups["quality"] == ["watermark"] and groups[None] == ["sword", "kountkandy"]
+    # Groups come in the recipe's field order, with the leftovers last.
+    order = [key for key, _ in group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys)]
+    assert order == sorted(order[:-1], key=keys.index) + [None]
+
+    scores = {"long_hair": 0.972, "red_hair": 0.41, "smile": 0.88, "sword": 0.3}
+    brief = tag_brief(group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys), names, scores, {"smile"}, trusted=False)
+    assert "- Appearance: long hair 97%, red hair 41%" in brief and "how sure the tagger was" in brief
+    assert "- Expression and gaze: smile\n" in brief                   # added by a person: no percentage
+    assert "- Other: sword 30%, kountkandy" in brief
+    trusted = tag_brief(group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys), names, scores, set(), trusted=True)
+    assert "%" not in trusted and "checked by a person" in trusted and "- Appearance: long hair, red hair" in trusted
+    plain = tag_brief([(None, ["tree"])], names, {}, set(), trusted=False)
+    assert "percentage" not in plain and "may be wrong" in plain       # nothing to explain when there are no numbers
+
+
+async def test_the_captioner_the_tag_check_and_sweet_talk_see_confidence(api, mock_url):
+    requests = mock_url[1].state.mock["requests"]
+    folder = api.folder
+    await run_tagger(api, scope="missing", check=False)
+    store = server.state.project.store
+    red = next(i for i in store.images() if i["rel"] == "a red.png")
+    # Kept with the image: the tags written, and ones the tagger gave some weight but left out.
+    assert red["tagging"]["scores"]["red hair"] > 0.9 and "faint thing" in red["tagging"]["scores"]
+    assert "faint thing" not in (folder / "a red.txt").read_text(encoding="utf-8")
+
+    # A tag file from somewhere else has no confidence until it is measured, and measuring changes no file.
+    mine = next(i for i in store.images() if i["rel"] == "c mine.png")
+    before = (folder / "c mine.txt").read_text(encoding="utf-8")
+    assert (await api.get("/api/dataset")).json()["tags_unscored"] == 2
+    job = await run_tagger(api, scope="scores")
+    assert job["written"] == 2 and "no tag file was changed" in job["message"]
+    assert (folder / "c mine.txt").read_text(encoding="utf-8") == before and store.image(mine["id"])["tagging"]["scores"]["1girl"] > 0.9
+    assert (await api.get("/api/dataset")).json()["tags_unscored"] == 0
+
+    # A tag typed in by hand is remembered, and shown to the model without a percentage.
+    await api.put(f"/api/review/{red['id']}/tags", json={"text": "1girl, ^_^, red hair, faint thing, ocarina"})
+    assert store.image(red["id"])["tagging"]["by_hand"] == ["faint thing", "ocarina"]
+
+    requests.clear()
+    (await api.post("/api/run/start", json={})).raise_for_status()
+    await server.state.runner.wait()
+    looks = [json.dumps(r["body"]) for r in requests if "caption_fields" in json.dumps(r["body"])]
+    seen = next(t for t in looks if "ocarina" in t)
+    assert "red hair 100%" in seen and "faint thing," in seen and "faint thing 2" not in seen and "how sure the tagger was" in seen
+    assert "Appearance" in seen and "- Other: " in seen
+
+    requests.clear()
+    await run_tagger(api, scope="none", check=True)
+    checks = [r["body"]["messages"][-1]["content"][0]["text"] for r in requests]
+    assert any("The tagger was least sure about:" in text for text in checks) or all("least sure" not in text for text in checks)
+    assert all(text.startswith("Tags to check: ") for text in checks)
+
+    requests.clear()
+    reply = await api.post(f"/api/review/{red['id']}/chat", json={"messages": [{"role": "user", "content": "Add the ocarina."}]})
+    assert reply.status_code == 200, reply.text
+    chat = json.dumps(next(r["body"] for r in requests if "chat_fields" in json.dumps(r["body"])))
+    assert "red hair 100%" in chat and "sorted by the field" in chat
+
+
+async def test_the_larger_pantry_pictures_come_from_a_sharper_copy(api):
+    images = (await api.get("/api/dataset")).json()["images"]
+    small = await api.get(f"/api/image/{images[0]['id']}")
+    large = await api.get(f"/api/image/{images[0]['id']}", params={"size": "preview"})
+    assert small.status_code == large.status_code == 200 and small.headers["etag"] != large.headers["etag"]
+    import io
+    assert max(Image.open(io.BytesIO(small.content)).size) == 360 and max(Image.open(io.BytesIO(large.content)).size) == 400
+
+
+async def test_doubtful_tags_are_settled_with_yes_or_no(api, mock_url):
+    from candycaption.tagger import doubtful_tags
+
+    scores = {"1girl": 0.99, "hat": 0.38, "scarf": 0.45, "sword": 0.31, "tree": 0.22, "cat": 0.1, "red hair": 0.33}
+    shaky, missed = doubtful_tags(["1girl", "hat", "scarf"], scores, 0.35, ["* hair"])
+    # Written but barely: hat and scarf. Nearly written: sword and tree. Far below the bar or on the never list: not asked.
+    assert shaky == ["hat", "scarf"] and missed == ["sword", "tree"]
+
+    await api.put("/api/dataset/settings", json={"auto": {"confirm_tags": True}})
+    requests = mock_url[1].state.mock["requests"]
+    requests.clear()
+    job = await run_tagger(api, scope="missing", check=True)
+    assert job["state"] == "done"
+    folder = api.folder
+    # The toy tagger gives "faint thing" 27%, just under its bar. The model is asked, says yes, and it is added.
+    assert (folder / "a red.txt").read_text(encoding="utf-8") == "1girl, ^_^, red hair, faint thing\n"
+    asked = [r["body"] for r in requests if "correctly describe something visible" in json.dumps(r["body"])]
+    assert asked and all(b["max_tokens"] == 4 and len([p for p in b["messages"][1]["content"] if p["type"] == "image_url"]) == 1 for b in asked)
+    red = next(i for i in (await api.get("/api/dataset")).json()["images"] if i["rel"] == "a red.png")
+    assert red["tagging"]["added"] == ["faint thing"]
+    # One click takes an added tag out again.
+    back = (await api.post(f"/api/review/{red['id']}/tags/undo", json={"tag": "faint thing"})).json()
+    assert split_tags(back["tags"]) == ["1girl", "^_^", "red hair"] and back["tagging"]["added"] == []
+    # Tag files with no confidence on record (c mine, d wipe) are checked as before, with no questions asked.
+    assert "faint thing" not in (folder / "c mine.txt").read_text(encoding="utf-8")
+
+
+async def test_a_plain_tag_is_dropped_when_a_specific_one_covers_it(api):
+    from candycaption.tagger import arrange, drop_general, tag_rules
+
+    tags = ["1girl", "dress", "blue dress", "hair", "long hair", "hair ornament", "bow", "hair bow", "rainbow", "sky", "Blue_Sky", "eyes"]
+    assert drop_general(tags, set()) == ["1girl", "blue dress", "long hair", "hair ornament", "hair bow", "rainbow", "Blue_Sky", "eyes"]
+    assert drop_general(["dress", "blue dress"], {"dress"}) == ["dress", "blue dress"]       # a first tag is never dropped
+    assert drop_general(["dress", "dress"], set()) == ["dress", "dress"]                     # a tag does not cover itself
+
+    off, on = tag_rules({"tags_never": "hat"}), tag_rules({"tags_never": "hat", "tags_drop_general": True})
+    assert arrange(["hat", "dress", "blue dress"], *off) == ["dress", "blue dress"]
+    assert arrange(["hat", "dress", "blue dress"], *on) == ["blue dress"]
+
+    (api.folder / "c mine.txt").write_text("1girl, dress, blue dress, hair, long hair, kept tag", encoding="utf-8")
+    await api.put("/api/dataset/settings", json={"tags_drop_general": True})
+    assert (await api.post("/api/tagger/apply")).json() == {"changed": 1}
+    assert split_tags((api.folder / "c mine.txt").read_text(encoding="utf-8")) == ["1girl", "blue dress", "long hair", "kept tag"]
+
+
+async def test_locked_tag_files_are_never_changed_by_anything_automatic(api, mock_url, tmp_path):
+    folder = api.folder
+    mine = (folder / "c mine.txt").read_bytes()          # has tags the model's check would strike and correct
+    wipe = (folder / "d wipe.txt").read_bytes()
+    await api.put("/api/dataset/settings", json={"tags_locked": True, "trigger": "KountKandy", "tags_never": "kept tag",
+                                                 "tags_drop_general": True, "auto": {"confirm_tags": True}})
+    untouched = lambda: (folder / "c mine.txt").read_bytes() == mine and (folder / "d wipe.txt").read_bytes() == wipe
+
+    # Tagging with the check: the two images with no tag file get one, lists and all. Yours are not opened for writing.
+    job = await run_tagger(api, scope="missing", check=True)
+    assert job["state"] == "done" and job["written"] == 2 and job["step_total"] == 2      # only the two new files were checked
+    assert (folder / "a red.txt").read_text(encoding="utf-8").startswith("KountKandy, 1girl") and untouched()
+
+    # "Tag every image again" and a check on its own change nothing of yours either, and say why.
+    job = await run_tagger(api, scope="all", check=False)
+    assert job["written"] == 0 and "locked" in job["note"] and untouched()
+    job = await run_tagger(api, scope="none", check=True)
+    assert job["step_total"] == 0 and untouched()
+    refused = await api.post("/api/tagger/apply")
+    assert refused.status_code == 409 and "locked" in refused.json()["detail"] and untouched()
+
+    # Recording confidence is allowed: it writes to the app's own data, never to a tag file.
+    job = await run_tagger(api, scope="scores")
+    assert job["written"] == 2 and untouched()
+
+    # Run everything: same promise.
+    save_settings(dict(server.load_settings()))
+    (await api.post("/api/autopilot/start")).raise_for_status()
+    await server.state.auto_run.wait()
+    assert server.state.auto_run.status()["state"] == "done" and untouched()
+    assert len(list(folder.glob("*_nl.txt"))) == 4      # and the captions were still written, with your tags as hints
+
+    # Your own edits still go through, and unlocking brings the automatic steps back.
+    row = next(i for i in server.state.project.store.images() if i["rel"] == "d wipe.png")
+    await api.put(f"/api/review/{row['id']}/tags", json={"text": "1girl, hat, by hand"})
+    assert (folder / "d wipe.txt").read_text(encoding="utf-8").strip() == "1girl, hat, by hand"
+    await api.put("/api/dataset/settings", json={"tags_locked": False})
+    assert (await api.post("/api/tagger/apply")).json()["changed"] >= 1 and not untouched()

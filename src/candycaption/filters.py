@@ -61,6 +61,8 @@ def _term(token: str) -> Predicate:
     if key in ("tag", "tags"):
         return lambda row: value in row["tags"].lower()
     if key == "reviewed":
+        if value in ("auto", "autopilot"):
+            return lambda row: bool(row.get("auto_approved"))      # approved by the autopilot, not by a person
         want = value in ("yes", "true", "1", "y")
         return lambda row: bool(row["reviewed"]) == want
     if key == "status":

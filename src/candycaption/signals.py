@@ -247,6 +247,44 @@ def tag_contradictions(fields: dict[str, str], tags: list[str], names: dict[str,
     return items
 
 
+def group_tags(tags: list[str], tag_map: dict[str, Any], fields: list[str]) -> list[tuple[str | None, list[str]]]:
+    """Sort tags under the field each most likely belongs to: [(field key, tags)], in the recipe's field
+    order, with tags that fit nowhere last under None. Tags keep their order inside a group."""
+    import fnmatch
+
+    groups: dict[str | None, list[str]] = {}
+    for tag in tags:
+        home = None
+        for spec in tag_map.get("tag_groups") or []:
+            if spec.get("field") in fields and any(fnmatch.fnmatchcase(tag, pattern) for pattern in spec.get("patterns") or []):
+                home = spec["field"]
+                break
+        groups.setdefault(home, []).append(tag)
+    ordered = [(key, groups[key]) for key in fields if key in groups]
+    return ordered + ([(None, groups[None])] if None in groups else [])
+
+
+def unmentioned_tags(tags: list[str], text: str, skip: set[str], limit: int = 15) -> list[str]:
+    """Tags whose words do not turn up anywhere in the text. A rough reading aid, not a flag.
+
+    A tag counts as mentioned when each of its words, or a close form of it, is in the text, so
+    "holding sword" is covered by "holds a sword". The text may well cover a tag in other words;
+    this only points at things worth a second look.
+    """
+    words = set(WORD_RE.findall(text.lower()))
+    stems = {w[:max(4, len(w) - 3)] for w in words}
+    out = []
+    for tag in tags:
+        if tag in skip or "(" in tag or re.fullmatch(r"\d*\+?(girl|boy|other)s?", tag) or tag.startswith(("no_", "multiple_")):
+            continue
+        parts = [p for p in re.split(r"[_\s-]+", tag.lower()) if len(p) > 2 and p not in ("the", "and", "with", "from", "viewer")]
+        if parts and not all(p in words or p[:max(4, len(p) - 3)] in stems for p in parts):
+            out.append(tag)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def _has_phrase(text: str, phrase: str) -> bool:
     """The phrase as whole words, not as part of a longer word ("night" is not in "knight")."""
     return re.search(r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])", text) is not None

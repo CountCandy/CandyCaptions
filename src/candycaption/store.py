@@ -36,6 +36,16 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_trigger_first": True,
     "tags_first": "",
     "tags_never": "",
+    # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".
+    "tags_drop_general": False,
+    # Tag files that were already there are never changed by the Label Maker, the lists or the model's check.
+    "tags_locked": False,
+    # The captioner is told the tags were checked by a person and can be relied on.
+    "tags_trusted": False,
+    # Words the code puts at the start of every description, as one sentence. The model never writes them.
+    "caption_opening": "",
+    # The Conveyor Belt (autopilot): see autopilot.DEFAULT_AUTO. Missing keys take their defaults there.
+    "auto": {},
 }
 
 SCHEMA = """

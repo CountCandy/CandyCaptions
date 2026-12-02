@@ -331,8 +331,32 @@ KNOWN_FACTS = (
 )
 
 
+def tag_brief(groups: list[tuple[str | None, list[str]]], names: dict[str, str], scores: dict[str, float],
+              settled: set[str], trusted: bool) -> str:
+    """The tags as the model is shown them: sorted under the field they belong to, each with how sure the
+    tagger was. `settled` tags were added by a person or corrected by the model's check, so they carry no number.
+    When the user has checked the tags, no numbers are shown at all: every tag is a fact."""
+    def show(tag: str) -> str:
+        text = tag.replace("_", " ") if len(tag) > 3 else tag
+        score = None if trusted or tag in settled else scores.get(tag)
+        return f"{text} {round(score * 100)}%" if score is not None else text
+
+    lines = [f"- {names.get(key, 'Other') if key else 'Other'}: {', '.join(show(t) for t in tags)}" for key, tags in groups]
+    if trusted:
+        head = ("Tags for this image, checked by a person and sorted by the field they belong to. Treat them as facts "
+                "about what is in the image: everything they name should appear in that field. They list contents "
+                "and are not a description, so still describe what you see.")
+    else:
+        numbered = any("%" in line for line in lines)
+        head = ("Tags from a tagger, sorted by the field they most likely belong to. They are hints and may be wrong."
+                + (" The percentage after a tag is how sure the tagger was: trust a high one more, and look closely "
+                   "before using a low one. A tag with no percentage was added or corrected after the tagger ran, "
+                   "so it is more reliable than any percentage." if numbered else ""))
+    return head + "\n" + "\n".join(lines)
+
+
 def look_messages(snapshot: dict[str, Any], image_url: str, tags: str, filename: str,
-                  http_url: str | None = None, note: str = "") -> list[dict[str, Any]]:
+                  http_url: str | None = None, note: str = "", brief: str | None = None) -> list[dict[str, Any]]:
     """Fixed text first and the image last, so the server can reuse the shared opening."""
     prefill = snapshot["prefill"]
     values = placeholder_values(snapshot, tags, filename)
@@ -343,7 +367,14 @@ def look_messages(snapshot: dict[str, Any], image_url: str, tags: str, filename:
         "Fields:\n" + form,
         "Reply with one JSON object that has exactly these keys, each a string.",
     ])
-    tag_text = f"Tags from the tagger (hints, may be wrong): {tags}" if tags else "No tags are available for this image."
+    if tags and brief:
+        tag_text = brief
+    elif tags and snapshot.get("tags_trusted"):
+        tag_text = ("Tags for this image, checked by a person. Treat them as facts about what is in the image: "
+                    "everything they name should appear in the field where it belongs. They list contents and "
+                    f"are not a description, so still describe what you see: {tags}")
+    else:
+        tag_text = f"Tags from the tagger (hints, may be wrong): {tags}" if tags else "No tags are available for this image."
     if note.strip():
         tag_text += "\n\n" + KNOWN_FACTS.format(note=note.strip())
     return [

@@ -5,6 +5,7 @@
     let filter = null;     // health check key, or null for everything
     let shown = 240;
     let order = localStorage.getItem('pantryOrder') || 'az';
+    let size = ['small', 'medium', 'large', 'huge'].includes(localStorage.getItem('pantrySize')) ? localStorage.getItem('pantrySize') : 'small';
     let view = localStorage.getItem('pantryView') === 'grid' ? 'grid' : 'list';
 
     async function openFolder(path, button) {
@@ -68,7 +69,7 @@
                 h('button', { class: 'quiet', onclick: () => browse(input) }, 'Browse…'),
                 h('button', { onclick: (e) => openFolder(input.value, e.target) }, d.open ? 'Open' : 'Open folder')),
             (d.recent || []).length ? h('div', { class: 'chips', style: 'margin-top:10px' }, h('span', { class: 'hint' }, 'Recent:'),
-                d.recent.map((path) => h('span', { class: 'chip neutral clickable', title: path, onclick: () => openFolder(path) }, path.split(/[\\/]/).slice(-2).join('/')))) : null,
+                d.recent.map((path) => h('span', { class: 'chip neutral clickable', title: path, onclick: () => openFolder(path) }, path.split(/[\\/]/).filter(Boolean).slice(-3).join('/')))) : null,
             d.open ? null : h('div', { class: 'empty' }, 'The jar is empty. Point me at a folder of images.'));
     }
 
@@ -128,6 +129,7 @@
             ['missing', d.tags_stale ? `Tag the ${untagged} image${untagged === 1 ? '' : 's'} with no tag file or a replaced picture` : `Tag the ${untagged} image${untagged === 1 ? '' : 's'} with no tag file`],
             ['all', 'Tag every image again (old tags are kept in each image\'s history)'],
             ['none', 'Do not tag; only check the tags that are there'],
+            ['scores', `Do not change any tags; only record how sure the tagger is (${d.tags_unscored || 0} without)`],
         ];
         return h('div', { class: 'card' },
             h('h2', null, candy('Label Maker', 'auto-tagger: writes a tag file for each image')),
@@ -144,11 +146,15 @@
                     ? h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => { await api('/api/tagger/stop', 'POST'); }) }, 'Stop')
                     : h('button', { onclick: (e) => act(e.target, async () => {
                         if (tagScope === 'all' && d.tagged && !confirm(`Replace the tag files of all ${d.images.length} images? The old tags stay in each image's history.`)) return;
-                        d.tag_job = await api('/api/tagger/run', 'POST', { scope: tagScope, check: tagCheck });
+                        d.tag_job = await api('/api/tagger/run', 'POST', { scope: tagScope, check: tagScope === 'scores' ? false : tagCheck });
                         render();
                     }) }, 'Make the labels')),
             line ? h('p', { id: 'tagLine', class: job.state === 'failed' ? 'notice' : 'hint', style: 'margin-top:10px' }, line) : h('p', { id: 'tagLine', class: 'hint', style: 'margin-top:10px' }),
             job.note ? h('p', { class: 'notice', style: 'margin-top:6px' }, job.note) : null,
+            h('label', { class: 'check', style: 'margin-top:12px', title: 'For a dataset that already has tags you trust. With this on, a tag file that exists is never changed by anything automatic: not re-tagged, not edited by the model\'s check, not rewritten by the lists below. Images with no tag file still get one, and you can still edit tags by hand in the Sorting Table. Recording how sure the tagger is stays allowed, because it changes no file.' },
+                h('input', { type: 'checkbox', checked: !!d.settings.tags_locked, disabled: running, onchange: (e) => act(null, async () => { await saveTagList({ tags_locked: e.target.checked }); d.tags_locked = e.target.checked; render(); }) }),
+                '🔒 Lock the tag files that are already here', h('span', { class: 'plain' }, 'the tagger, the model\'s check and the lists leave them untouched')),
+            d.tags_locked ? h('p', { class: 'hint', style: 'margin:2px 0 0 26px' }, `Locked: the ${d.tagged} existing tag file${d.tagged === 1 ? ' is' : 's are'} safe from the Label Maker and from Run everything. Only images with no tag file are tagged.`) : null,
             h('h3', { style: 'margin-top:16px' }, 'This dataset\'s tag lists', h('span', { class: 'plain' }, 'applied to every tag file the Label Maker writes or checks')),
             h('div', { class: 'grid2' },
                 h('div', { class: 'field' },
@@ -160,9 +166,15 @@
                 h('div', { class: 'field' },
                     h('label', null, 'Tags never to write', h('span', { class: 'plain' }, 'separated by commas; * stands for anything')),
                     h('textarea', { rows: 3, value: d.settings.tags_never || '', disabled: running, placeholder: 'for a character LoRA, the fixed traits the trigger word should carry: * hair, * eyes', onchange: (e) => saveTagList({ tags_never: e.target.value }) }),
-                    h('p', { class: 'hint', style: 'margin-top:4px' }, 'Leaving a trait out of the tags lets the trigger word absorb it. The model cannot strike or change a tag from the first list.'))),
+                    h('p', { class: 'hint', style: 'margin-top:4px' }, 'Leaving a trait out of the tags lets the trigger word absorb it. The model cannot strike or change a tag from the first list.'),
+                    h('label', { class: 'check', title: 'Taggers write both the plain tag and the specific one: "dress" and "blue dress", "hair" and "long hair". With this on, the plain one is left out whenever a tag ending in the same word is there. Leave it off if you want the LoRA to answer to the plain tag on its own as well.' },
+                        h('input', { type: 'checkbox', checked: !!d.settings.tags_drop_general, disabled: running, onchange: (e) => saveTagList({ tags_drop_general: e.target.checked }) }),
+                        'Drop the plain tag when a specific one is there', h('span', { class: 'plain' }, 'dress, blue dress → blue dress')))),
+            h('label', { class: 'check', title: 'Normally the captioner is told the tags are hints that may be wrong. Tick this once you have been through them, and it is told they were checked by a person and that everything they name should end up in the caption\'s fields. It takes effect the next time an image is captioned or regenerated.' },
+                h('input', { type: 'checkbox', checked: !!d.settings.tags_trusted, disabled: running, onchange: (e) => saveTagList({ tags_trusted: e.target.checked }) }),
+                'I have checked the tags', h('span', { class: 'plain' }, 'the captioner relies on them instead of treating them as hints')),
             h('div', { class: 'row' },
-                h('button', { class: 'quiet small', disabled: running || !d.tagged, title: 'Rewrites the tag files that do not follow the lists yet. The old tags stay in each image\'s history.',
+                h('button', { class: 'quiet small', disabled: running || !d.tagged || d.tags_locked, title: d.tags_locked ? 'The tag files are locked. Untick the lock above to apply the lists.' : 'Rewrites the tag files that do not follow the lists yet. The old tags stay in each image\'s history.',
                     onclick: (e) => act(e.target, async () => {
                         const result = await api('/api/tagger/apply', 'POST');
                         toast(result.changed ? `${result.changed} tag file${result.changed === 1 ? '' : 's'} brought in line with the lists.` : 'Every tag file already follows the lists.');
@@ -206,6 +218,9 @@
                     h('label', { style: 'margin:0' }, 'View'),
                     h('select', { style: 'width:auto', onchange: (e) => { view = e.target.value; localStorage.setItem('pantryView', view); render(); } },
                         [['list', 'List with hint lines'], ['grid', 'Grid']].map(([value, label]) => h('option', { value, selected: view === value }, label))),
+                    view === 'list' ? [h('label', { style: 'margin:0' }, 'Pictures'),
+                        h('select', { style: 'width:auto', title: 'How large each picture is in the list. Large shows enough to write a hint without opening the image.', onchange: (e) => { size = e.target.value; localStorage.setItem('pantrySize', size); render(); } },
+                            [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large'], ['huge', 'Extra large']].map(([value, label]) => h('option', { value, selected: size === value }, label)))] : null,
                     h('label', { style: 'margin:0' }, 'Order'),
                     h('select', { style: 'width:auto', onchange: (e) => { order = e.target.value; localStorage.setItem('pantryOrder', order); render(); } },
                         [['az', 'File name, A to Z'], ['za', 'File name, Z to A'], ['todo', 'Not captioned first'], ['problems', 'Most freshness notes first']]
@@ -213,7 +228,7 @@
             h('p', { class: 'hint', style: 'margin-bottom:10px' }, view === 'list'
                 ? 'A hint is given to the model as fact when it looks at that image, in the Taste Test and in the Candy Factory. Leave it empty for images that need no help. Click a picture to see it large; ★ pins it to the Sampler Box (test set).'
                 : 'Click an image to see it large and give it a hint. ★ pins it to the Sampler Box (test set).'),
-            h('div', { class: view === 'grid' ? 'thumbs' : 'pantry-list' }, images.slice(0, shown).map((image) => {
+            h('div', { class: view === 'grid' ? 'thumbs' : `pantry-list size-${size}` }, images.slice(0, shown).map((image) => {
                 const unreadable = image.health.some((b) => b.check === 'unreadable');
                 const pin = h('button', {
                     class: 'pin' + (image.pinned ? ' on' : ''), title: 'Pin to the Sampler Box (test set)', onclick: (e) => {
@@ -222,7 +237,8 @@
                     },
                 }, '★');
                 const open = () => { if (!unreadable) viewImage(image.id, image.rel, image.has_caption ? [['Open in the Sorting Table', () => App.tabs.review.open(image.id)]] : [], { value: image.note, onsave: (saved) => { image.note = saved; render(); } }); };
-                const picture = unreadable ? h('div', { style: 'aspect-ratio:1; display:grid; place-items:center', class: 'muted' }, 'cannot be read') : h('img', { src: thumbUrl(image.id), loading: 'lazy' });
+                const roomy = view === 'list' && (size === 'large' || size === 'huge');     // these need a sharper picture than the small thumbnail
+                const picture = unreadable ? h('div', { style: 'aspect-ratio:1; display:grid; place-items:center', class: 'muted' }, 'cannot be read') : h('img', { src: thumbUrl(image.id, roomy ? 'preview' : 'thumb'), loading: 'lazy' });
                 // One badge per kind of problem: an image that is a near duplicate of four others shows it once.
                 const kinds = [...new Map(image.health.map((b) => [b.check, { check: b.check, detail: image.health.filter((x) => x.check === b.check).map((x) => x.detail).filter(Boolean).join('; ') }])).values()];
                 const badges = kinds.map((b) => {
@@ -252,7 +268,7 @@
                     return h('div', { class: 'pantry-row' },
                         h('div', { class: 'thumb', title: 'Click to see the image at full size', onclick: open }, picture, unreadable ? null : pin),
                         h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges),
-                            tagChanges(image.id, image.tagging, (reply) => { image.tagging = reply.tagging && (reply.tagging.removed.length || reply.tagging.replaced.length || reply.tagging.refused) ? reply.tagging : null; render(); })),
+                            tagChanges(image.id, image.tagging, (reply) => { const t = reply.tagging; image.tagging = t && ((t.removed || []).length || (t.replaced || []).length || (t.added || []).length || t.refused) ? t : null; render(); })),
                         hint, saved);
                 }
                 return h('div', { class: 'thumb', title: `${image.rel} · ${image.width}×${image.height}`, onclick: open },

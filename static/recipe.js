@@ -71,9 +71,10 @@ function renderRecipe(container) {
                                 rerender();
                             },
                         }, App.prefills.map((p) => h('option', { value: p.id, selected: p.id === prefill.id }, p.name)))),
-                    h('div', { class: 'field' }, h('label', null, 'Trigger word', h('span', { class: 'plain' }, 'fills {trigger}')),
-                        h('input', { type: 'text', value: settings.trigger, placeholder: prefill.id === 'style' ? 'optional' : 'names the character or concept', oninput: (e) => patchDataset({ trigger: e.target.value }) }))),
+                    h('div', { class: 'field' }, h('label', { title: 'The made-up word that stands for what the LoRA teaches. The Label Maker puts it first in every tag file. In a recipe it fills {trigger}: the Character and Concept recipes use it to name the subject; the Style recipe does not write it into captions, which is what the caption opening below is for.' }, 'Trigger word', h('span', { class: 'plain' }, 'leads the tag files; fills {trigger}')),
+                        h('input', { type: 'text', value: settings.trigger, placeholder: prefill.id === 'style' ? 'for example KountKandy' : 'names the character or concept', oninput: (e) => patchDataset({ trigger: e.target.value }) }))),
                 h('p', { class: 'hint', style: 'margin:-4px 0 10px' }, prefill.summary),
+                openingBox(settings, rerender),
                 h('div', { class: 'field' }, h('label', null, 'Extra instructions for this dataset', h('span', { class: 'plain' }, 'one per line')),
                     h('textarea', { rows: 7, value: settings.extra_instructions, placeholder: 'The character\'s trigger is kyarine.', oninput: (e) => patchDataset({ extra_instructions: e.target.value }) })),
                 h('p', { class: 'hint' }, 'Options switched on: ', onToggles.length ? onToggles.join(' · ') : 'none', '. ',
@@ -105,6 +106,59 @@ function renderRecipe(container) {
                     h('span', { class: 'hint' }, 'fixed, so test runs can be compared'),
                     h('input', { type: 'number', value: settings.sampling.seed, disabled: !honored('seed'), onchange: (e) => patchDataset({ sampling: { seed: Number(e.target.value) || 0 } }) })),
                 thinkingRows(settings, patchDataset, rerender))));
+}
+
+// The caption opening: words the code puts at the start of every description. The model never writes them,
+// so they come out identical on every image, which is what a trigger needs.
+let openingIdea = null;
+function openingBox(settings, rerender) {
+    const d = App.dataset;
+    const preview = h('span', null, d.opening ? `Every description starts with: ${d.opening}` : 'Empty: descriptions start with what the model wrote.');
+    const save = async (value) => {
+        settings.caption_opening = value;
+        await flushDatasetSettings();
+        Object.assign(d, await api('/api/dataset'));
+        rerender();
+    };
+    const apply = (button) => act(button, async () => {
+        const result = await api('/api/opening/apply', 'POST');
+        toast(result.changed ? `${result.changed} description${result.changed === 1 ? '' : 's'} updated.` : 'Every description already has it.');
+        Object.assign(d, await api('/api/dataset'));
+        rerender();
+    });
+    const idea = openingIdea && h('div', { class: 'notice', style: 'margin-top:8px' },
+        h('b', null, 'Suggested: '), openingIdea.opening,
+        h('div', { class: 'hint', style: 'margin:4px 0 8px' }, `From the Style and medium notes of ${openingIdea.based_on} captioned images. Nothing has been changed yet.`),
+        h('div', { class: 'row' },
+            h('button', { class: 'small', title: 'Sets this as the caption opening and puts it on every description that exists. You can still edit it in the box afterwards.',
+                onclick: (e) => act(e.target, async () => { await save(openingIdea.opening); await api('/api/opening/apply', 'POST'); openingIdea.usedOpening = true; Object.assign(d, await api('/api/dataset')); rerender(); }) }, openingIdea.usedOpening ? '✓ Used for the descriptions' : 'Use for the descriptions'),
+            h('button', { class: 'quiet small', onclick: () => { openingIdea = null; rerender(); } }, 'Dismiss')),
+        openingIdea.tags.length || openingIdea.unknown_tags.length ? h('div', { style: 'margin-top:10px' },
+            h('b', null, 'Closest tags: '), openingIdea.tags.length ? openingIdea.tags.join(', ') : 'none the tagger knows',
+            openingIdea.unknown_tags.length ? h('span', { class: 'hint' }, ` (left out, not real tags: ${openingIdea.unknown_tags.join(', ')})`) : null,
+            openingIdea.tags_checked ? null : h('span', { class: 'hint' }, ' (not checked against the tagger\'s list, because the tagger is not downloaded yet)'),
+            openingIdea.tags.length ? h('div', { class: 'row', style: 'margin-top:6px' },
+                h('button', { class: 'small', title: 'Adds these to "Other tags to always put first" in the Pantry\'s Label Maker, after the trigger word, and applies the lists to the tag files.',
+                    onclick: (e) => act(e.target, async () => {
+                        const have = (settings.tags_first || '').split(',').map((t) => t.trim()).filter(Boolean);
+                        settings.tags_first = [...new Set([...have, ...openingIdea.tags])].join(', ');
+                        await flushDatasetSettings();
+                        const result = await api('/api/tagger/apply', 'POST');
+                        openingIdea.usedTags = true;
+                        toast(`Added to the first tags. ${result.changed} tag file${result.changed === 1 ? '' : 's'} updated.`);
+                        rerender();
+                    }) }, openingIdea.usedTags ? '✓ Used for the tag files' : 'Use for the tag files')) : null) : null);
+    return h('div', { class: 'field' },
+        h('label', { title: 'Put your trigger word and any fixed style words here. The code adds them as the first sentence of every description, after the model has finished, so the model cannot reword them and the recipe\'s banned words do not apply to them.' },
+            'Caption opening', h('span', { class: 'plain' }, 'the same first sentence on every description, added by the app')),
+        h('input', { type: 'text', value: settings.caption_opening || '', placeholder: 'for example: KountKandy, painterly and soft shading', onchange: (e) => act(null, () => save(e.target.value)) }),
+        h('p', { class: 'hint', style: 'margin-top:4px' }, preview,
+            d.opening_missing ? ` ${d.opening_missing} description${d.opening_missing === 1 ? ' does' : 's do'} not have it yet.` : ''),
+        h('div', { class: 'row', style: 'margin-top:6px' },
+            h('button', { class: 'quiet small', disabled: !d.captioned, title: 'Puts the opening on every description that exists, replacing an earlier opening. With the box empty, it takes the opening off.', onclick: (e) => apply(e.target) }, 'Put it on the existing descriptions'),
+            h('button', { class: 'quiet small', title: 'The Captioner reads the Style and medium notes it wrote for this dataset and proposes the style words most of them share. You decide whether to use them.',
+                onclick: (e) => act(e.target, async () => { openingIdea = await api('/api/opening/suggest', 'POST'); rerender(); }) }, 'Suggest style words')),
+        idea);
 }
 
 // Thinking: the model reasons before it answers. It is used where the image is read (the look step and
