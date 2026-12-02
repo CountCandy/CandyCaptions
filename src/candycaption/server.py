@@ -41,7 +41,7 @@ from . import tagger
 from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
-from .testbench import promote, request_preview, run_bench, summarize
+from .testbench import export_text, promote, request_preview, run_bench, summarize
 from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -1209,10 +1209,12 @@ async def replace_apply(body: dict = Body(...)):
 def bench_payload() -> dict[str, Any]:
     proj = project()
     pins = []
+    avoid = proj.store.testset_avoid()
     for image_id, facts in proj.store.testset().items():
         image = proj.store.image(image_id)
         if image and not image["missing"]:
-            pins.append({"id": image_id, "rel": image["rel"], "facts": facts, "note": image.get("note") or ""})
+            pins.append({"id": image_id, "rel": image["rel"], "facts": facts, "avoid": avoid.get(image_id) or [],
+                         "note": image.get("note") or ""})
     pins.sort(key=lambda pin: natural_key(pin["rel"]))
     return {"pins": pins, "runs": [summarize(r) for r in proj.store.test_runs()], "busy": state.bench_busy}
 
@@ -1234,6 +1236,24 @@ async def bench_facts(body: dict = Body(...)):
     facts = [" ".join(str(f).split()) for f in body.get("facts") or [] if str(f).strip()]
     project().store.set_facts(int(body["id"]), facts)
     return bench_payload()
+
+
+@app.put("/api/test/avoid")
+async def bench_avoid(body: dict = Body(...)):
+    avoid = [" ".join(str(f).split()) for f in body.get("avoid") or [] if str(f).strip()]
+    project().store.set_avoid(int(body["id"]), avoid)
+    return bench_payload()
+
+
+@app.get("/api/test/run/{run_id}/export")
+async def bench_export(run_id: int):
+    proj = project()
+    run = proj.store.test_run(run_id)
+    if not run:
+        raise fail(404, "That test run is gone.")
+    name = re.sub(r"[^A-Za-z0-9 _-]+", "", run["label"]).strip() or f"run {run_id}"
+    return Response(export_text(proj, run), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.txt"'})
 
 
 @app.post("/api/test/run")

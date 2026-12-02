@@ -95,6 +95,9 @@ class Store:
             for column in ("note", "style", "tagging"):
                 if column not in have:
                     self._db.execute(f"ALTER TABLE images ADD COLUMN {column} TEXT")
+            # Stores made before the answer key had a "must not say" list get the column added.
+            if "avoid" not in {row["name"] for row in self._db.execute("PRAGMA table_info(testset)")}:
+                self._db.execute("ALTER TABLE testset ADD COLUMN avoid TEXT")
             self._db.commit()
         self.set_meta("folder", str(self.folder))
 
@@ -209,6 +212,13 @@ class Store:
 
     def set_facts(self, image_id: int, facts: list[str]) -> None:
         self._run("UPDATE testset SET facts=? WHERE image_id=?", (json.dumps(facts), image_id))
+
+    def testset_avoid(self) -> dict[int, list[str]]:
+        """Per pinned image, the words and phrases a caption must not say."""
+        return {r["image_id"]: json.loads(r["avoid"] or "[]") for r in self._all("SELECT * FROM testset")}
+
+    def set_avoid(self, image_id: int, avoid: list[str]) -> None:
+        self._run("UPDATE testset SET avoid=? WHERE image_id=?", (json.dumps(avoid), image_id))
 
     def add_test_run(self, label: str, snapshot: dict[str, Any], results: list[dict[str, Any]]) -> int:
         run_id = self._run("INSERT INTO test_runs(created,label,snapshot,results) VALUES(?,?,?,?)",
