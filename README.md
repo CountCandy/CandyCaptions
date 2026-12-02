@@ -277,6 +277,33 @@ Which word pairs count as "different facts", which tags are checked against whic
 count as opposites are editable lists (Recipe Box, at the bottom). Flavor Clash only flags a disagreement; a
 tag the caption does not mention is never a clash.
 
+### The Conveyor Belt: letting a run settle itself
+
+The app is good at spotting captions that may be wrong. The Conveyor Belt card in the Candy Factory has it
+deal with as many of those as it can, so that what reaches you is only what it could not settle. Each stage
+is a tick box, kept per dataset, and applies to every batch.
+
+| Stage | What it does | Extra requests per image | On at first |
+| --- | --- | --- | --- |
+| Settle doubts | For every flag, the model is shown the image and the doubt, and corrects the field if it is wrong. Up to two rounds. What it stands by stays flagged. | one per round, only for flagged images | yes |
+| Judge and approve | The Taste Tester answers yes or no about every field. A caption with no flag left and every field confirmed is approved by the autopilot. | one short one per field | yes |
+| Drop what is not there | The Taste Tester marks sentences the image does not support, and they are taken out. A caption that lost a sentence is left for you. | one | no |
+| Closer look | The model also looks at four enlarged quarters of the image and adds small things it finds to Small details. Skipped under 1024 pixels. | four with an image each | no |
+| Settle doubtful tags | In the Label Maker, a yes or no question for each tag the tagger was unsure of: confirmed near-misses are added, rejected ones removed. | up to twelve short ones | yes |
+
+**Run everything** tags the images that have no tag file, has the model check the tags, then captions the
+folder with the ticked stages, and ends with a count: how many were captioned, how many the autopilot
+approved, and how many are waiting for you.
+
+Captions the autopilot approved leave the normal Sorting Table queue. The **✓ Autopilot** chip there lists
+them, so you can spot-check, and putting one back in the queue takes its approval away. Each caption shows
+what was done to it: which fields were corrected, what was found up close, and which sentences were taken
+out. Every earlier version is in the caption's history.
+
+The autopilot's approval is only as good as the second opinion behind it. Use a different model as Taste
+Tester than as Captioner, and score a change on your pinned Taste Test images before trusting it on a whole
+dataset: the stages run in the Taste Test too.
+
 ### Thinking
 
 Some models can reason before they answer. Tick **Thinking** in the recipe's sampling settings (Taste Test
@@ -359,6 +386,7 @@ src/candycaption/
 ├── backends.py     what each backend honors
 ├── connect.py      Test connection
 ├── dataset.py      scanning, caption files, health checks, find and replace
+├── autopilot.py    The Conveyor Belt: settle doubts, closer look, drop what is not there, approve
 ├── tagger.py       Label Maker: tag files from the image, and the model's check of them
 ├── style.py        Flavor Profile: source-quality pass, style lens, ringer test
 ├── similar.py      Flavor Profile: pairs of images or captions that are too alike

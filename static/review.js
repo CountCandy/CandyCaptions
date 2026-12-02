@@ -314,6 +314,14 @@
                     h('div', { class: 'row', style: 'margin:10px 0 14px' },
                         h('button', { onclick: (e) => act(e.target, approve) }, d.reviewed ? 'Put back in the queue' : 'Approve'),
                         h('button', { class: 'quiet', onclick: openChat, disabled: !d.fields, title: d.fields ? 'Tell the model what is wrong and let it rewrite the caption' : 'Sweet Talk works from the fields the model filled in, and this caption has none. Regenerate it first.' }, candy('Sweet Talk', 'review chat'))),
+                    d.auto ? h('div', { class: 'notice', style: 'margin-bottom:14px' },
+                        h('b', null, candy('Conveyor Belt', 'what the autopilot did to this caption')),
+                        d.auto_approved ? h('div', null, h('span', { class: 'chip good' }, '✓'), ' Approved by the autopilot: nothing was flagged and the Taste Tester confirmed every field. Put it back in the queue if you disagree.') : null,
+                        (d.auto.repaired || []).length ? h('div', null, `Looked again and corrected: ${d.auto.repaired.join(', ')}.`) : ((d.auto.doubts || []).length ? h('div', null, 'Looked again at the flags below and kept the fields as they were.') : null),
+                        (d.auto.doubts || []).length ? h('div', { class: 'hint' }, 'The doubts it was given: ', d.auto.doubts.join('; ')) : null,
+                        (d.auto.closer || []).length ? h('div', { class: 'hint' }, 'Found up close: ', d.auto.closer.join('; ')) : null,
+                        (d.auto.removed || []).length ? h('div', null, 'Took out, as not shown in the image: ', d.auto.removed.map((s) => h('span', { class: 'chip neutral', style: 'margin:2px' }, s)), h('span', { class: 'hint' }, ' The earlier caption is in the history below.')) : null,
+                        d.auto.error ? h('div', { class: 'hint' }, d.auto.error) : null) : null,
                     h('label', null, 'Tags', h('span', { class: 'plain' }, d.rel.replace(/\.[^.]+$/, '') + '.txt')),
                     h('textarea', { rows: 3, value: d.tags, onchange: (e) => act(null, () => saveText('tags', e.target.value)) }),
                     tagChanges(d.id, d.tagging, (reply) => refreshFrom(reply)),
@@ -370,6 +378,11 @@
                         const all = h('span', { class: 'chip neutral clickable' + (query.trim() ? '' : ' selected'), title: 'Clear the filter and show the whole queue' }, 'All');
                         all.onclick = () => applyFilter('');
                         return all;
+                    })(),
+                    (() => {
+                        const chip = h('span', { class: 'chip good clickable' + (query.trim() === 'reviewed:auto' ? ' selected' : ''), title: 'Captions the autopilot approved by itself: nothing was flagged and the Taste Tester confirmed every field. They are left out of the normal queue. Spot-check a few here.' }, '✓ Autopilot');
+                        chip.onclick = () => applyFilter(query.trim() === 'reviewed:auto' ? '' : 'reviewed:auto');
+                        return chip;
                     })(),
                     Object.keys(FLAGS).map((signal) => {
                         const chip = flagChip(signal, false);

@@ -229,13 +229,15 @@ function viewImage(id, rel, actions = [], hint = null) {
 // whenever the image is captioned, and saved the moment you click away.
 // What the model changed in an image's tags. Click a change to undo it. `after` gets the server's reply.
 function tagChanges(id, tagging, after) {
-    if (!tagging || !((tagging.removed || []).length || (tagging.replaced || []).length || tagging.refused)) return null;
+    if (!tagging || !((tagging.removed || []).length || (tagging.replaced || []).length || (tagging.added || []).length || tagging.refused)) return null;
     const undo = (tag) => act(null, async () => { const reply = await api(`/api/review/${id}/tags/undo`, 'POST', { tag }); if (after) after(reply); });
     return h('div', { class: 'tag-changes' },
         (tagging.removed || []).length ? [h('span', { class: 'hint' }, 'Model struck:'),
             tagging.removed.map((tag) => h('span', { class: 'chip neutral clickable struck', title: 'Click to put this tag back', onclick: () => undo(tag) }, tag))] : null,
         (tagging.replaced || []).length ? [h('span', { class: 'hint' }, 'Model corrected:'),
             tagging.replaced.map(([from, to]) => h('span', { class: 'chip neutral clickable', title: `Click to change it back to ${from}`, onclick: () => undo(from) }, h('s', null, from), ' → ', to))] : null,
+        (tagging.added || []).length ? [h('span', { class: 'hint' }, 'Model added:'),
+            tagging.added.map((tag) => h('span', { class: 'chip neutral clickable', title: 'The tagger nearly wrote this tag and the model confirmed it. Click to take it out again.', onclick: () => undo(tag) }, '+ ', tag))] : null,
         tagging.refused ? h('span', { class: 'chip health', title: tagging.refused }, '⚠ tags not checked: hover for why') : null);
 }
 

@@ -27,7 +27,9 @@ from .client import ModelClient, ModelServerError, image_part, text_part
 from .config import data_dir
 from .dataset import Project
 from .imaging import prepare_data_url, upright_filled
+from .autopilot import auto_settings
 from .pipeline import build_snapshot, refresh_tag_signals
+from .signals import yes_probability
 from .prefills import KNOWN_FACTS
 
 logger = logging.getLogger(__name__)
@@ -337,10 +339,59 @@ async def check_tags(client: ModelClient, snapshot: dict[str, Any], image_url: s
     return apply_check(tags, reply.text, protected, vocabulary)
 
 
+CONFIRM_SYSTEM = ("You answer one question about one image with a single word: yes or no. Say yes only when the "
+                  "image clearly shows it.")
+CONFIRM_LOW, CONFIRM_HIGH = 0.20, 0.50     # the tagger's doubtful band: below its bar but close, or only just over it
+CONFIRM_MOST = 12                          # questions per image, the ones nearest the bar first
+ADD_AT, DROP_AT = 0.75, 0.25               # how much "yes" adds a near-miss, and how little drops a written tag
+
+
+def doubtful_tags(tags: list[str], scores: dict[str, float], bar: float, never: list[str]) -> tuple[list[str], list[str]]:
+    """(tags written although the tagger was unsure, tags left out although it nearly wrote them)."""
+    have = {_same(t) for t in tags}
+    blocked = [_same(p) for p in never]
+    shaky = sorted((abs(float(scores[t]) - bar), t) for t in tags if t in scores and float(scores[t]) < CONFIRM_HIGH)
+    missed = sorted((bar - float(s), t) for t, s in scores.items()
+                    if CONFIRM_LOW <= float(s) < bar and _same(t) not in have
+                    and not any(fnmatch.fnmatchcase(_same(t), pattern) for pattern in blocked))
+    picked = sorted([(d, "w", t) for d, t in shaky] + [(d, "m", t) for d, t in missed])[:CONFIRM_MOST]
+    return [t for _, kind, t in picked if kind == "w"], [t for _, kind, t in picked if kind == "m"]
+
+
+async def confirm_tags(client: ModelClient, snapshot: dict[str, Any], image_url: str, tags: list[str],
+                       scores: dict[str, float], bar: float, protected: set[str], never: list[str]) -> dict[str, Any]:
+    """Ask yes or no about each doubtful tag. Returns {"tags", "added", "removed"}.
+
+    The model can only confirm a real tag the tagger already half saw, or reject one it only just wrote;
+    it never comes up with a tag of its own.
+    """
+    shaky, missed = doubtful_tags(tags, scores, bar, never)
+    guarded = {_same(t) for t in protected}
+
+    async def ask(tag: str) -> float:
+        question = f"Does the tag \"{tag}\" correctly describe something visible in this image? Answer yes or no."
+        reply = await client.complete(
+            snapshot["model"],
+            [{"role": "system", "content": CONFIRM_SYSTEM}, {"role": "user", "content": [image_part(image_url), text_part(question)]}],
+            sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=4, want_logprobs=True, top_logprobs=10)
+        return yes_probability(reply.text, reply.tokens)[0]
+
+    asked = [t for t in shaky if _same(t) not in guarded] + missed
+    answers = dict(zip(asked, await asyncio.gather(*(ask(t) for t in asked)))) if asked else {}
+    removed = [t for t in shaky if t in answers and answers[t] <= DROP_AT]
+    added = [t for t in missed if answers[t] >= ADD_AT]
+    kept = [t for t in tags if t not in removed] + added
+    return {"tags": kept, "added": added, "removed": removed}
+
+
 def undo_change(project: Project, image: dict[str, Any], tag: str) -> None:
-    """Put back a tag the model removed, or the original of one it replaced."""
+    """Put back a tag the model removed, the original of one it replaced, or take out one it added."""
     record = dict(image.get("tagging") or {})
     tags = split_tags(project.read_tags(image))
+    if tag in (record.get("added") or []):
+        project.write_tags(image, ", ".join(t for t in tags if t != tag), "removed a tag the model had added")
+        project.store.update_image(image["id"], tagging={**record, "added": [t for t in record["added"] if t != tag]})
+        return
     removed = [t for t in record.get("removed") or [] if t != tag]
     replaced = []
     for old, new in record.get("replaced") or []:
@@ -414,6 +465,7 @@ class TagJob:
         else:
             to_tag = [] if scope == "none" else [i for i in images if scope == "all" or not project.tags_path(i).exists()
                                                  or (i.get("tagging") or {}).get("stale")]
+        confirm = bool(check and not measure_only and auto_settings(ds)["confirm_tags"])
         self.steps = (1 if to_tag else 0) + (1 if check else 0)
         self.step_number = 0
         vocabulary: set[str] | None = None
@@ -456,7 +508,7 @@ class TagJob:
             if not measure_only:
                 await asyncio.to_thread(apply_rules, project)
             if check and not self._stop:
-                await self._check(scope, {i["id"] for i in to_tag}, vocabulary, background)
+                await self._check(scope, {i["id"] for i in to_tag}, vocabulary, background, confirm, general)
             parts = []
             if measure_only:
                 parts.append(f"confidence recorded for {self.written} image{'s' if self.written != 1 else ''}; no tag file was changed")
@@ -483,7 +535,8 @@ class TagJob:
                 logger.warning("Could not refresh Flavor Clash after tagging: %s", exc)
             self._tell()
 
-    async def _check(self, scope: str, just_tagged: set[int], vocabulary: set[str] | None, background: str) -> None:
+    async def _check(self, scope: str, just_tagged: set[int], vocabulary: set[str] | None, background: str,
+                     confirm: bool = False, bar: float = 0.35) -> None:
         project, store = self.project, self.project.store
         snapshot = build_snapshot(project, self.app)
         if not snapshot["model"]:
@@ -506,7 +559,8 @@ class TagJob:
         self._tell()
         if not todo:
             return
-        protected = set(tag_rules(store.settings())[0]) | set(split_tags(snapshot.get("trigger") or ""))
+        first, never = tag_rules(store.settings())
+        protected = set(first) | set(split_tags(snapshot.get("trigger") or ""))
         long_side = int(snapshot["sampling"].get("long_side", 1536))
         gate = asyncio.Semaphore(max(1, min(8, int(store.settings().get("parallel", 4)))))
         client = self.client_factory(self.app)
@@ -519,19 +573,26 @@ class TagJob:
                 if tags:
                     try:
                         url = await asyncio.to_thread(prepare_data_url, project.path(image), long_side, background)
-                        result = await check_tags(client, snapshot, url, tags, image.get("note") or "", protected, vocabulary,
-                                                  (image.get("tagging") or {}).get("scores"))
+                        scores = (image.get("tagging") or {}).get("scores") or {}
+                        settled = {"added": [], "removed": []}
+                        if confirm and scores:
+                            # First the tagger's own doubts, one yes or no each; then the model reads the whole list.
+                            settled = await confirm_tags(client, snapshot, url, tags, scores, bar, protected, never)
+                            tags = settled["tags"]
+                        result = await check_tags(client, snapshot, url, tags, image.get("note") or "", protected, vocabulary, scores)
+                        result["removed"] = settled["removed"] + result["removed"]
+                        result["added"] = [t for t in settled["added"] if t in result["tags"]]
                     except ModelServerError as exc:
                         if exc.kind == "connect":
                             self._stop = True       # the server is gone: let the other images finish quickly
                             raise
-                        result = {"tags": tags, "removed": [], "replaced": [], "refused": str(exc)}
+                        result = {"tags": tags, "removed": [], "replaced": [], "added": [], "refused": str(exc)}
                         self.failed += 1
-                    if result["removed"] or result["replaced"]:
+                    if result["removed"] or result["replaced"] or result.get("added"):
                         project.write_tags(image, ", ".join(result["tags"]), "tags checked by the model")
                         self.changed += 1
                     record = dict(store.image(image["id"]).get("tagging") or {})
-                    record.update(removed=result["removed"], replaced=result["replaced"], refused=result["refused"],
+                    record.update(removed=result["removed"], replaced=result["replaced"], added=result.get("added") or [], refused=result["refused"],
                                   checked_by=snapshot["model"], checked_at=time.time())
                     store.update_image(image["id"], tagging=record)
                 self.step_done += 1

@@ -478,3 +478,30 @@ async def test_the_larger_pantry_pictures_come_from_a_sharper_copy(api):
     assert small.status_code == large.status_code == 200 and small.headers["etag"] != large.headers["etag"]
     import io
     assert max(Image.open(io.BytesIO(small.content)).size) == 360 and max(Image.open(io.BytesIO(large.content)).size) == 400
+
+
+async def test_doubtful_tags_are_settled_with_yes_or_no(api, mock_url):
+    from candycaption.tagger import doubtful_tags
+
+    scores = {"1girl": 0.99, "hat": 0.38, "scarf": 0.45, "sword": 0.31, "tree": 0.22, "cat": 0.1, "red hair": 0.33}
+    shaky, missed = doubtful_tags(["1girl", "hat", "scarf"], scores, 0.35, ["* hair"])
+    # Written but barely: hat and scarf. Nearly written: sword and tree. Far below the bar or on the never list: not asked.
+    assert shaky == ["hat", "scarf"] and missed == ["sword", "tree"]
+
+    await api.put("/api/dataset/settings", json={"auto": {"confirm_tags": True}})
+    requests = mock_url[1].state.mock["requests"]
+    requests.clear()
+    job = await run_tagger(api, scope="missing", check=True)
+    assert job["state"] == "done"
+    folder = api.folder
+    # The toy tagger gives "faint thing" 27%, just under its bar. The model is asked, says yes, and it is added.
+    assert (folder / "a red.txt").read_text(encoding="utf-8") == "1girl, ^_^, red hair, faint thing\n"
+    asked = [r["body"] for r in requests if "correctly describe something visible" in json.dumps(r["body"])]
+    assert asked and all(b["max_tokens"] == 4 and len([p for p in b["messages"][1]["content"] if p["type"] == "image_url"]) == 1 for b in asked)
+    red = next(i for i in (await api.get("/api/dataset")).json()["images"] if i["rel"] == "a red.png")
+    assert red["tagging"]["added"] == ["faint thing"]
+    # One click takes an added tag out again.
+    back = (await api.post(f"/api/review/{red['id']}/tags/undo", json={"tag": "faint thing"})).json()
+    assert split_tags(back["tags"]) == ["1girl", "^_^", "red hair"] and back["tagging"]["added"] == []
+    # Tag files with no confidence on record (c mine, d wipe) are checked as before, with no questions asked.
+    assert "faint thing" not in (folder / "c mine.txt").read_text(encoding="utf-8")

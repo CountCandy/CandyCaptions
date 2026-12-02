@@ -40,6 +40,8 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_trusted": False,
     # Words the code puts at the start of every description, as one sentence. The model never writes them.
     "caption_opening": "",
+    # The Conveyor Belt (autopilot): see autopilot.DEFAULT_AUTO. Missing keys take their defaults there.
+    "auto": {},
 }
 
 SCHEMA = """

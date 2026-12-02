@@ -10,7 +10,7 @@
         'Pressing the caption into its candy mold…',
         'Putting a cherry on top…',
     ];
-    const STAGES = { look: 'looking at the image', compose: 'writing the caption', check: 'Taste Check (field checks)' };
+    const STAGES = { look: 'looking at the image', closer: 'looking closer at each quarter', compose: 'writing the caption', check: 'Taste Check (field checks)', repair: 'settling a doubt', verify: 'checking each sentence against the image' };
     let flavorTimer = null, flavorIdx = 0, crustWidth = 0;
     let misshapes = [];
     let legendOpen = true;   // the flag legend starts open; it stays as you leave it
@@ -28,6 +28,59 @@
     }
 
     let flavorSwap = null;
+    // The Conveyor Belt (autopilot): what each image goes through by itself, and one button for the whole run.
+    function beltCard(settings) {
+        const d = App.dataset, auto = d.auto || {}, job = d.auto_run || {}, report = d.report || {};
+        const running = job.state === 'running';
+        const save = (change) => act(null, async () => {
+            App.dataset.settings = (await api('/api/dataset/settings', 'PUT', { auto: change })).settings;
+            Object.assign(d.auto, change);
+        });
+        const box = (key, label, plain, title) => h('label', { class: 'check', title },
+            h('input', { type: 'checkbox', checked: !!auto[key], disabled: busy() || running, onchange: (e) => save({ [key]: e.target.checked }) }),
+            label, h('span', { class: 'plain' }, plain));
+        const stageLine = running ? (job.stage === 'tags' ? 'Step 1 of 2: tagging and checking the tags (progress is on the Pantry tab)…' : 'Step 2 of 2: captioning (progress is below)…') : (job.message || '');
+        return h('div', { class: 'card' },
+            h('div', { class: 'spread' },
+                h('h2', null, candy('Conveyor Belt', 'autopilot: what each image goes through by itself')),
+                running
+                    ? h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => { d.auto_run = await api('/api/autopilot/stop', 'POST'); }) }, 'Stop')
+                    : h('button', { disabled: busy(), title: 'Tags the images that have no tag file, has the model check the tags, then captions the folder with the stages ticked here. Images that already have a caption are skipped unless Overwrite is ticked below.',
+                        onclick: (e) => act(e.target, async () => { d.auto_run = await api('/api/autopilot/start', 'POST'); render(); }) }, 'Run everything')),
+            h('p', { class: 'hint', style: 'margin:4px 0 10px' }, 'These stages apply to every batch, whether you press Run everything or Start the batch. Each one costs extra requests; the first two are the ones that let a run finish without you.'),
+            h('div', { class: 'grid2' },
+                h('div', null,
+                    box('repair', 'Settle doubts', 'the model looks again at each flag and corrects the fields',
+                        'For every flag (Flavor Clash, Mixed Flavors, a failed Taste Check) the model is shown the image and the doubt and corrects the field if it is wrong. Up to two rounds, one request each. What it cannot settle stays flagged for you.'),
+                    box('judge', 'Judge and approve', 'the Taste Tester confirms every field; clean captions are approved',
+                        'The Taste Tester answers yes or no about every field of every image. A caption with no flag left and every field confirmed is approved by the autopilot and leaves your queue. One short request per field.'),
+                    h('div', { class: 'row', style: 'margin:2px 0 8px 26px' }, h('span', { class: 'hint' }, 'Approve when every field gets at least'),
+                        h('input', { type: 'number', min: 50, max: 99, step: 5, style: 'width:76px', value: Math.round((auto.approve_bar || 0.8) * 100), disabled: busy() || running || !auto.judge,
+                            onchange: (e) => save({ approve_bar: Math.min(0.99, Math.max(0.5, (Number(e.target.value) || 80) / 100)) }) }), h('span', { class: 'hint' }, '% yes'))),
+                h('div', null,
+                    box('verify', 'Drop what is not there', 'the Taste Tester removes sentences the image does not support',
+                        'After the caption is written, the Taste Tester marks sentences that state something the image does not show, and they are taken out. One request per image. A caption that lost a sentence is left for you to look at.'),
+                    box('closer', 'Closer look', 'four zoomed quarters, for small details',
+                        'The model also looks at four enlarged quarters of each image and adds small things it finds to the Small details field. Four extra image requests per image, so it roughly doubles the time. Skipped for images under 1024 pixels.'),
+                    box('confirm_tags', 'Settle doubtful tags', 'Label Maker: a yes or no question for each tag the tagger was unsure of',
+                        'When the model checks tags, it is first asked yes or no about each tag the tagger was unsure of: ones it only just wrote, and ones it nearly wrote. Confirmed near-misses are added and rejected ones removed. Up to 12 short requests per image.'))),
+            stageLine ? h('p', { id: 'beltLine', class: job.state === 'failed' ? 'notice' : 'hint', style: 'margin-top:8px' }, stageLine) : null,
+            report.captioned ? h('p', { class: 'hint', style: 'margin-top:8px' },
+                h('b', null, 'Where this dataset stands: '),
+                `${report.captioned} of ${report.images} captioned. ${report.auto_approved} approved by the autopilot, ${report.approved_by_you} by you, `,
+                h('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('review'); } }, `${report.need_you} waiting for you`),
+                `. ${report.repaired} had a doubt settled`, report.sentences_removed ? `, ${report.sentences_removed} sentence${report.sentences_removed === 1 ? '' : 's'} taken out` : '', report.failed ? `, ${report.failed} failed` : '', '.') : null);
+    }
+
+    on('auto_run', (event) => {
+        if (!App.dataset.open) return;
+        const was = (App.dataset.auto_run || {}).state;
+        App.dataset.auto_run = event;
+        if (App.tab !== 'run') return;
+        // The stage changed or the run ended: redraw with fresh counts.
+        act(null, async () => { if (event.state !== 'running' || was !== 'running' || true) { Object.assign(App.dataset, await api('/api/dataset')); render(); } });
+    });
+
     function setFlavor(message) {
         const el = $('#runFlavor');
         if (!el || el.textContent === message) return;
@@ -172,6 +225,7 @@
         panel.replaceChildren(
             h('details', { class: 'card', open: !busy() },
                 h('summary', null, 'This dataset\'s recipe (run settings, shared with the Taste Test tab)'), recipe),
+            beltCard(settings),
             h('div', { class: 'card' },
                 h('div', { class: 'grid3' },
                     h('div', null, h('label', null, candy('Batch Size', 'parallel requests, 1 to 8')),

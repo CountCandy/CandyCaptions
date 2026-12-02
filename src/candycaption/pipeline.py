@@ -19,6 +19,8 @@ from . import signals as sig
 from .client import ModelClient, ModelServerError, Reply, image_part, text_part
 from .dataset import Project
 from .imaging import prepare_data_url
+from . import autopilot as auto_stages
+from .autopilot import auto_settings
 from .prefills import (KNOWN_FACTS, caption_fields, compose_messages, field_schema, find_banned, get_prefill, tag_brief,
                        look_messages, parse_fields)
 
@@ -52,6 +54,8 @@ def build_snapshot(project: Project, app_settings: dict[str, Any]) -> dict[str, 
         "prefill": copy.deepcopy(get_prefill(ds["prefill_id"])),
         "extra_instructions": ds["extra_instructions"],
         "trigger": ds["trigger"],
+        "auto": auto_settings(ds),
+        "background": ds.get("background", "#ffffff"),
         "tags_trusted": bool(ds.get("tags_trusted")),
         "preset": ds["preset"],
         "sampling": dict(ds["sampling"]),
@@ -308,6 +312,20 @@ class Captioner:
         image_url = await asyncio.to_thread(self.image_url, image)
         await stage("look")
         fields, reply = await self.look(image, image_url, on_delta, extra)
+        auto = auto_settings(self.snapshot)
+        report: dict[str, Any] = {}          # what the autopilot did to this image, kept with its signals
+        if auto["closer"] and any(f["key"] == "details" for f in self.prefill["fields"]):
+            await stage("closer")
+            try:
+                found = await auto_stages.closer_details(self.client, self.snapshot, self.project.path(image), " ".join(fields.values()))
+            except (ModelServerError, OSError) as exc:
+                report["error"] = f"The closer look did not finish: {exc}"
+            else:
+                if found:
+                    base = (fields.get("details") or "").strip()
+                    base = "" if base.lower().strip(". ") in ("none", "n/a", "nothing") else base.rstrip(". ")
+                    fields["details"] = (base + ". " if base else "") + "Seen up close: " + "; ".join(found) + "."
+                    report["closer"] = found
         await stage("compose")
         note = extra if extra is not None else (image.get("note") or "")
         caption, _ = await self.compose(fields, note)
@@ -328,8 +346,9 @@ class Captioner:
                 raw=reply.raw, snapshot_id=snapshot_id, run_id=run_id, note=note,
             )
 
-        mode = self.snapshot.get("field_checks", "off")
+        mode = "all" if auto["judge"] else self.snapshot.get("field_checks", "off")
         flagged = bool(signals["uncertain"]["items"] or signals["tags"]["items"])
+        checks = None
         if mode == "all" or (mode == "flagged" and flagged):
             await stage("check")
             try:
@@ -342,6 +361,53 @@ class Captioner:
             if write:
                 self.project.store.update_image(image["id"], signals=signals, score=result["score"],
                                                 check_seconds=result["check_seconds"])
+
+        # -- the Conveyor Belt: settle doubts, drop what is not there, approve what is clean ------------
+        changed_any = False
+        held = dict(image, note=note)
+        try:
+            if auto["repair"]:
+                for _ in range(auto_stages.MAX_ROUNDS):
+                    open_doubts = auto_stages.doubts(signals)
+                    if not open_doubts:
+                        break
+                    await stage("repair")
+                    fixed = await self.revise(held, fields, caption, auto_stages.repair_request(open_doubts))
+                    changed = [k for k in fixed["fields"] if fixed["fields"][k] != (fields.get(k) or "")]
+                    report.setdefault("doubts", [d["message"] for d in open_doubts])
+                    report["rounds"] = report.get("rounds", 0) + 1
+                    if not changed:
+                        break                       # the model looked again and stands by the fields
+                    fields, caption, changed_any = fixed["fields"], fixed["caption"], True
+                    report["repaired"] = sorted(set(report.get("repaired", [])) | {self.names.get(k, k) for k in changed})
+                    if checks is not None:
+                        # Only the fields that changed need a fresh second opinion.
+                        again = await self.check(image_url, fields, [k for k in changed if k in self.checkable(fields)])
+                        kept = {k: v for k, v in checks["values"].items() if k not in changed and k in self.checkable(fields)}
+                        checks = {"values": {**kept, **again["values"]}, "measured": checks["measured"] and again["measured"],
+                                  "seconds": checks["seconds"] + again["seconds"]}
+                    signals = self.signals_for(held, fields, None, checks, signals)
+            if auto["verify"]:
+                await stage("verify")
+                body = self.project.body(caption)
+                removed = await auto_stages.unsupported_sentences(self.client, self.snapshot, image_url, body)
+                if removed:
+                    caption, changed_any = self.project.with_opening(auto_stages.without(body, removed)), True
+                    report["removed"] = removed
+        except (ModelServerError, CaptionError) as exc:
+            report["error"] = f"The autopilot stopped early on this image: {exc}"
+        if report:
+            signals = dict(signals, auto=report)
+        approved = bool(auto["judge"] and auto_stages.is_clean(signals, float(auto["approve_bar"])))
+        if report or approved:
+            signals = dict(signals, auto=dict(report, approved=approved))
+        result.update(fields=fields, caption=caption, signals=signals, score=self.score(signals), approved=approved)
+        if write and (report or approved):
+            if changed_any:
+                self.project.write_caption(image, caption, "settled by the autopilot")
+            # 2 means approved by the autopilot; 1 is a person's approval and is never given here.
+            self.project.store.update_image(image["id"], fields=fields, caption=caption, signals=signals,
+                                            score=result["score"], reviewed=2 if approved else 0)
         return result
 
     async def recompose(self, image: dict[str, Any], fields: dict[str, str] | None = None, *,
@@ -361,19 +427,46 @@ class Captioner:
 
     # -- review chat and test bench -----------------------------------------
 
+    async def revise(self, image: dict[str, Any], fields: dict[str, str], caption: str, request: str) -> dict[str, Any]:
+        """Correct the fields in one request with no conversation: the image, where things stand, and what to settle.
+
+        This is what the autopilot uses. Review chat stays the only place a conversation exists.
+        """
+        form = "\n".join(f"- {f['key']} ({f['name']}): {f['holds']}" for f in self.prefill["fields"])
+        state = self._standing(image, fields, caption)
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": CHAT_SYSTEM + "\n\nFields:\n" + form},
+            {"role": "user", "content": [image_part(await asyncio.to_thread(self.image_url, image)), text_part(state + "\n\n" + request)]},
+        ]
+        reply = await self.client.complete(self.snapshot["model"], messages, sampling=self.snapshot["sampling"],
+                                           max_tokens=fields_limit(self.snapshot),
+                                           schema=("chat_fields", field_schema(self.prefill)), think=True)
+        new_fields = parse_fields(reply.text, self.prefill)
+        if new_fields is None:
+            raise CaptionError("The model's reply was not a usable set of fields.")
+        if new_fields == fields:
+            return {"fields": fields, "caption": caption}
+        new_caption, _ = await self.compose(new_fields, image.get("note") or "")
+        return {"fields": new_fields, "caption": new_caption}
+
+    def _standing(self, image: dict[str, Any], fields: dict[str, str], caption: str) -> str:
+        """Where an image stands, as the model is told before it corrects anything."""
+        # The caption is shown without the dataset's opening, which the app adds and the model must not echo.
+        text = (f"Current fields:\n{json.dumps(fields, ensure_ascii=False, indent=1)}"
+                f"\n\nCurrent caption: {self.project.body(caption)}")
+        # The same tags and hint the look step was given, so "add what the tags say" can be asked for.
+        brief = self.tag_brief(image)
+        if brief:
+            text += "\n\n" + brief
+        if (image.get("note") or "").strip():
+            text += "\n\n" + KNOWN_FACTS.format(note=image["note"].strip())
+        return text
+
     async def chat(self, image: dict[str, Any], fields: dict[str, str], caption: str,
                    conversation: list[dict[str, str]]) -> dict[str, Any]:
         """One turn of review chat. The conversation holds only this image and the user's messages."""
         form = "\n".join(f"- {f['key']} ({f['name']}): {f['holds']}" for f in self.prefill["fields"])
-        # The caption is shown without the dataset's opening, which the app adds and the model must not echo.
-        opening = (f"Current fields:\n{json.dumps(fields, ensure_ascii=False, indent=1)}"
-                   f"\n\nCurrent caption: {self.project.body(caption)}")
-        # The same tags and hint the look step was given, so "add what the tags say" can be asked for.
-        brief = self.tag_brief(image)
-        if brief:
-            opening += "\n\n" + brief
-        if (image.get("note") or "").strip():
-            opening += "\n\n" + KNOWN_FACTS.format(note=image["note"].strip())
+        opening = self._standing(image, fields, caption)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": CHAT_SYSTEM + "\n\nFields:\n" + form},
             {"role": "user", "content": [image_part(await asyncio.to_thread(self.image_url, image)), text_part(opening)]},
@@ -419,7 +512,12 @@ def refresh_template(project: Project, app_settings: dict[str, Any]) -> None:
         items = [repeated[image["id"]]] if image["id"] in repeated else []
         if (signals.get("template") or {}).get("items") != items:
             signals["template"] = {"items": items}
-            project.store.update_image(image["id"], signals=signals, score=sig.combine(signals, weights)[0])
+            changes: dict[str, Any] = {"signals": signals, "score": sig.combine(signals, weights)[0]}
+            if items and image.get("reviewed") == 2:
+                # The autopilot approved it before the whole batch could be compared. It is in doubt after all.
+                signals["auto"] = dict(signals.get("auto") or {}, approved=False)
+                changes["reviewed"] = 0
+            project.store.update_image(image["id"], **changes)
 
 
 __all__ = ["Captioner", "CaptionError", "ModelServerError", "build_snapshot", "refresh_template"]
