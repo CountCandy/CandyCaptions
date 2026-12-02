@@ -5,6 +5,7 @@
     let filter = null;     // health check key, or null for everything
     let shown = 240;
     let order = localStorage.getItem('pantryOrder') || 'az';
+    let size = ['small', 'medium', 'large', 'huge'].includes(localStorage.getItem('pantrySize')) ? localStorage.getItem('pantrySize') : 'small';
     let view = localStorage.getItem('pantryView') === 'grid' ? 'grid' : 'list';
 
     async function openFolder(path, button) {
@@ -128,6 +129,7 @@
             ['missing', d.tags_stale ? `Tag the ${untagged} image${untagged === 1 ? '' : 's'} with no tag file or a replaced picture` : `Tag the ${untagged} image${untagged === 1 ? '' : 's'} with no tag file`],
             ['all', 'Tag every image again (old tags are kept in each image\'s history)'],
             ['none', 'Do not tag; only check the tags that are there'],
+            ['scores', `Do not change any tags; only record how sure the tagger is (${d.tags_unscored || 0} without)`],
         ];
         return h('div', { class: 'card' },
             h('h2', null, candy('Label Maker', 'auto-tagger: writes a tag file for each image')),
@@ -144,7 +146,7 @@
                     ? h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => { await api('/api/tagger/stop', 'POST'); }) }, 'Stop')
                     : h('button', { onclick: (e) => act(e.target, async () => {
                         if (tagScope === 'all' && d.tagged && !confirm(`Replace the tag files of all ${d.images.length} images? The old tags stay in each image's history.`)) return;
-                        d.tag_job = await api('/api/tagger/run', 'POST', { scope: tagScope, check: tagCheck });
+                        d.tag_job = await api('/api/tagger/run', 'POST', { scope: tagScope, check: tagScope === 'scores' ? false : tagCheck });
                         render();
                     }) }, 'Make the labels')),
             line ? h('p', { id: 'tagLine', class: job.state === 'failed' ? 'notice' : 'hint', style: 'margin-top:10px' }, line) : h('p', { id: 'tagLine', class: 'hint', style: 'margin-top:10px' }),
@@ -209,6 +211,9 @@
                     h('label', { style: 'margin:0' }, 'View'),
                     h('select', { style: 'width:auto', onchange: (e) => { view = e.target.value; localStorage.setItem('pantryView', view); render(); } },
                         [['list', 'List with hint lines'], ['grid', 'Grid']].map(([value, label]) => h('option', { value, selected: view === value }, label))),
+                    view === 'list' ? [h('label', { style: 'margin:0' }, 'Pictures'),
+                        h('select', { style: 'width:auto', title: 'How large each picture is in the list. Large shows enough to write a hint without opening the image.', onchange: (e) => { size = e.target.value; localStorage.setItem('pantrySize', size); render(); } },
+                            [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large'], ['huge', 'Extra large']].map(([value, label]) => h('option', { value, selected: size === value }, label)))] : null,
                     h('label', { style: 'margin:0' }, 'Order'),
                     h('select', { style: 'width:auto', onchange: (e) => { order = e.target.value; localStorage.setItem('pantryOrder', order); render(); } },
                         [['az', 'File name, A to Z'], ['za', 'File name, Z to A'], ['todo', 'Not captioned first'], ['problems', 'Most freshness notes first']]
@@ -216,7 +221,7 @@
             h('p', { class: 'hint', style: 'margin-bottom:10px' }, view === 'list'
                 ? 'A hint is given to the model as fact when it looks at that image, in the Taste Test and in the Candy Factory. Leave it empty for images that need no help. Click a picture to see it large; ★ pins it to the Sampler Box (test set).'
                 : 'Click an image to see it large and give it a hint. ★ pins it to the Sampler Box (test set).'),
-            h('div', { class: view === 'grid' ? 'thumbs' : 'pantry-list' }, images.slice(0, shown).map((image) => {
+            h('div', { class: view === 'grid' ? 'thumbs' : `pantry-list size-${size}` }, images.slice(0, shown).map((image) => {
                 const unreadable = image.health.some((b) => b.check === 'unreadable');
                 const pin = h('button', {
                     class: 'pin' + (image.pinned ? ' on' : ''), title: 'Pin to the Sampler Box (test set)', onclick: (e) => {
@@ -225,7 +230,8 @@
                     },
                 }, '★');
                 const open = () => { if (!unreadable) viewImage(image.id, image.rel, image.has_caption ? [['Open in the Sorting Table', () => App.tabs.review.open(image.id)]] : [], { value: image.note, onsave: (saved) => { image.note = saved; render(); } }); };
-                const picture = unreadable ? h('div', { style: 'aspect-ratio:1; display:grid; place-items:center', class: 'muted' }, 'cannot be read') : h('img', { src: thumbUrl(image.id), loading: 'lazy' });
+                const roomy = view === 'list' && (size === 'large' || size === 'huge');     // these need a sharper picture than the small thumbnail
+                const picture = unreadable ? h('div', { style: 'aspect-ratio:1; display:grid; place-items:center', class: 'muted' }, 'cannot be read') : h('img', { src: thumbUrl(image.id, roomy ? 'preview' : 'thumb'), loading: 'lazy' });
                 // One badge per kind of problem: an image that is a near duplicate of four others shows it once.
                 const kinds = [...new Map(image.health.map((b) => [b.check, { check: b.check, detail: image.health.filter((x) => x.check === b.check).map((x) => x.detail).filter(Boolean).join('; ') }])).values()];
                 const badges = kinds.map((b) => {

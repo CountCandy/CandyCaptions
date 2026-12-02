@@ -19,7 +19,7 @@ from . import signals as sig
 from .client import ModelClient, ModelServerError, Reply, image_part, text_part
 from .dataset import Project
 from .imaging import prepare_data_url
-from .prefills import (KNOWN_FACTS, caption_fields, compose_messages, field_schema, find_banned, get_prefill,
+from .prefills import (KNOWN_FACTS, caption_fields, compose_messages, field_schema, find_banned, get_prefill, tag_brief,
                        look_messages, parse_fields)
 
 CHECK_SYSTEM = "You verify claims about an image. Answer with one word: yes or no."
@@ -153,11 +153,25 @@ class Captioner:
             return None
         return f"{self.image_base_url}/api/image/{image['id']}?size=prepared"
 
+    def tag_brief(self, image: dict[str, Any], snapshot: dict[str, Any] | None = None) -> str:
+        """This image's tags as the model is shown them: sorted by field, with the tagger's confidence. "" without tags."""
+        snapshot = snapshot or self.snapshot
+        tags = sig.parse_tags(self.project.read_tags(image))
+        if not tags:
+            return ""
+        prefill = snapshot["prefill"]
+        record = image.get("tagging") or {}
+        key = lambda tag: tag.lower().replace(" ", "_")
+        scores = {key(t): float(s) for t, s in (record.get("scores") or {}).items()}
+        settled = {key(t) for t in record.get("by_hand") or []} | {key(new) for _, new in record.get("replaced") or []}
+        groups = sig.group_tags(tags, self.wordlists.get("tag_map") or {}, [f["key"] for f in prefill["fields"]])
+        return tag_brief(groups, {f["key"]: f["name"] for f in prefill["fields"]}, scores, settled, bool(snapshot.get("tags_trusted")))
+
     def look_request(self, image: dict[str, Any], image_url: str, snapshot: dict[str, Any] | None = None):
         """(route, body) of the look request, exactly as it will be sent."""
         snapshot = snapshot or self.snapshot
         messages = look_messages(snapshot, image_url, self.project.read_tags(image), image["rel"],
-                                 self._http_url(image), image.get("note") or "")
+                                 self._http_url(image), image.get("note") or "", brief=self.tag_brief(image, snapshot))
         return self.client.build(
             snapshot["model"], messages, sampling=snapshot["sampling"],
             max_tokens=fields_limit(snapshot),
@@ -355,10 +369,9 @@ class Captioner:
         opening = (f"Current fields:\n{json.dumps(fields, ensure_ascii=False, indent=1)}"
                    f"\n\nCurrent caption: {self.project.body(caption)}")
         # The same tags and hint the look step was given, so "add what the tags say" can be asked for.
-        tags = self.project.read_tags(image)
-        if tags:
-            how = "checked by a person; treat them as facts" if self.snapshot.get("tags_trusted") else "from a tagger; hints that may be wrong"
-            opening += f"\n\nTags for this image ({how}): {tags}"
+        brief = self.tag_brief(image)
+        if brief:
+            opening += "\n\n" + brief
         if (image.get("note") or "").strip():
             opening += "\n\n" + KNOWN_FACTS.format(note=image["note"].strip())
         messages: list[dict[str, Any]] = [

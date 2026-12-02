@@ -157,8 +157,11 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             return 200, "The first image is a monochrome pencil sketch, while the others are flat-colored digital illustrations.", {}
 
         if schema_name == "caption_fields":
-            tag_line = re.search(r"Tags from the tagger[^:]*: (.*)", text)
-            tags = [t.strip().lower().replace(" ", "_") for t in tag_line.group(1).split(",")] if tag_line else []
+            # The tags arrive sorted under field names, one "- Field: tag 97%, tag" line each.
+            tags = []
+            if re.search(r"^Tags (from a tagger|for this image)", text, re.M):
+                for line in re.findall(r"^- [^:\n]+: (.*)$", text, re.M):
+                    tags += [re.sub(r"\s+\d+%$", "", t.strip()).lower().replace(" ", "_") for t in line.split(",") if t.strip()]
             if "mock_error" in tags:
                 return 500, "mock server error", {}
             if "mock_empty" in tags:

@@ -385,6 +385,7 @@ def dataset_payload() -> dict[str, Any]:
         "tags_unchecked": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("checked_by")),
         "opening": proj.opening(),
         "opening_missing": sum(1 for i in all_images if proj.has_caption(i) and proj.opening() and not proj.read_caption(i).startswith(proj.opening())),
+        "tags_unscored": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("scores")),
         "tags_stale": sum(1 for i in all_images if (i.get("tagging") or {}).get("stale")),
         "tagger": tagger.status(settings),
         "tag_job": state.tag_job.status() if state.tag_job else None,
@@ -502,13 +503,14 @@ def _clear_thumbs(proj: Project) -> None:
         thumb.unlink(missing_ok=True)
 
 
-def _thumb(proj: Project, image: dict[str, Any]) -> bytes:
-    cached = _thumb_dir(proj) / f"{image['id']}-{int(image['mtime'] or 0)}-{image['size'] or 0}.jpg"
+def _thumb(proj: Project, image: dict[str, Any], side: int = 360) -> bytes:
+    """A small copy of the image, kept in the app's data folder. `side` 360 for thumbnails, 900 for the large list."""
+    cached = _thumb_dir(proj) / f"{image['id']}-{int(image['mtime'] or 0)}-{image['size'] or 0}{'' if side == 360 else f'-{side}'}.jpg"
     if cached.exists():
         return cached.read_bytes()
     with Image.open(proj.path(image)) as opened:
         img = upright_filled(opened, proj.store.settings().get("background", "#ffffff"))
-    img.thumbnail((360, 360), Image.LANCZOS)
+    img.thumbnail((side, side), Image.LANCZOS)
     buffer = io.BytesIO()
     img.save(buffer, "JPEG", quality=85)
     cached.write_bytes(buffer.getvalue())
@@ -531,6 +533,8 @@ async def get_image(image_id: int, request: Request, size: str = "thumb"):
             return FileResponse(proj.path(image), headers={"Cache-Control": "no-store"})
         if size == "prepared":
             data = await asyncio.to_thread(prepare_bytes, proj.path(image), int(ds["sampling"].get("long_side", 1536)), ds["background"])
+        elif size == "preview":
+            data = await asyncio.to_thread(_thumb, proj, image, 900)
         else:
             data = await asyncio.to_thread(_thumb, proj, image)
     except Exception:
@@ -694,7 +698,15 @@ async def edit_caption(image_id: int, body: dict = Body(...)):
 async def edit_tags(image_id: int, body: dict = Body(...)):
     proj, settings = project(), load_settings()
     image = image_or_404(image_id)
+    before = {t.lower() for t in tagger.split_tags(proj.read_tags(image))}
     proj.write_tags(image, body.get("text") or "", "edited by hand")
+    # A tag typed in by a person is remembered as such: the captioner is shown it without a tagger percentage.
+    now = tagger.split_tags(body.get("text") or "")
+    record = dict(image.get("tagging") or {})
+    kept = [t for t in record.get("by_hand") or [] if t.lower() in {n.lower() for n in now}]
+    record["by_hand"] = kept + [t for t in now if t.lower() not in before and t.lower() not in {k.lower() for k in kept}]
+    proj.store.update_image(image_id, tagging=record)
+    image = proj.store.image(image_id)
     if image["fields"]:
         cap = Captioner(proj, None, settings, build_snapshot(proj, settings), load_wordlists())  # type: ignore[arg-type]
         _rescore(proj, image, settings, cap.signals_for(image, image["fields"], None, None, image["signals"]))
@@ -716,7 +728,7 @@ async def tagger_run(body: dict = Body(default={})):
     proj, settings = project(), load_settings()
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
-    scope = body.get("scope") if body.get("scope") in ("missing", "all", "none") else "missing"
+    scope = body.get("scope") if body.get("scope") in ("missing", "all", "none", "scores") else "missing"
     check = bool(body.get("check"))
     if scope == "none" and not check:
         raise fail(400, "Nothing to do: choose to tag images, to check tags, or both.")

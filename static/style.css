@@ -380,6 +380,18 @@ pre.payload { max-height: 60vh; overflow: auto; padding: 12px; border-radius: 8p
 .pantry-row .thumb .pin { width: 22px; height: 22px; font-size: 12px; top: 3px; right: 3px; }
 .pantry-row b { font-size: 13.5px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 900px) { .pantry-row { grid-template-columns: 76px 1fr; } .pantry-row input { grid-column: 1 / -1; } }
+/* Bigger pictures in the list, for writing hints without opening each image. From Large up, the whole
+   picture is shown uncropped and the name and hint sit beside it. */
+.pantry-list.size-medium .pantry-row { grid-template-columns: 150px minmax(160px, 260px) 1fr auto; }
+.pantry-list.size-medium .pantry-row .thumb { width: 150px; }
+.pantry-list.size-large .pantry-row, .pantry-list.size-huge .pantry-row { grid-template-columns: var(--pic) 1fr; align-items: start; column-gap: 16px; row-gap: 8px; padding: 12px 0; grid-template-rows: auto auto 1fr; }
+.pantry-list.size-large { --pic: 280px; }
+.pantry-list.size-huge { --pic: 460px; }
+.pantry-list.size-large .pantry-row .thumb, .pantry-list.size-huge .pantry-row .thumb { width: var(--pic); grid-row: 1 / span 3; aspect-ratio: auto; }
+.pantry-list.size-large .pantry-row .thumb img, .pantry-list.size-huge .pantry-row .thumb img { height: auto; max-height: calc(var(--pic) * 1.35); object-fit: contain; aspect-ratio: auto; background: rgba(0, 0, 0, 0.25); }
+.pantry-list.size-large .pantry-row > :not(.thumb), .pantry-list.size-huge .pantry-row > :not(.thumb) { grid-column: 2; }
+.pantry-list.size-large .pantry-row b, .pantry-list.size-huge .pantry-row b { white-space: normal; font-size: 15px; }
+@media (max-width: 900px) { .pantry-list.size-large, .pantry-list.size-huge { --pic: 200px; } }
 .sound-toggle { background: var(--input-bg); border: 1px solid var(--input-border); border-radius: 6px; padding: 6px 10px; font-size: 15px; line-height: 1; box-shadow: none; }
 
 /* Image pickers: the tick shows only on chosen cards */

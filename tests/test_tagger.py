@@ -354,7 +354,7 @@ async def test_checked_tags_are_given_to_the_captioner_as_facts_and_missed_ones_
         texts = [json.dumps(r["body"]) for r in requests if "caption_fields" in json.dumps(r["body"])]
         return next(t for t in texts if "kept tag" in t)
 
-    assert "hints, may be wrong" in await look_text()
+    assert "They are hints and may be wrong" in await look_text()
     await api.put("/api/dataset/settings", json={"tags_trusted": True})
     trusted = await look_text()
     assert "checked by a person" in trusted and "may be wrong" not in trusted
@@ -388,7 +388,93 @@ async def test_sweet_talk_is_given_the_tags_and_the_hint(api, mock_url):
         return next(part["text"] for part in chat["messages"][1]["content"] if part["type"] == "text")
 
     first = await said()
-    assert "kept tag" in first and "hints that may be wrong" in first and "holding an ocarina" in first
+    assert "kept tag" in first and "They are hints and may be wrong" in first and "holding an ocarina" in first
     assert "KountKandy, painterly" not in first              # the opening is the app's, not the model's to repeat
     await api.put("/api/dataset/settings", json={"tags_trusted": True})
     assert "checked by a person" in await said()
+
+
+# -- tag confidence and sorting, as the model is shown them ------------------
+
+def test_tags_are_sorted_by_field_and_carry_the_taggers_confidence():
+    from candycaption.prefills import default_prefill, tag_brief
+    from candycaption.signals import group_tags, parse_tags
+    from candycaption.wordlists import DEFAULT_WORDLISTS
+
+    prefill = default_prefill("style")
+    keys = [f["key"] for f in prefill["fields"]]
+    names = {f["key"]: f["name"] for f in prefill["fields"]}
+    tags = parse_tags("1girl, solo, long hair, red hair, hair ribbon, white dress, smile, sitting, holding sword, outdoors, "
+                      "blue sky, from above, night, watermark, sword, KountKandy")
+    groups = dict(group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys))
+    assert groups["subjects"] == ["1girl", "solo"] and groups["appearance"] == ["long_hair", "red_hair"]
+    assert groups["clothing"] == ["hair_ribbon", "white_dress"]        # a hair ribbon is worn, not hair
+    assert groups["expression"] == ["smile"] and groups["action"] == ["sitting", "holding_sword"]
+    assert groups["setting"] == ["outdoors", "blue_sky"] and groups["camera"] == ["from_above"]
+    assert groups["lighting"] == ["night"] and groups["quality"] == ["watermark"] and groups[None] == ["sword", "kountkandy"]
+    # Groups come in the recipe's field order, with the leftovers last.
+    order = [key for key, _ in group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys)]
+    assert order == sorted(order[:-1], key=keys.index) + [None]
+
+    scores = {"long_hair": 0.972, "red_hair": 0.41, "smile": 0.88, "sword": 0.3}
+    brief = tag_brief(group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys), names, scores, {"smile"}, trusted=False)
+    assert "- Appearance: long hair 97%, red hair 41%" in brief and "how sure the tagger was" in brief
+    assert "- Expression and gaze: smile\n" in brief                   # added by a person: no percentage
+    assert "- Other: sword 30%, kountkandy" in brief
+    trusted = tag_brief(group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys), names, scores, set(), trusted=True)
+    assert "%" not in trusted and "checked by a person" in trusted and "- Appearance: long hair, red hair" in trusted
+    plain = tag_brief([(None, ["tree"])], names, {}, set(), trusted=False)
+    assert "percentage" not in plain and "may be wrong" in plain       # nothing to explain when there are no numbers
+
+
+async def test_the_captioner_the_tag_check_and_sweet_talk_see_confidence(api, mock_url):
+    requests = mock_url[1].state.mock["requests"]
+    folder = api.folder
+    await run_tagger(api, scope="missing", check=False)
+    store = server.state.project.store
+    red = next(i for i in store.images() if i["rel"] == "a red.png")
+    # Kept with the image: the tags written, and ones the tagger gave some weight but left out.
+    assert red["tagging"]["scores"]["red hair"] > 0.9 and "faint thing" in red["tagging"]["scores"]
+    assert "faint thing" not in (folder / "a red.txt").read_text(encoding="utf-8")
+
+    # A tag file from somewhere else has no confidence until it is measured, and measuring changes no file.
+    mine = next(i for i in store.images() if i["rel"] == "c mine.png")
+    before = (folder / "c mine.txt").read_text(encoding="utf-8")
+    assert (await api.get("/api/dataset")).json()["tags_unscored"] == 2
+    job = await run_tagger(api, scope="scores")
+    assert job["written"] == 2 and "no tag file was changed" in job["message"]
+    assert (folder / "c mine.txt").read_text(encoding="utf-8") == before and store.image(mine["id"])["tagging"]["scores"]["1girl"] > 0.9
+    assert (await api.get("/api/dataset")).json()["tags_unscored"] == 0
+
+    # A tag typed in by hand is remembered, and shown to the model without a percentage.
+    await api.put(f"/api/review/{red['id']}/tags", json={"text": "1girl, ^_^, red hair, faint thing, ocarina"})
+    assert store.image(red["id"])["tagging"]["by_hand"] == ["faint thing", "ocarina"]
+
+    requests.clear()
+    (await api.post("/api/run/start", json={})).raise_for_status()
+    await server.state.runner.wait()
+    looks = [json.dumps(r["body"]) for r in requests if "caption_fields" in json.dumps(r["body"])]
+    seen = next(t for t in looks if "ocarina" in t)
+    assert "red hair 100%" in seen and "faint thing," in seen and "faint thing 2" not in seen and "how sure the tagger was" in seen
+    assert "Appearance" in seen and "- Other: " in seen
+
+    requests.clear()
+    await run_tagger(api, scope="none", check=True)
+    checks = [r["body"]["messages"][-1]["content"][0]["text"] for r in requests]
+    assert any("The tagger was least sure about:" in text for text in checks) or all("least sure" not in text for text in checks)
+    assert all(text.startswith("Tags to check: ") for text in checks)
+
+    requests.clear()
+    reply = await api.post(f"/api/review/{red['id']}/chat", json={"messages": [{"role": "user", "content": "Add the ocarina."}]})
+    assert reply.status_code == 200, reply.text
+    chat = json.dumps(next(r["body"] for r in requests if "chat_fields" in json.dumps(r["body"])))
+    assert "red hair 100%" in chat and "sorted by the field" in chat
+
+
+async def test_the_larger_pantry_pictures_come_from_a_sharper_copy(api):
+    images = (await api.get("/api/dataset")).json()["images"]
+    small = await api.get(f"/api/image/{images[0]['id']}")
+    large = await api.get(f"/api/image/{images[0]['id']}", params={"size": "preview"})
+    assert small.status_code == large.status_code == 200 and small.headers["etag"] != large.headers["etag"]
+    import io
+    assert max(Image.open(io.BytesIO(small.content)).size) == 360 and max(Image.open(io.BytesIO(large.content)).size) == 400

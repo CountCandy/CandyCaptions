@@ -247,6 +247,23 @@ def tag_contradictions(fields: dict[str, str], tags: list[str], names: dict[str,
     return items
 
 
+def group_tags(tags: list[str], tag_map: dict[str, Any], fields: list[str]) -> list[tuple[str | None, list[str]]]:
+    """Sort tags under the field each most likely belongs to: [(field key, tags)], in the recipe's field
+    order, with tags that fit nowhere last under None. Tags keep their order inside a group."""
+    import fnmatch
+
+    groups: dict[str | None, list[str]] = {}
+    for tag in tags:
+        home = None
+        for spec in tag_map.get("tag_groups") or []:
+            if spec.get("field") in fields and any(fnmatch.fnmatchcase(tag, pattern) for pattern in spec.get("patterns") or []):
+                home = spec["field"]
+                break
+        groups.setdefault(home, []).append(tag)
+    ordered = [(key, groups[key]) for key in fields if key in groups]
+    return ordered + ([(None, groups[None])] if None in groups else [])
+
+
 def unmentioned_tags(tags: list[str], text: str, skip: set[str], limit: int = 15) -> list[str]:
     """Tags whose words do not turn up anywhere in the text. A rough reading aid, not a flag.
 

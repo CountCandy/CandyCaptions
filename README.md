@@ -160,22 +160,33 @@ files**, and you can edit the opening afterwards.
 
 Tags come from the tagger, descriptions from the model, and each is used to check the other:
 
-- When an image is captioned, its tags are given to the model as hints that may be wrong.
+- When an image is captioned, its tags are given to the model as hints that may be wrong. They are sorted
+  under the field each belongs to (hair under Appearance, garments under Clothing), and each carries how
+  sure the tagger was, such as `red hair 41%`. A tag you typed in yourself, or one the model's check
+  corrected, carries no percentage and is described to the model as more reliable than any percentage.
+- The model's tag check is told which tags the tagger was least sure about.
 - Flavor Clash flags a description that disagrees with a tag.
 - Sweet Talk (the review chat) is given the image's tags and hint along with the fields and caption, so you
   can ask it to add what the tags say.
 - In the Sorting Table, **Tagged, but not found in the caption** lists things the tagger named that the
   description does not seem to mention. It is a rough word match, so some will be covered in other words.
 
+Tag files that were made before confidence was recorded, or by another tagger, have no percentages. In the
+Label Maker, choose **Do not change any tags; only record how sure the tagger is** to add them without
+touching a single tag file. Which tags sort under which field is an editable list (Recipe Box, at the
+bottom, under `tag_groups`).
+
 Once you have been through the tags, tick **I have checked the tags** on the Label Maker card. The model is
-then told the tags were checked by a person and that everything they name belongs in the description. It
+then told the tags were checked by a person and that everything they name belongs in the description; the
+percentages are no longer shown, since every tag is now a fact. It
 takes effect when an image is captioned again: Regenerate one image, or run the batch with existing
 descriptions set to be replaced.
 
 ### Hints
 
 A vision model misreads some images every time: a small figure, an odd pose, an object it does not know.
-A **Hint** is one line you write for such an image, such as "An elf girl sits on a tree stump and plays an
+In the Pantry list, **Pictures** sets how large each image is shown, up to Extra large, so you can write
+hints down the list without opening each image. A **Hint** is one line you write for such an image, such as "An elf girl sits on a tree stump and plays an
 ocarina." It is given to the model as fact whenever that image is captioned, in the Taste Test and in the
 Candy Factory, and it stays with the image. Fill hints in from the Pantry list before a batch, only for the
 images that need one.
