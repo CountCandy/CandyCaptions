@@ -38,10 +38,17 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_never": "",
     # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".
     "tags_drop_general": False,
+    # Leave-out presets ticked or unticked for this dataset: {preset id: true or false}. A preset not listed
+    # here is on or off as the word lists say for the recipe in use.
+    "leave_out": {},
+    # Words and phrases never to use in this dataset's descriptions, on top of the presets.
+    "caption_never": "",
     # Tag files that were already there are never changed by the Label Maker, the lists or the model's check.
     "tags_locked": False,
     # The captioner is told the tags were checked by a person and can be relied on.
     "tags_trusted": False,
+    # Facts about the whole dataset, told to the model with every image: who and what appears in it.
+    "knowledge": "",
     # Words the code puts at the start of every description, as one sentence. The model never writes them.
     "caption_opening": "",
     # The Conveyor Belt (autopilot): see autopilot.DEFAULT_AUTO. Missing keys take their defaults there.

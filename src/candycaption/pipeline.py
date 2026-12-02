@@ -20,7 +20,9 @@ from .client import ModelClient, ModelServerError, Reply, image_part, text_part
 from .dataset import Project
 from .imaging import prepare_data_url
 from . import autopilot as auto_stages
+from . import lint
 from .autopilot import auto_settings
+from .wordlists import leave_out_phrases, load_wordlists
 from .prefills import (KNOWN_FACTS, caption_fields, compose_messages, field_schema, find_banned, get_prefill, tag_brief,
                        look_messages, parse_fields)
 
@@ -40,6 +42,8 @@ FACTS_SCHEMA = {
 }
 
 
+SHORT_WORDS = 60     # a description shorter than this is shown to a person even when everything in it was confirmed
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,7 +59,9 @@ def build_snapshot(project: Project, app_settings: dict[str, Any]) -> dict[str, 
         "extra_instructions": ds["extra_instructions"],
         "trigger": ds["trigger"],
         "auto": auto_settings(ds),
-        "background": ds.get("background", "#ffffff"),
+        "knowledge": ds.get("knowledge", ""),
+        # Words this dataset keeps out of its descriptions: the ticked leave-out presets and its own list.
+        "avoid": leave_out_phrases(load_wordlists(), ds),
         "tags_trusted": bool(ds.get("tags_trusted")),
         "preset": ds["preset"],
         "sampling": dict(ds["sampling"]),
@@ -77,7 +83,7 @@ AMERICAN = {"grey": "gray", "greys": "grays", "greyish": "grayish", "colour": "c
             "centres": "centers", "centred": "centered", "armour": "armor", "armoured": "armored",
             "jewellery": "jewelry", "moustache": "mustache", "theatre": "theater", "fibre": "fiber",
             "harbour": "harbor", "neighbouring": "neighboring", "favourite": "favorite", "vapour": "vapor",
-            "travelling": "traveling", "kneeling": "kneeling", "plough": "plow", "pyjamas": "pajamas",
+            "travelling": "traveling", "plough": "plow", "pyjamas": "pajamas",
             "symbolise": "symbolize", "emphasise": "emphasize", "stylised": "stylized", "towards": "toward"}
 _AMERICAN_RE = re.compile(r"\b(" + "|".join(AMERICAN) + r")\b", re.I)
 
@@ -199,29 +205,79 @@ class Captioner:
                 return fields, reply
         raise CaptionError(reply.why_empty() or "The model's reply was malformed or empty twice in a row.")
 
-    async def compose(self, fields: dict[str, str], note: str = "") -> tuple[str, float]:
-        """Fields to one paragraph. Reruns once if banned words slip in and keeps the cleaner version."""
+    def _limits(self, image: dict[str, Any] | None) -> dict[str, Any]:
+        """What the code checks hold a caption to: its length, the words this dataset leaves out, and color
+        words when the image was measured as black and white."""
+        gray = bool(image) and lint.is_gray(image)
+        return {"max_words": int(self.prefill.get("max_words", 160)), "avoid": list(self.snapshot.get("avoid") or []),
+                "colors": lint.color_words(self.wordlists) if gray else None}
+
+    async def _compose(self, fields: dict[str, str], note: str = "", image: dict[str, Any] | None = None) -> tuple[str, float, dict[str, Any]]:
+        """Fields to one paragraph, held to the code checks. Returns (caption, seconds, what the checks did).
+
+        The model writes it once. If it used banned words, ran long or broke a rule the code can see, it is told
+        what was wrong and writes it once more, and the better of the two is kept. Whatever still fails is then
+        taken out sentence by sentence (lint.enforce), so nothing the checks forbid is ever written to disk.
+        """
         if not caption_fields(self.prefill, fields):
             raise CaptionError("No field has anything to put in a caption.")
         sampling = self.snapshot["sampling"]
         limit = compose_limit(self.snapshot)
+        limits = self._limits(image)
+        banned = self.prefill.get("banned_words") or []
         started = time.monotonic()
+
+        def tidy(reply: Reply) -> str:
+            return lint.fix_sides(clean_caption(reply.text, reply.cut_off))
+
+        def faults(text: str) -> int:
+            report = lint.review(text, **limits)
+            return len(find_banned(text, banned)) + len(report["failing"]) + (1 if report["over"] else 0)
+
         reply = await self.client.complete(self.snapshot["model"], compose_messages(self.snapshot, fields, None, note),
                                            sampling=sampling, max_tokens=limit)
-        caption = clean_caption(reply.text, reply.cut_off)
-        hits = find_banned(caption, self.prefill.get("banned_words") or [])
-        if hits or not caption:
-            again = await self.client.complete(self.snapshot["model"], compose_messages(self.snapshot, fields, hits or None, note),
-                                               sampling=sampling, max_tokens=limit)
-            second = clean_caption(again.text, again.cut_off)
-            if second and (not caption or len(find_banned(second, self.prefill.get("banned_words") or [])) < len(hits)):
+        caption = tidy(reply)
+        hits = find_banned(caption, banned)
+        report = lint.review(caption, **limits)
+        if hits or not caption or report["failing"] or report["over"]:
+            wrong = lint.complaints(report, limits["max_words"]) if caption else []
+            again = await self.client.complete(
+                self.snapshot["model"], compose_messages(self.snapshot, fields, hits or None, note, wrong, caption if wrong else ""),
+                sampling=sampling, max_tokens=limit)
+            second = tidy(again)
+            if second and (not caption or faults(second) < faults(caption)):
                 caption = second
             reply = again if not caption else reply
         if not caption:
             raise CaptionError(reply.why_empty() or "The model returned an empty caption.")
-        # The dataset's opening goes on last, by code: the model never writes it, and the banned-word and
-        # spelling passes above never see it.
-        return self.project.with_opening(caption), time.monotonic() - started
+        caption, done = lint.enforce(caption, **limits)
+        # The dataset's opening goes on last, by code: the model never writes it, and the banned-word, spelling
+        # and code checks above never see it.
+        return self.project.with_opening(caption), time.monotonic() - started, done
+
+    async def compose(self, fields: dict[str, str], note: str = "", image: dict[str, Any] | None = None) -> tuple[str, float]:
+        """Fields to one paragraph. Reruns once if banned words or a rule slip in and keeps the cleaner version."""
+        caption, seconds, _ = await self._compose(fields, note, image)
+        return caption, seconds
+
+    # -- checking claims ----------------------------------------------------
+
+    def _doubted(self, image: dict[str, Any]):
+        """A test for claims that name something the tagger gave no weight on this image, or None."""
+        record = image.get("tagging") or {}
+        if not record.get("scores"):
+            return None
+        if "_known_tags" not in self.__dict__:
+            from .tagger import known_tags          # imported here: the tagger module imports this one
+            self._known_tags = known_tags(self.app)
+        return auto_stages.tagger_doubts(self._known_tags, record["scores"], sig.parse_tags(self.project.read_tags(image)))
+
+    async def prune(self, image: dict[str, Any], image_url: str, fields: dict[str, str],
+                    keys: list[str] | None = None) -> dict[str, Any]:
+        """Put every claim of the caption's fields (or only of `keys`) to the Taste Tester; see autopilot.prune_fields."""
+        items = [item for item, _ in caption_fields(self.prefill, fields) if keys is None or item["key"] in keys]
+        bar = float(auto_settings(self.snapshot)["approve_bar"])
+        return await auto_stages.prune_fields(self.client, self.snapshot, image_url, items, fields, bar, self._doubted(image))
 
     def checkable(self, fields: dict[str, str]) -> list[str]:
         keys = []
@@ -314,26 +370,34 @@ class Captioner:
         fields, reply = await self.look(image, image_url, on_delta, extra)
         auto = auto_settings(self.snapshot)
         report: dict[str, Any] = {}          # what the autopilot did to this image, kept with its signals
-        if auto["closer"] and any(f["key"] == "details" for f in self.prefill["fields"]):
-            await stage("closer")
-            try:
-                found = await auto_stages.closer_details(self.client, self.snapshot, self.project.path(image), " ".join(fields.values()))
-            except (ModelServerError, OSError) as exc:
-                report["error"] = f"The closer look did not finish: {exc}"
-            else:
-                if found:
-                    base = (fields.get("details") or "").strip()
-                    base = "" if base.lower().strip(". ") in ("none", "n/a", "nothing") else base.rstrip(". ")
-                    fields["details"] = (base + ". " if base else "") + "Seen up close: " + "; ".join(found) + "."
-                    report["closer"] = found
-        await stage("compose")
         note = extra if extra is not None else (image.get("note") or "")
-        caption, _ = await self.compose(fields, note)
+        held = dict(image, note=note)
+        raw_fields = dict(fields)             # as the model wrote them, for the word-level signal
+
+        # -- check each claim before anything is written ----------------------------------------------
+        checks = None
+        if auto["verify"]:
+            await stage("verify")
+            try:
+                found = await self.prune(held, image_url, fields)
+            except ModelServerError as exc:
+                report["error"] = f"The claims could not be checked: {exc}"
+            else:
+                checks = {"values": found["values"], "measured": found["measured"], "seconds": found["seconds"]}
+                if found["refused"]:
+                    report["error"] = ("The Taste Tester would not confirm more than half of what the notes say. "
+                                       "That is more likely a misreading than notes that bad, so nothing was taken out.")
+                elif found["pruned"]:
+                    fields, report["pruned"] = found["fields"], found["pruned"]
+
+        await stage("compose")
+        caption, _, done = await self._compose(fields, note, held)
+        self._note_checks(report, done, caption)
         seconds = time.monotonic() - started
-        signals = self.safe_signals(image, fields, reply, None)
+        signals = self.safe_signals(held, raw_fields if fields == raw_fields else fields, reply if fields == raw_fields else None, checks)
         result = {
             "fields": fields, "caption": caption, "signals": signals, "score": self.score(signals),
-            "seconds": seconds, "check_seconds": 0.0, "tokens": reply.completion_tokens,
+            "seconds": seconds, "check_seconds": checks["seconds"] if checks else 0.0, "tokens": reply.completion_tokens,
             "look_seconds": reply.seconds, "raw": reply.raw,
         }
         if write:
@@ -342,29 +406,28 @@ class Captioner:
             self.project.write_caption(image, caption, "overwritten by a run")
             self.project.store.update_image(
                 image["id"], status="done", error=None, fields=fields, caption=caption, signals=signals,
-                score=result["score"], reviewed=0, seconds=seconds, check_seconds=0.0,
+                score=result["score"], reviewed=0, seconds=seconds, check_seconds=result["check_seconds"],
                 raw=reply.raw, snapshot_id=snapshot_id, run_id=run_id, note=note,
             )
 
+        # Without the claim check, the older whole-field check gives the second opinion.
         mode = "all" if auto["judge"] else self.snapshot.get("field_checks", "off")
         flagged = bool(signals["uncertain"]["items"] or signals["tags"]["items"])
-        checks = None
-        if mode == "all" or (mode == "flagged" and flagged):
+        if checks is None and (mode == "all" or (mode == "flagged" and flagged)):
             await stage("check")
             try:
                 checks = await self.check(image_url, fields)
             except ModelServerError as exc:
                 signals["checks"] = {"available": False, "items": [], "values": {}, "error": str(exc)}
             else:
-                signals = self.safe_signals(image, fields, reply, checks)
+                signals = self.safe_signals(held, fields, reply, checks)
                 result.update(signals=signals, score=self.score(signals), check_seconds=checks["seconds"])
             if write:
                 self.project.store.update_image(image["id"], signals=signals, score=result["score"],
                                                 check_seconds=result["check_seconds"])
 
-        # -- the Conveyor Belt: settle doubts, drop what is not there, approve what is clean ------------
+        # -- the Conveyor Belt: settle doubts, then approve what is clean ------------------------------
         changed_any = False
-        held = dict(image, note=note)
         try:
             if auto["repair"]:
                 for _ in range(auto_stages.MAX_ROUNDS):
@@ -382,18 +445,21 @@ class Captioner:
                     report["repaired"] = sorted(set(report.get("repaired", [])) | {self.names.get(k, k) for k in changed})
                     if checks is not None:
                         # Only the fields that changed need a fresh second opinion.
-                        again = await self.check(image_url, fields, [k for k in changed if k in self.checkable(fields)])
+                        again_keys = [k for k in changed if k in self.checkable(fields)]
                         kept = {k: v for k, v in checks["values"].items() if k not in changed and k in self.checkable(fields)}
+                        if auto["verify"]:
+                            # What the model wrote in answer to a doubt is new, so its claims are checked like the rest.
+                            again = await self.prune(held, image_url, fields, again_keys)
+                            if again["pruned"] and not again["refused"]:
+                                fields = again["fields"]
+                                report["pruned"] = report.get("pruned", []) + again["pruned"]
+                                caption, _, done = await self._compose(fields, note, held)
+                                self._note_checks(report, done, caption)
+                        else:
+                            again = await self.check(image_url, fields, again_keys)
                         checks = {"values": {**kept, **again["values"]}, "measured": checks["measured"] and again["measured"],
                                   "seconds": checks["seconds"] + again["seconds"]}
                     signals = self.signals_for(held, fields, None, checks, signals)
-            if auto["verify"]:
-                await stage("verify")
-                body = self.project.body(caption)
-                removed = await auto_stages.unsupported_sentences(self.client, self.snapshot, image_url, body)
-                if removed:
-                    caption, changed_any = self.project.with_opening(auto_stages.without(body, removed)), True
-                    report["removed"] = removed
         except (ModelServerError, CaptionError) as exc:
             report["error"] = f"The autopilot stopped early on this image: {exc}"
         if report:
@@ -410,13 +476,28 @@ class Captioner:
                                             score=result["score"], reviewed=2 if approved else 0)
         return result
 
+    def _note_checks(self, report: dict[str, Any], done: dict[str, Any], caption: str) -> None:
+        """Record what the code checks did to a caption. A dropped sentence is only reported; a caption whose
+        opening sentence failed, or that came out very short, is flagged so a person sees it."""
+        if done.get("dropped"):
+            report["dropped"] = done["dropped"]
+        if done.get("trimmed"):
+            report["trimmed"] = done["trimmed"]
+        flagged = list(done.get("flagged") or [])
+        if len(self.project.body(caption).split()) < SHORT_WORDS:
+            flagged.append(f"The description is under {SHORT_WORDS} words.")
+        if flagged:
+            report["flagged"] = flagged
+        else:
+            report.pop("flagged", None)
+
     async def recompose(self, image: dict[str, Any], fields: dict[str, str] | None = None, *,
                         reason: str = "recomposed", snapshot_id: int | None = None, run_id: int | None = None) -> str:
         """Rewrite the caption from stored (or edited) fields without looking at the image again."""
         fields = fields or image.get("fields")
         if not fields:
             raise CaptionError("This image has no stored fields to compose from.")
-        caption, _ = await self.compose(fields, image.get("note") or "")
+        caption, _ = await self.compose(fields, image.get("note") or "", image)
         self.project.write_caption(image, caption, reason)
         signals = self.signals_for(image, fields, None, None, image.get("signals"))
         values = {"fields": fields, "caption": caption, "signals": signals, "score": self.score(signals), "status": "done", "error": None}
@@ -446,7 +527,7 @@ class Captioner:
             raise CaptionError("The model's reply was not a usable set of fields.")
         if new_fields == fields:
             return {"fields": fields, "caption": caption}
-        new_caption, _ = await self.compose(new_fields, image.get("note") or "")
+        new_caption, _ = await self.compose(new_fields, image.get("note") or "", image)
         return {"fields": new_fields, "caption": new_caption}
 
     def _standing(self, image: dict[str, Any], fields: dict[str, str], caption: str) -> str:
@@ -480,7 +561,7 @@ class Captioner:
         new_fields = parse_fields(reply.text, self.prefill)
         if new_fields is None:
             raise CaptionError("The model's reply was not a usable set of fields. Try rephrasing.")
-        new_caption, _ = await self.compose(new_fields, image.get("note") or "")
+        new_caption, _ = await self.compose(new_fields, image.get("note") or "", image)
         return {"fields": new_fields, "caption": new_caption, "assistant": reply.text}
 
     async def score_facts(self, caption: str, facts: list[str]) -> list[str]:

@@ -147,6 +147,18 @@ def _colors_near(text: str, nouns: list[str], index: dict[str, tuple[str, int]])
     return found if seen else None
 
 
+# Fields the built-in recipes used to have. A word list that still points at one is read as pointing at the
+# field that took its place, so lists saved before the form was shortened keep working.
+FOLDED = {"lighting": "setting", "layout": "setting", "details": "clothing"}
+
+
+def home_field(field: str | None, known) -> str | None:
+    """The field a word-list entry applies to in this recipe: itself, or the one it was folded into."""
+    if field in known:
+        return field
+    return FOLDED.get(field) if FOLDED.get(field) in known else field
+
+
 def tag_contradictions(fields: dict[str, str], tags: list[str], names: dict[str, str],
                        wordlists: dict[str, Any]) -> list[dict[str, Any]]:
     """A field that disagrees with the tagger. A tag the fields leave out is not flagged."""
@@ -166,7 +178,7 @@ def tag_contradictions(fields: dict[str, str], tags: list[str], names: dict[str,
                     wanted.setdefault(attr, {})[group] = tag
     for attr, groups in wanted.items():
         spec = attributes[attr]
-        field = spec["field"]
+        field = home_field(spec["field"], names)
         if field not in names:
             continue
         found = _colors_near(fields.get(field, ""), [n.lower() for n in spec["nouns"]], index)
@@ -216,7 +228,7 @@ def tag_contradictions(fields: dict[str, str], tags: list[str], names: dict[str,
         t.startswith("multiple_") for t in tags)
     tagset = set(tags)
     for spec in tag_map.get("opposites") or []:
-        field = spec.get("field")
+        field = home_field(spec.get("field"), names)
         if field not in names or (spec.get("per_person") and several):
             continue
         text = fields.get(field, "").lower()
@@ -256,8 +268,9 @@ def group_tags(tags: list[str], tag_map: dict[str, Any], fields: list[str]) -> l
     for tag in tags:
         home = None
         for spec in tag_map.get("tag_groups") or []:
-            if spec.get("field") in fields and any(fnmatch.fnmatchcase(tag, pattern) for pattern in spec.get("patterns") or []):
-                home = spec["field"]
+            field = home_field(spec.get("field"), fields)
+            if field in fields and any(fnmatch.fnmatchcase(tag, pattern) for pattern in spec.get("patterns") or []):
+                home = field
                 break
         groups.setdefault(home, []).append(tag)
     ordered = [(key, groups[key]) for key in fields if key in groups]

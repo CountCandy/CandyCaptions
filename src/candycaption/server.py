@@ -763,7 +763,8 @@ def auto_report(proj: Project) -> dict[str, int]:
         "approved_by_you": sum(1 for i in done if i["reviewed"] == 1),
         "need_you": sum(1 for i in done if not i["reviewed"]),
         "repaired": sum(1 for a in auto if a.get("repaired")),
-        "sentences_removed": sum(len(a.get("removed") or []) for a in auto),
+        "claims_removed": sum(len(a.get("pruned") or []) for a in auto),
+        "sentences_removed": sum(len(a.get("removed") or []) + len(a.get("dropped") or []) for a in auto),
         "failed": sum(1 for i in images if i["status"] == "failed"),
     }
 
