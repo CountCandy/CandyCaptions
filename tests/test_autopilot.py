@@ -161,6 +161,12 @@ def test_notes_are_split_into_single_claims():
     assert not doubted("a wooden sword")                       # the tagger has no word for it, so it has nothing to say
     assert tagger_doubts(None, {"smile": 0.9}, []) is None and tagger_doubts(known, {}, []) is None
 
+    from candycaption.autopilot import core
+    assert core("a necklace with an orange pendant and two beads") == "a necklace"
+    assert core("dark teal hair, cut short") == "dark teal hair" and core("red eyes and pointed ears") == "red eyes"
+    assert core("long red hair") == "" and core("hat, worn low") == ""               # nothing shorter worth asking about
+    assert core('a sign reading "salt and pepper"') == ""                            # visible text is never cut
+
 
 async def test_a_claim_the_tagger_did_not_see_needs_a_surer_yes(settings):
     from candycaption.autopilot import prune_fields
@@ -180,6 +186,20 @@ async def test_a_claim_the_tagger_did_not_see_needs_a_surer_yes(settings):
     assert plain["pruned"] == [] and plain["asked"] == 3 and plain["values"] == {"action": pytest.approx(0.97, abs=0.01)}
     assert strict["pruned"] == [] and strict["fields"] == fields          # 97% is over the 90% a doubted claim needs
     assert high["refused"] and high["fields"] == fields                   # every claim under a 99% bar: nothing is changed
+
+    client = ModelClient(settings)
+    try:
+        # One wrong detail does not cost the whole thing: the plain core is asked on its own and kept when confirmed.
+        items = [{"key": "appearance", "name": "Appearance", "holds": "hair"},
+                 {"key": "camera", "name": "Framing", "holds": "how much is in view", "check": False}]
+        fields = {"appearance": "long red hair with a ghost ribbon; blue eyes; a ghost cat with a bell; pale skin", "camera": "a ghost shot"}
+        found = await prune_fields(client, snapshot, "data:image/png;base64,AAAA", items, fields, 0.8)
+    finally:
+        await client.close()
+    assert found["fields"]["appearance"] == "long red hair; blue eyes; pale skin"
+    assert found["pruned"] == ["Appearance: a ghost cat with a bell", "Appearance: long red hair with a ghost ribbon (kept: long red hair)"]
+    # Framing is a label, not a claim: it is not asked about, so it is neither confirmed nor taken out.
+    assert found["fields"]["camera"] == "a ghost shot" and "camera" not in found["values"] and found["asked"] == 4
 
 
 async def test_the_code_checks_hold_every_caption_before_it_is_written(api, mock_url):
@@ -202,6 +222,22 @@ async def test_the_code_checks_hold_every_caption_before_it_is_written(api, mock
     assert all(part.strip() for part in text.split(". "))           # no half sentences left behind
 
 
+async def test_a_failing_sentence_is_mended_on_its_own_before_it_is_taken_out(api, mock_url):
+    """The model is asked about the one sentence, and its facts are kept. Only what it cannot fix is dropped."""
+    await api.put("/api/dataset/settings", json={"caption_never": "scarf"})
+    requests = mock_url[1].state.mock["requests"]
+    requests.clear()
+    images = await run(api, judge=True, verify=True)
+    plain = images["plain.png"]
+    # The mock always writes "a <color> scarf and a <garment>". The word goes; the garment in the same sentence stays.
+    assert "scarf" not in plain["caption"].lower() and "dropped" not in plain["signals"]["auto"]
+    garment = plain["fields"]["clothing"].split(" and a ", 1)[1]
+    assert garment in plain["caption"]
+    mends = [r["body"] for r in requests if "You fix one sentence" in json.dumps(r["body"])]
+    assert mends and all("Leave these words out and keep the rest: scarf." in b["messages"][1]["content"] for b in mends)
+    assert all(isinstance(b["messages"][1]["content"], str) for b in mends)          # text only: no image is sent again
+
+
 def test_the_code_checks_one_by_one():
     from candycaption import lint
 
@@ -215,6 +251,14 @@ def test_the_code_checks_one_by_one():
     assert lint.problems("An empty speech bubble with no text sits at the top.") == []          # the one thing that may be absent
     assert lint.problems("Her mouth is open as if speaking.") == ["hedge"] and lint.problems("A puff of smoke or breath.") == ["hedge"]
     assert lint.problems('A sign reads "NO ENTRY or else".') == []                               # visible text is never judged
+    # "Appear" states where something is; only "appears to" is a guess.
+    assert lint.problems("Green leaves appear at the edges, and an orange glow appears at the bottom.") == []
+    assert lint.problems("She appears to be waving.") == ["hedge"]
+    assert lint.avoided("A halftone pattern and a small watermark.", ["watermark", "halftone", "grain"]) == ["watermark", "halftone"]
+    report = lint.review("A girl stands. A halftone pattern fills the back.", max_words=160, avoid=["halftone"])
+    assert "Leave these words out and keep the rest: halftone." in lint.complaints(report, 160)[0]       # the model is told which word
+    assert lint.same_content("She wears a red skirt or apron.", "She wears a red skirt.")
+    assert not lint.same_content("She wears a red skirt or apron.", "ok") and not lint.same_content("A cat.", "A cat sits on a wall under a wide blue sky at noon.")
     assert lint.problems("A clip sits in the upper right quadrant.") == ["quarter"] and lint.problems("A clip (top left).") == ["quarter"]
     assert lint.problems("A star in the upper right corner.") == []
     assert lint.problems("A halftone pattern fills it.", avoid=["halftone", "watermark"]) == ["avoid"]

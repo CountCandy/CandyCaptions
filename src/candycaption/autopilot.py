@@ -120,6 +120,20 @@ def claims(value: str) -> list[str]:
     return parts
 
 
+def core(claim: str) -> str:
+    """The plain middle of a long claim: "a necklace with an orange pendant and two beads" is, at its core,
+    "a necklace". When the whole claim is refused, the core may still be true. "" when there is nothing shorter."""
+    quoted, cut = False, len(claim)
+    for n, char in enumerate(claim):
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and (char == "," or claim.startswith((" with ", " and ", " while ", " that ", " which "), n)):
+            cut = n
+            break
+    short = claim[:cut].strip(" ,;")
+    return short if cut < len(claim) and len(short.split()) >= 2 else ""
+
+
 def join_claims(parts: list[str]) -> str:
     return "; ".join(parts) if parts else "none"
 
@@ -148,21 +162,38 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
     sampling = {**snapshot["sampling"], "temperature": 0.0}
     asked: list[tuple[dict[str, Any], str, float]] = []
     measured = True
-    for item in items:
-        for claim in claims(fields.get(item["key"], "")):
-            if len(asked) >= MAX_CLAIMS:
-                break
-            reply = await client.complete(snapshot["verifier_model"], claim_messages(image_url, item, claim),
-                                          sampling=sampling, max_tokens=4, want_logprobs=True, top_logprobs=10)
-            p, exact = yes_probability(reply.text, reply.tokens)
-            measured = measured and exact
-            asked.append((item, claim, p))
+    items = [item for item in items if item.get("check", True)]
+
+    async def ask(item: dict[str, Any], claim: str) -> float:
+        nonlocal measured
+        reply = await client.complete(snapshot["verifier_model"], claim_messages(image_url, item, claim),
+                                      sampling=sampling, max_tokens=4, want_logprobs=True, top_logprobs=10)
+        p, exact = yes_probability(reply.text, reply.tokens)
+        measured = measured and exact
+        return p
 
     def stays(claim: str, p: float) -> bool:
         return p >= (max(bar, 0.9) if doubted and doubted(claim) else bar)
 
+    trimmed: list[str] = []
+    for item in items:
+        for claim in claims(fields.get(item["key"], "")):
+            if len(asked) >= MAX_CLAIMS:
+                break
+            p = await ask(item, claim)
+            if not stays(claim, p) and core(claim):
+                # One wrong detail should not cost the whole thing: "teal hair with yellow streaks" may be
+                # refused for the streaks. The plain core is asked on its own, and kept if it is confirmed.
+                short = core(claim)
+                p_short = await ask(item, short)
+                if stays(short, p_short):
+                    trimmed.append(f"{item['name']}: {claim} (kept: {short})")
+                    claim, p = short, p_short
+            asked.append((item, claim, p))
+
     out: dict[str, Any] = {"fields": dict(fields), "values": {}, "pruned": [], "asked": len(asked), "measured": measured,
                            "refused": False, "seconds": 0.0}
+    shortened = {note.rsplit(" (kept: ", 1)[1][:-1] for note in trimmed}
     gone = [(item, claim) for item, claim, p in asked if not stays(claim, p)]
     if asked and len(gone) * 2 > len(asked):
         out.update(refused=True, seconds=time.monotonic() - started,
@@ -173,11 +204,12 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
         if not mine:
             continue
         kept = [(claim, p) for claim, p in mine if stays(claim, p)]
-        if len(kept) != len(mine):
+        if len(kept) != len(mine) or any(claim in shortened for claim, _ in kept):
             out["fields"][item["key"]] = join_claims([claim for claim, _ in kept])
             out["pruned"] += [f"{item['name']}: {claim}" for claim, p in mine if not stays(claim, p)]
         if kept:
             out["values"][item["key"]] = min(p for _, p in kept)
+    out["pruned"] += trimmed
     out["seconds"] = time.monotonic() - started
     return out
 

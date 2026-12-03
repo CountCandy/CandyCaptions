@@ -305,7 +305,8 @@ differ?** in the Flavor Profile tab, which shows the model four images at once s
 3. **Compose.** A text-only request turns the fields the recipe keeps into one paragraph of at most 160 words.
    Switching recipe later only reruns this step (**Recompose only**).
 4. **Code checks.** Before the caption is written, code reads it sentence by sentence. The model gets one chance
-   to rewrite; whatever still fails is taken out as a whole sentence.
+   to rewrite the caption, then one chance to fix each sentence that still fails, on its own. Only what is still
+   wrong after that is taken out, as a whole sentence.
 
 Captions are written in American English.
 
@@ -351,6 +352,11 @@ All four are on at first.
 | Settle doubtful tags | In the Label Maker, a yes or no question for each tag the tagger was unsure of: confirmed near-misses are added, rejected ones removed. | up to twelve short ones |
 
 Check each claim is the slow stage and the one that matters most. It is built for a run you leave alone.
+
+- **Framing is not asked about.** "Cowboy shot" is a label, not something a model can confirm with a yes or no,
+  so that field is left as the Captioner wrote it.
+- **One wrong detail does not cost the whole thing.** When a long claim is refused, such as "teal hair with
+  yellow streaks", its plain core ("teal hair") is asked on its own and kept if it is confirmed.
 
 - **How sure is sure.** One number, 80% at first, is both how much "yes" a claim needs to stay and how sure an
   approved caption is.

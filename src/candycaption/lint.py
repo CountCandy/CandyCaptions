@@ -24,8 +24,9 @@ _SIDE = re.compile(rf"\b{OWNER} (?:own )?(?:left|right)\b|\b(?:left|right) (?:{B
 _NEGATIVE = re.compile(r"\b(?:no|not|without|never|none|neither|nor|lacks?|lacking|absent|missing|isn't|aren't|doesn't|"
                        r"don't|cannot|can't|nothing|nobody)\b", re.I)
 _EMPTY_BUBBLE = re.compile(r"\bbubbles?\b", re.I)
-_HEDGE = re.compile(r"\b(?:as if|as though|appears?|appearing|apparently|seems?|seemingly|possibly|perhaps|probably|maybe|"
-                    r"might|may be|could be|likely|suggests?|suggesting|resembles?|resembling|presumably|"
+# "Leaves appear at the left edge" states a fact; "she appears to be waving" does not. Only the second is a hedge.
+_HEDGE = re.compile(r"\b(?:as if|as though|appears? to|appearing to|appears? as|apparently|seems?|seemingly|possibly|perhaps|"
+                    r"probably|maybe|might|may be|could be|likely|suggests?|suggesting|resembles?|resembling|presumably|"
                     r"looks? like|what looks like|kind of|sort of|or)\b", re.I)
 _QUARTER = re.compile(r"\bquadrants?\b|\((?:top|bottom|upper|lower)[ -](?:left|right)\)", re.I)
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
@@ -82,6 +83,32 @@ def problems(sentence: str, *, avoid: list[str] | None = None, colors: list[str]
     return found
 
 
+def avoided(sentence: str, avoid: list[str] | None) -> list[str]:
+    """The leave-out words a sentence uses, so the model can be told which ones."""
+    plain = unquoted(sentence)
+    return [phrase.strip() for phrase in avoid or []
+            if phrase.strip() and re.search(r"(?<!\w)" + re.escape(phrase.strip()) + r"(?!\w)", plain, re.I)]
+
+
+FIXES = {
+    "side": "Never use left or right for a body part. Write \"one hand\", \"the other hand\", or the side of the image.",
+    "negative": "Never say what is absent or not visible. Say only what is there.",
+    "hedge": "State it as a plain fact with no \"appears to\", \"as if\" or \"or\". Where two readings are offered, "
+             "keep the plainer one or use a word that covers both.",
+    "quarter": "Leave out position labels such as \"quadrant\" or \"(top left)\".",
+    "avoid": "Leave these words out and keep the rest",
+    "color": "This image is black and white. Name no colors other than black, white and gray.",
+}
+
+
+def same_content(old: str, new: str) -> bool:
+    """Whether a rewritten sentence still says what the old one said: most of its words are kept and it is
+    not much longer. A model asked to fix one thing sometimes writes something else entirely."""
+    was = set(re.findall(r"[a-z0-9]+", old.lower()))
+    now = set(re.findall(r"[a-z0-9]+", new.lower()))
+    return bool(now) and len(was & now) * 2 >= len(was) and words(new) <= words(old) * 1.3 + 3
+
+
 def words(text: str) -> int:
     return len(text.split())
 
@@ -92,7 +119,7 @@ def review(caption: str, *, max_words: int, avoid: list[str] | None = None, colo
     for number, sentence in enumerate(sentences(caption)):
         found = problems(sentence, avoid=avoid, colors=colors)
         if found:
-            failing.append({"number": number, "sentence": sentence, "why": found})
+            failing.append({"number": number, "sentence": sentence, "why": found, "avoided": avoided(sentence, avoid)})
     return {"failing": failing, "words": words(caption), "over": max(0, words(caption) - int(max_words))}
 
 
@@ -105,14 +132,10 @@ def complaints(report: dict[str, Any], max_words: int) -> list[str]:
         hits = [f["sentence"] for f in report["failing"] if key in f["why"]]
         if not hits:
             continue
-        fix = {
-            "side": "Never use left or right for a body part. Write \"one hand\", \"the other hand\", or the side of the image.",
-            "negative": "Never say what is absent or not visible. Leave the sentence out, or say only what is there.",
-            "hedge": "State it as a plain fact with no \"appears\", \"as if\" or \"or\". If you are not sure of it, leave it out.",
-            "quarter": "Leave out position labels such as \"quadrant\" or \"(top left)\".",
-            "avoid": "Leave these words out.",
-            "color": "This image is black and white. Name no colors other than black, white and gray.",
-        }[key]
+        fix = FIXES[key]
+        if key == "avoid":
+            named = list(dict.fromkeys(w for f in report["failing"] if key in f["why"] for w in f.get("avoided") or []))
+            fix = f"{fix}: {', '.join(named)}." if named else fix + "."
         lines.append(f"This {REASONS[key]}: \"{hits[0]}\" {fix}")
     return lines
 

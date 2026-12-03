@@ -51,6 +51,10 @@ def _fields(overrides: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         if key == "rating":
             item["in_caption"] = False
             item["choices"] = ["safe", "suggestive", "explicit"]
+        if key == "camera":
+            # A yes or no question about "cowboy shot" is a coin toss for a model, and was refused in seven of
+            # eight real images. Framing is a label, not a claim, so Check each claim leaves it alone.
+            item["check"] = False
         item.update(overrides.get(key, {}))
         out.append(item)
     return out
@@ -137,7 +141,8 @@ COMPOSE_PROMPT = (
     "Turn the notes into one paragraph that describes the image, at most {max_words} words long. The notes are "
     "short phrases: join them into plain declarative sentences, in the order of the notes, and add nothing. Every "
     "sentence must come from a note. Never pad: when the notes are used up, stop, even if the paragraph is short. "
-    "Do not add remarks about lighting, the camera, mood or style that the notes do not make. Say each thing once. "
+    "Do not add remarks about lighting, the camera, the framing, mood or style that the notes do not make. Say each "
+    "thing once. "
     "Skip any note that says \"none\". Do not mention notes, fields or tags. End on a complete sentence. "
     "Reply with the paragraph only."
 )
@@ -145,11 +150,10 @@ COMPOSE_PROMPT = (
 # MOSS-Image's own long captions are detailed descriptions; this is that length, not the old medium one.
 LONG_WORDS = (110, 160)
 OLD_WORDS = (40, 70)
-WORDING = 4      # raised whenever the built-in wording changes in a way saved recipes should pick up
+WORDING = 5      # raised whenever the built-in wording changes in a way saved recipes should pick up
 
 COMMON_TOGGLES = [
     {"id": "use_trigger", "label": "Refer to the subject as the trigger word", "line": "Refer to the character as {trigger}.", "stage": "compose", "on": False},
-    {"id": "camera", "label": "Include the framing", "line": "Include the framing.", "stage": "compose", "on": True},
     {"id": "watermarks", "label": "Mention watermarks", "line": "Mention any watermark or signature.", "stage": "compose", "on": False},
     {"id": "no_preamble", "label": "Avoid phrases like \"This image shows\"", "line": "Never open with phrases like \"This image shows\" or \"The image depicts\".", "stage": "compose", "on": True},
     {"id": "no_mood", "label": "Leave out mood", "line": "Leave out mood and atmosphere words.", "stage": "compose", "on": True},
@@ -312,6 +316,13 @@ def upgrade_prefill(prefill: dict[str, Any], default: dict[str, Any]) -> None:
             # "Include the lighting" asked for a lighting sentence on every image, real light or not.
             if toggle.get("id") in ("lighting", "watermarks"):
                 toggle["on"] = False
+    if wording < 5:
+        # "Include the framing" made the model state a framing even when the notes gave none.
+        prefill["toggles"] = [t for t in prefill.get("toggles") or []
+                              if not (t.get("id") == "camera" and t.get("line") in ("Include the framing.", "Include the camera angle and framing."))]
+        for field in prefill.get("fields") or []:
+            if field.get("key") == "camera":
+                field.setdefault("check", False)
     prefill["wording"] = WORDING
 
 

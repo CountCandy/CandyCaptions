@@ -80,6 +80,10 @@ def export_text(project: Project, run: dict[str, Any]) -> str:
              f"Recipe: {info['prefill']}    Thinking: {'on' if run['snapshot']['sampling'].get('thinking') else 'off'}",
              f"Facts captured: {info['captured']} of {info['facts']}, wrong: {info['wrong']}    "
              f"Must not say: {info['said']} said of {info['avoid']}", ""]
+    images = [project.store.image(result["image_id"]) for result in run["results"]]
+    if images and not any(image and project.read_tags(image) for image in images):
+        lines += ["NOTE: none of these images has a tag file. The Captioner had no tags to go on, and the tagger could not",
+                  "act as a second witness. Run the Label Maker in the Pantry first for a fair test.", ""]
     for result in run["results"]:
         image = project.store.image(result["image_id"])
         lines.append(f"== {result['rel']}")

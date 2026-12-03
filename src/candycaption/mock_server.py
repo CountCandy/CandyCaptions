@@ -238,6 +238,14 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             doubted = doubted or "ghost" in claim or image_key in state["blind"]
             return 200, "no" if doubted else "yes", {"__yes__": ("", 0.2 if doubted else 0.97)}
 
+        if lower.startswith("you fix one sentence of an image description"):
+            # It can take a named word out and settle "a or b"; it cannot unsay something that is not there.
+            sentence = text.split("Sentence:", 1)[1].strip()
+            for word in re.findall(r"Leave these words out and keep the rest: (.*?)\.\n", text):
+                for phrase in word.split(", "):
+                    sentence = re.sub(rf"\s*\b{re.escape(phrase)}\b", "", sentence, flags=re.I)
+            return 200, re.sub(r"\b(\w+) or \w+\b", r"\1", sentence), {}
+
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
 

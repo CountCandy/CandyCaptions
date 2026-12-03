@@ -328,8 +328,17 @@ def test_saved_recipes_pick_up_the_longer_caption_without_losing_changes():
     assert untouched["fields"] == default_prefill("style")["fields"] and len(untouched["fields"]) == 11
     assert untouched["look_prompt"] == LOOK_PROMPT and "Never pad" in untouched["compose_prompt"]
     assert untouched["rules"] == COMMON_RULES
-    assert (untouched["min_words"], untouched["max_words"], untouched["wording"]) == (110, 160, 4)
+    assert (untouched["min_words"], untouched["max_words"], untouched["wording"]) == (110, 160, 5)
     assert not next(t for t in untouched["toggles"] if t["id"] == "lighting")["on"]
+    # A recipe saved by the version before this one still told the model to "include the framing", which made
+    # it state one even when the notes had none. The line goes, and Framing is no longer put to the yes or no check.
+    saved = default_prefill("style")
+    saved["wording"] = 4
+    saved["toggles"].append({"id": "camera", "label": "Include the framing", "line": "Include the framing.", "stage": "compose", "on": True})
+    next(f for f in saved["fields"] if f["key"] == "camera").pop("check")
+    upgrade_prefill(saved, default_prefill("style"))
+    assert saved == default_prefill("style") and not any(t["id"] == "camera" for t in saved["toggles"])
+    assert next(f for f in saved["fields"] if f["key"] == "camera")["check"] is False
 
     mine = old(look_prompt="My own instructions.", min_words=60, max_words=120, rules=list(RULES_3) + ["My own rule."])
     mine["fields"] = [f for f in mine["fields"] if f["key"] != "lighting"]       # the user removed a field

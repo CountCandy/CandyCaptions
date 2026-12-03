@@ -42,6 +42,10 @@ FACTS_SCHEMA = {
 }
 
 
+MEND_SYSTEM = (
+    "You fix one sentence of an image description. Rewrite the sentence so that it no longer breaks the rules given. "
+    "Keep every other fact exactly as it is, add nothing, and reply with the rewritten sentence only."
+)
 SHORT_WORDS = 60     # a description shorter than this is shown to a person even when everything in it was confirmed
 
 logger = logging.getLogger(__name__)
@@ -250,10 +254,41 @@ class Captioner:
             reply = again if not caption else reply
         if not caption:
             raise CaptionError(reply.why_empty() or "The model returned an empty caption.")
+        caption = await self._mend(caption, limits)
         caption, done = lint.enforce(caption, **limits)
         # The dataset's opening goes on last, by code: the model never writes it, and the banned-word, spelling
         # and code checks above never see it.
         return self.project.with_opening(caption), time.monotonic() - started, done
+
+    async def _mend(self, caption: str, limits: dict[str, Any]) -> str:
+        """Give each sentence that still fails a check one try at being fixed on its own, before it is taken out.
+
+        A whole-caption rewrite often leaves the one bad sentence as it was. Asked about that sentence alone, a
+        model usually fixes it, and the facts in it are kept instead of lost. The fix is used only when it passes
+        the checks and still says what the sentence said."""
+        checks = {"avoid": limits["avoid"], "colors": limits["colors"]}
+        parts = auto_stages.sentences(caption)
+        for number, sentence in enumerate(parts):
+            found = lint.problems(sentence, **checks)
+            if not found:
+                continue
+            rules = []
+            for key in found:
+                named = lint.avoided(sentence, limits["avoid"]) if key == "avoid" else []
+                rules.append(lint.FIXES[key] + (f": {', '.join(named)}." if named else "" if lint.FIXES[key].endswith(".") else "."))
+            messages = [{"role": "system", "content": MEND_SYSTEM},
+                        {"role": "user", "content": "Rules it breaks:\n" + "\n".join(f"- {r}" for r in rules) + f"\nSentence: {sentence}"}]
+            try:
+                reply = await self.client.complete(self.snapshot["model"], messages, sampling=self.snapshot["sampling"],
+                                                   max_tokens=int(len(sentence.split()) * 2.5) + 40)
+            except ModelServerError:
+                continue                  # the sentence is taken out below, as it would have been
+            fixed = lint.fix_sides(clean_caption(reply.text, reply.cut_off))
+            if fixed and fixed[-1] not in ".!?\"":
+                fixed += "."
+            if fixed and lint.same_content(sentence, fixed) and not any(lint.problems(s, **checks) for s in auto_stages.sentences(fixed)):
+                parts[number] = fixed
+        return " ".join(parts)
 
     async def compose(self, fields: dict[str, str], note: str = "", image: dict[str, Any] | None = None) -> tuple[str, float]:
         """Fields to one paragraph. Reruns once if banned words or a rule slip in and keeps the cleaner version."""
