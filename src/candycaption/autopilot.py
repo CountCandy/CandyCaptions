@@ -117,7 +117,26 @@ def claims(value: str) -> list[str]:
     if len(parts) == 1 and parts[0].count(",") >= 2:
         # One long comma list ("long red hair, blue eyes, pale skin"): each item is its own claim.
         parts = [re.sub(r"^and\s+", "", p) for p in split(parts[0], ",")]
-    return parts
+    out = []
+    for part in parts:
+        quotes = re.findall(r'"[^"]*"', part)
+        left = re.sub(r'"[^"]*"', "", part)
+        if len(quotes) >= 2 and len(re.findall(r"[A-Za-z]{3,}", left)) <= 1:
+            # Several pieces of visible text in one breath ('"IT IS" "WINDY"', '"A" and "B"'): each is its own
+            # claim, so one misread word does not cost the text that was read right.
+            out += quotes
+        else:
+            out.append(part)
+    return out
+
+
+_VAGUE = re.compile(r"\b(?:objects?|something|items?|things?)\b|\w-like\b", re.I)
+
+
+def vague(claim: str) -> bool:
+    """A claim that names no thing ("a large white object", "a cat-like creature") is the Captioner not knowing
+    what it is looking at. It can stay, but only on a surer yes."""
+    return bool(_VAGUE.search(re.sub(r'"[^"]*"', "", claim)))
 
 
 def core(claim: str) -> str:
@@ -148,11 +167,14 @@ def claim_messages(image_url: str, item: dict[str, Any], claim: str) -> list[dic
 
 async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url: str, items: list[dict[str, Any]],
                        fields: dict[str, str], bar: float,
-                       doubted: Callable[[str], bool] | None = None) -> dict[str, Any]:
+                       doubted: Callable[[str], bool] | None = None,
+                       backed: Callable[[str], bool] | None = None) -> dict[str, Any]:
     """Ask the Taste Tester yes or no about every claim in the given fields, and take out what it will not confirm.
 
     `items` are the recipe's field definitions to check. `doubted` marks a claim that names something the
-    tagger did not see at all; such a claim needs a surer yes to stay. Returns
+    tagger did not see at all; such a claim needs a surer yes to stay, and so does one that names no thing
+    ("a white object"). `backed` marks a claim that says what a tag the tagger was sure of says: there the
+    Captioner and the tagger agree, two against one, and the claim stays whatever the Taste Tester answers. Returns
     {"fields", "values", "pruned", "asked", "measured", "refused", "seconds"}: the fields as they stand after,
     the lowest "yes" among each field's remaining claims, and what was taken out as "Field: claim".
     When more than half of all claims are refused, that is a Taste Tester misreading the image and not a
@@ -173,7 +195,12 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
         return p
 
     def stays(claim: str, p: float) -> bool:
-        return p >= (max(bar, 0.9) if doubted and doubted(claim) else bar)
+        if backed and backed(claim):
+            return True
+        return p >= (max(bar, 0.9) if vague(claim) or (doubted and doubted(claim)) else bar)
+
+    def worth(claim: str, p: float) -> float:
+        return max(p, bar) if backed and backed(claim) else p
 
     trimmed: list[str] = []
     for item in items:
@@ -208,10 +235,38 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
             out["fields"][item["key"]] = join_claims([claim for claim, _ in kept])
             out["pruned"] += [f"{item['name']}: {claim}" for claim, p in mine if not stays(claim, p)]
         if kept:
-            out["values"][item["key"]] = min(p for _, p in kept)
+            out["values"][item["key"]] = min(worth(claim, p) for claim, p in kept)
     out["pruned"] += trimmed
     out["seconds"] = time.monotonic() - started
     return out
+
+
+_SMALL = {"a", "an", "the", "of", "on", "over", "own", "in", "at", "to", "with", "up", "and"}
+
+
+def tag_backing(tags: list[str], scores: dict[str, float], settled: set[str], sure: float = 0.85) -> Callable[[str], bool] | None:
+    """A test for "this claim says what one of the image's tags says, and the tagger was sure of that tag".
+
+    Only tags of two or more words count ("green eyes", "hair over one eye"): a one-word tag such as "holding"
+    is too loose to stand behind a whole claim. A tag a person typed or the tag check corrected counts as sure.
+    None when the image has no such tags."""
+    same = lambda tag: " ".join(tag.lower().replace("_", " ").split())
+    stem = lambda word: word[:-1] if len(word) > 3 and word.endswith("s") else word
+    known = {same(t): float(s) for t, s in (scores or {}).items()}
+    strong = []
+    for tag in tags:
+        name = same(tag)
+        words = [stem(w) for w in re.findall(r"[a-z0-9]+", name) if w not in _SMALL]
+        if len(name.split()) >= 2 and len(words) >= 2 and (name in settled or known.get(name, 0.0) >= sure):
+            strong.append(set(words))
+    if not strong:
+        return None
+
+    def backed(claim: str) -> bool:
+        said = {stem(w) for w in re.findall(r"[a-z0-9]+", claim.lower())}
+        return any(words <= said for words in strong)
+
+    return backed
 
 
 def tagger_doubts(known: set[str] | None, seen: dict[str, float], tags: list[str]) -> Callable[[str], bool] | None:

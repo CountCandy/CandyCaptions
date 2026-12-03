@@ -401,10 +401,12 @@ def apply_check(tags: list[str], reply: str, protected: set[str], vocabulary: se
 async def check_tags(client: ModelClient, snapshot: dict[str, Any], image_url: str, tags: list[str], note: str,
                      protected: set[str], vocabulary: set[str] | None, scores: dict[str, float] | None = None) -> dict[str, Any]:
     """One request with one image: which of these tags are clearly wrong?"""
+    # Judging is the Taste Tester's job, here as everywhere: it is the model chosen for saying yes or no about an
+    # image. It does not think first, so a long tag list cannot use up the reply before the answer starts.
     reply = await client.complete(
-        snapshot["model"], check_messages(tags, image_url, note, scores),
+        snapshot["verifier_model"], check_messages(tags, image_url, note, scores),
         sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=120 + 12 * len(tags),
-        schema=("tag_check", check_schema(tags)), think=True)
+        schema=("tag_check", check_schema(tags)))
     if not reply.text:
         raise ModelServerError("reply", reply.why_empty() or "The model gave no answer about the tags.")
     return apply_check(tags, reply.text, protected, vocabulary)
@@ -442,7 +444,7 @@ async def confirm_tags(client: ModelClient, snapshot: dict[str, Any], image_url:
     async def ask(tag: str) -> float:
         question = f"Does the tag \"{tag}\" correctly describe something visible in this image? Answer yes or no."
         reply = await client.complete(
-            snapshot["model"],
+            snapshot["verifier_model"],
             [{"role": "system", "content": CONFIRM_SYSTEM}, {"role": "user", "content": [image_part(image_url), text_part(question)]}],
             sampling={**snapshot["sampling"], "temperature": 0.0}, max_tokens=4, want_logprobs=True, top_logprobs=10)
         return yes_probability(reply.text, reply.tokens)[0]
@@ -671,7 +673,7 @@ class TagJob:
                         self.changed += 1
                     record = dict(store.image(image["id"]).get("tagging") or {})
                     record.update(removed=result["removed"], replaced=result["replaced"], added=result.get("added") or [], refused=result["refused"],
-                                  checked_by=snapshot["model"], checked_at=time.time())
+                                  checked_by=snapshot["verifier_model"], checked_at=time.time())
                     store.update_image(image["id"], tagging=record)
                 self.step_done += 1
                 self._tell()

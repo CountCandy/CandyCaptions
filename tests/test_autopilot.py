@@ -161,6 +161,22 @@ def test_notes_are_split_into_single_claims():
     assert not doubted("a wooden sword")                       # the tagger has no word for it, so it has nothing to say
     assert tagger_doubts(None, {"smile": 0.9}, []) is None and tagger_doubts(known, {}, []) is None
 
+    # Several pieces of visible text are separate claims, so one misread word does not cost the rest.
+    assert claims('"IT FUCKEN" "WEMDY"') == ['"IT FUCKEN"', '"WEMDY"'] and claims('"SAT" and "SUN"') == ['"SAT"', '"SUN"']
+    assert claims('a sign reading "OPEN" above a door marked "EXIT"') == ['a sign reading "OPEN" above a door marked "EXIT"']
+
+    from candycaption.autopilot import tag_backing, vague
+    # A claim that names no thing is the Captioner not knowing what it sees.
+    assert vague("a large white object with red markings") and vague("an orange cat-like creature") and vague("holding something")
+    assert not vague("a white umbrella") and not vague('a sign reading "LOST ITEMS"')
+    # A claim that says what a tag the tagger was sure of says has two witnesses, and stays.
+    backed = tag_backing(["1girl", "green eyes", "hair over one eye", "holding", "blue hair", "open mouth"],
+                         {"green eyes": 0.97, "hair over one eye": 0.9, "holding": 0.99, "blue hair": 0.4}, {"open mouth"})
+    assert backed("green eyes") and backed("long hair covering one eye") and backed("a small open mouth")     # typed by hand counts as sure
+    assert not backed("blue hair")                         # the tagger was not sure of it
+    assert not backed("holding a thin object")             # one word is too loose to stand behind a claim
+    assert not backed("red eyes") and tag_backing(["1girl", "solo"], {"solo": 0.99}, set()) is None
+
     from candycaption.autopilot import core
     assert core("a necklace with an orange pendant and two beads") == "a necklace"
     assert core("dark teal hair, cut short") == "dark teal hair" and core("red eyes and pointed ears") == "red eyes"
@@ -200,6 +216,18 @@ async def test_a_claim_the_tagger_did_not_see_needs_a_surer_yes(settings):
     assert found["pruned"] == ["Appearance: a ghost cat with a bell", "Appearance: long red hair with a ghost ribbon (kept: long red hair)"]
     # Framing is a label, not a claim: it is not asked about, so it is neither confirmed nor taken out.
     assert found["fields"]["camera"] == "a ghost shot" and "camera" not in found["values"] and found["asked"] == 4
+
+    client = ModelClient(settings)
+    try:
+        items = [{"key": "appearance", "name": "Appearance", "holds": "hair"}]
+        fields = {"appearance": "a ghost white hair bow; a ghost cat; blue eyes"}
+        # The Taste Tester refuses both ghost claims. The one a sure tag stands behind stays; the other goes.
+        found = await prune_fields(client, snapshot, "data:image/png;base64,AAAA", items, fields, 0.8,
+                                   backed=lambda claim: "hair bow" in claim)
+    finally:
+        await client.close()
+    assert found["fields"]["appearance"] == "a ghost white hair bow; blue eyes" and found["pruned"] == ["Appearance: a ghost cat"]
+    assert found["values"]["appearance"] >= 0.8             # and it does not hold the caption back from approval
 
 
 async def test_the_code_checks_hold_every_caption_before_it_is_written(api, mock_url):

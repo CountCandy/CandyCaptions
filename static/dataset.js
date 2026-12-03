@@ -135,7 +135,7 @@
             h('h2', null, candy('Label Maker', 'auto-tagger: writes a tag file for each image')),
             h('p', { class: 'hint', style: 'margin:4px 0 10px' },
                 `${d.tagged} of ${d.images.length} images have a tag file. `,
-                `The tagger reads each image and writes its tags next to it. ${where} Then, if you tick the box, your Captioner model looks at the image too and strikes or corrects tags that are clearly wrong. It keeps a tag whenever it is unsure, never adds tags, and never touches the trigger word. Each change is listed with the image and one click undoes it.`),
+                `The tagger reads each image and writes its tags next to it. ${where} Then, if you tick the box, your Taste Tester (the Captioner, if you have not picked one) looks at the image too and strikes or corrects tags that are clearly wrong. It keeps a tag whenever it is unsure, never adds tags, and never touches the trigger word. Each change is listed with the image and one click undoes it.`),
             h('div', { class: 'row', style: 'align-items:center' },
                 h('select', { style: 'width:auto; flex:1; min-width:260px', disabled: running, onchange: (e) => { tagScope = e.target.value; } },
                     scopes.map(([value, label]) => h('option', { value, selected: tagScope === value }, label))),

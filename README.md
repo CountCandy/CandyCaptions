@@ -104,7 +104,8 @@ the Pantry makes them.
 1. **The tagger reads the image.** It is a small classifier (WD EVA02 Large v3 by default) that runs inside
    CandyCaption, not on your model server. It is downloaded once, about 1.3 GB, into the app's `data` folder
    the first time you tag. Character names come first, then the other tags from most to least sure.
-2. **Your Captioner model checks the tags**, if you leave that box ticked. One request per image: it strikes a
+2. **Your Taste Tester checks the tags**, if you leave that box ticked (the Captioner does it when no Taste
+   Tester is picked). Judging an image is the Taste Tester's job everywhere in the app. One request per image: it strikes a
    tag that is clearly wrong, or swaps it for the right one (red hair that is plainly orange hair). It keeps a
    tag whenever it is unsure, never adds tags of its own, and never touches the trigger word.
 
@@ -362,6 +363,12 @@ Check each claim is the slow stage and the one that matters most. It is built fo
   approved caption is.
 - **The tagger as a second witness.** If a claim names something the tagger knows and gave no weight at all on
   this image, such as an umbrella, it needs 90% to stay.
+- **Two against one.** If a claim says what a tag says, and the tagger was sure of that tag (85% or more, two
+  words or longer, such as `green eyes`), the Captioner and the tagger agree and the claim stays whatever the
+  Taste Tester answers.
+- **Vague claims need a surer yes.** "A large white object" or "a cat-like creature" names no thing, which is the
+  Captioner not knowing what it sees. Such a claim needs 90% to stay.
+- **Visible text is asked about piece by piece**, so one misread word does not cost the text that was read right.
 - **A safety stop.** If the Taste Tester refuses more than half of an image's claims, it has more likely misread
   the image than the notes are that bad. Nothing is taken out and the image is left for you.
 

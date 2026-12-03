@@ -312,7 +312,15 @@ class Captioner:
         """Put every claim of the caption's fields (or only of `keys`) to the Taste Tester; see autopilot.prune_fields."""
         items = [item for item, _ in caption_fields(self.prefill, fields) if keys is None or item["key"] in keys]
         bar = float(auto_settings(self.snapshot)["approve_bar"])
-        return await auto_stages.prune_fields(self.client, self.snapshot, image_url, items, fields, bar, self._doubted(image))
+        record = image.get("tagging") or {}
+        key = lambda tag: " ".join(tag.lower().replace("_", " ").split())
+        tags = sig.parse_tags(self.project.read_tags(image))
+        # With "I have checked the tags" ticked, every tag in the file is one a person stands behind.
+        settled = {key(t) for t in record.get("by_hand") or []} | {key(new) for _, new in record.get("replaced") or []}
+        if self.snapshot.get("tags_trusted"):
+            settled |= {key(t) for t in tags}
+        backed = auto_stages.tag_backing(tags, record.get("scores") or {}, settled)
+        return await auto_stages.prune_fields(self.client, self.snapshot, image_url, items, fields, bar, self._doubted(image), backed)
 
     def checkable(self, fields: dict[str, str]) -> list[str]:
         keys = []
