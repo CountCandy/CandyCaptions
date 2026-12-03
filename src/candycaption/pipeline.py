@@ -23,7 +23,7 @@ from . import autopilot as auto_stages
 from . import lint
 from .autopilot import auto_settings
 from .wordlists import leave_out_phrases, load_wordlists
-from .prefills import (KNOWN_FACTS, caption_fields, compose_messages, field_schema, find_banned, get_prefill, tag_brief,
+from .prefills import (DIRECT_KEY, KNOWN_FACTS, direct_prefill, caption_fields, compose_messages, field_schema, find_banned, get_prefill, tag_brief,
                        look_messages, parse_fields)
 
 CHECK_SYSTEM = "You verify claims about an image. Answer with one word: yes or no."
@@ -59,7 +59,7 @@ def build_snapshot(project: Project, app_settings: dict[str, Any]) -> dict[str, 
     """Everything that shaped a run: the exact prefill, instructions and settings."""
     ds = project.store.settings()
     return {
-        "prefill": copy.deepcopy(get_prefill(ds["prefill_id"])),
+        "prefill": (direct_prefill if ds.get("method") == "direct" else copy.deepcopy)(get_prefill(ds["prefill_id"])),
         "extra_instructions": ds["extra_instructions"],
         "trigger": ds["trigger"],
         "auto": auto_settings(ds),
@@ -121,7 +121,9 @@ def fields_limit(snapshot: dict[str, Any]) -> int:
     Each field may hold up to three sentences, so a recipe with many fields needs more than a limit
     that was saved when there were fewer. A reply cut off mid-JSON is useless, so err on the roomy side.
     """
-    return max(int(snapshot["sampling"].get("max_tokens_fields", 1800)), 110 * len(snapshot["prefill"]["fields"]))
+    room = max(int(snapshot["sampling"].get("max_tokens_fields", 1800)), 110 * len(snapshot["prefill"]["fields"]))
+    # Written in one pass, the reply also holds the whole description.
+    return room + (compose_limit(snapshot) if snapshot["prefill"].get("direct") else 0)
 
 
 def compose_limit(snapshot: dict[str, Any]) -> int:
@@ -225,6 +227,8 @@ class Captioner:
         """
         if not caption_fields(self.prefill, fields):
             raise CaptionError("No field has anything to put in a caption.")
+        if self.prefill.get("direct"):
+            return await self._finish(fields, image)
         sampling = self.snapshot["sampling"]
         limit = compose_limit(self.snapshot)
         limits = self._limits(image)
@@ -258,6 +262,20 @@ class Captioner:
         caption, done = lint.enforce(caption, **limits)
         # The dataset's opening goes on last, by code: the model never writes it, and the banned-word, spelling
         # and code checks above never see it.
+        return self.project.with_opening(caption), time.monotonic() - started, done
+
+    async def _finish(self, fields: dict[str, str], image: dict[str, Any] | None) -> tuple[str, float, dict[str, Any]]:
+        """A description the model wrote in one pass, held to the code checks. There is nothing to compose: the
+        paragraph is already written. It gets the same treatment as any caption from here on, and the stored
+        description is brought in line with what is written to disk, so the two never disagree."""
+        started = time.monotonic()
+        limits = self._limits(image)
+        caption = lint.fix_sides(clean_caption(fields.get(DIRECT_KEY) or "", False))
+        if not caption:
+            raise CaptionError("The model returned an empty description.")
+        caption = await self._mend(caption, limits)
+        caption, done = lint.enforce(caption, **limits)
+        fields[DIRECT_KEY] = caption
         return self.project.with_opening(caption), time.monotonic() - started, done
 
     async def _mend(self, caption: str, limits: dict[str, Any]) -> str:

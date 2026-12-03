@@ -156,7 +156,10 @@ def home_field(field: str | None, known) -> str | None:
     """The field a word-list entry applies to in this recipe: itself, or the one it was folded into."""
     if field in known:
         return field
-    return FOLDED.get(field) if FOLDED.get(field) in known else field
+    if FOLDED.get(field) in known:
+        return FOLDED[field]
+    # A caption written in one pass has a single Description field, and everything about the image is in it.
+    return "description" if "description" in known and field not in ("style", "quality", "rating") else field
 
 
 def tag_contradictions(fields: dict[str, str], tags: list[str], names: dict[str, str],

@@ -311,6 +311,23 @@ differ?** in the Flavor Profile tab, which shows the model four images at once s
 
 Captions are written in American English.
 
+### Mixing Method: one pass, or from a form
+
+The steps above are the cautious way, **from a form**. The recipe card also offers **in one pass**:
+
+1. **Look and write.** One request: the model looks at the image, with its tags, the known facts and the hint,
+   and writes the whole description itself. The recipe's rules, options and leave-out words all apply. The
+   fields the recipe records and keeps out of the caption, such as a Style recipe's style card, are filled in
+   alongside.
+2. **Check each sentence.** The Taste Tester answers yes or no about every sentence. One it will not confirm is
+   cut back to its plain core if that is confirmed, and left out otherwise.
+3. **Code checks,** as below.
+
+In one pass is several times faster and reads more naturally, because the model writes prose once instead of
+notes that are rewritten. From a form checks smaller pieces, so one wrong detail costs less of what is true.
+Score both on your pinned Taste Test images before choosing. After you change the method, caption the images
+again: a description made one way cannot be recomposed the other way.
+
 ### What the code checks hold a caption to
 
 | Check | Example it catches | What happens |

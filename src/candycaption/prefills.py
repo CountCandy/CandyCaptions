@@ -378,14 +378,57 @@ def fill(text: str, values: dict[str, Any]) -> str:
     return re.sub(r"\{(\w+)\}", swap, text)
 
 
+DIRECT_PROMPT = (
+    "You are describing one image for an image-model training set. Look at the whole image, then write the "
+    "description yourself, in one go: one paragraph of plain declarative sentences, at most {max_words} words. "
+    "Describe what is clearly visible, in the order the description field lists. Put related facts in the same "
+    "sentence. When something is small, partly hidden or unclear, describe only the part you are sure of, or "
+    "leave it out: a wrong detail is worse than a missing one. Never pad. The tags tell you what is likely in "
+    "the image; they are not a description, so describe what you see and do not list them back. Then fill in "
+    "the other fields."
+)
+DIRECT_KEY = "description"
+
+
+def direct_prefill(prefill: dict[str, Any]) -> dict[str, Any]:
+    """The same recipe, with the caption written in one pass instead of from a form.
+
+    Every field that would have gone into the caption is folded into one Description field, which the model
+    writes as the finished paragraph while it looks at the image. The fields a recipe records and keeps out of
+    the caption (the style card of a Style recipe, the content rating) stay as they are. What each folded
+    field held, and any note it carried, becomes the list of things the description should cover, so the
+    difference between a Style, a Character and a Concept recipe carries over.
+    """
+    out = copy.deepcopy(prefill)
+    covered, kept = [], []
+    for item in out.get("fields") or []:
+        if item.get("in_caption"):
+            note = f" ({item['caption_note']})" if item.get("caption_note") else ""
+            covered.append(f"{item['name'].lower()}{note}: {item.get('holds', '')}")
+        else:
+            kept.append(item)
+    aside = ", ".join(item["name"].lower() for item in kept if item["key"] in ("style", "quality"))
+    holds = ("the finished description, as one paragraph of at most "
+             f"{int(out.get('max_words', LONG_WORDS[1]))} words. Cover, in this order and only where there is "
+             "something certain to say: " + " | ".join(covered)
+             + (f". Keep {aside} out of this paragraph: each has its own field" if aside else ""))
+    out["fields"] = [{"key": DIRECT_KEY, "name": "Description", "holds": holds, "in_caption": True,
+                      "caption_note": "", "direct": True}] + kept
+    out["look_prompt"] = DIRECT_PROMPT
+    out["direct"] = True
+    return out
+
+
 def _lines(snapshot: dict[str, Any], stage: str, values: dict[str, Any]) -> list[str]:
     """Rules, switched-on toggles and extra instructions, in layer order."""
     prefill = snapshot["prefill"]
     lines = list(prefill.get("rules") or [])
-    if stage == "compose":
+    # Written in one pass, the look is also where the caption is made, so what would guide the compose step guides it.
+    direct = bool(prefill.get("direct")) and stage == "look"
+    if stage == "compose" or direct:
         lines += list(prefill.get("caption_rules") or [])
     for toggle in prefill.get("toggles") or []:
-        if toggle.get("on") and toggle.get("stage", "compose") in (stage, "both"):
+        if toggle.get("on") and (toggle.get("stage", "compose") in (stage, "both") or direct):
             lines.append(toggle["line"])
     extra = (snapshot.get("extra_instructions") or "").strip()
     if extra:
@@ -466,6 +509,11 @@ def look_messages(snapshot: dict[str, Any], image_url: str, tags: str, filename:
         "Fields:\n" + form,
         "Reply with one JSON object that has exactly these keys, each a string.",
     ])
+    if prefill.get("direct"):
+        banned = [w for w in prefill.get("banned_words") or [] if w.strip()]
+        banned += [w for w in snapshot.get("avoid") or [] if w.strip() and w.lower() not in {b.lower() for b in banned}]
+        if banned:
+            system += "\n\nNever use these words or phrases in the description: " + ", ".join(banned) + "."
     if tags and brief:
         tag_text = brief
     elif tags and snapshot.get("tags_trusted"):

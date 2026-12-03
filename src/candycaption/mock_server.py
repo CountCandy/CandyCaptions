@@ -95,6 +95,11 @@ def make_fields(keys: list[str], tags: list[str], seed: int) -> tuple[dict[str, 
         "text": "none",
         "rating": "safe",
     }
+    if "description" in keys:
+        # Written in one pass: the same facts, as the finished paragraph.
+        parts = [p.strip() for k in ("camera", "subjects", "appearance", "clothing", "expression", "action", "setting")
+                 for p in values[k].split(";")]
+        values["description"] = " ".join(p[0].upper() + p[1:] + "." for p in parts if p)
     fields = {key: values.get(key, "none") for key in keys}
     unsure = {"red": ("orange", 0.42)} if "mock_unsure" in tags else {}
     return fields, unsure

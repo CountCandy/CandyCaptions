@@ -159,7 +159,10 @@ def join_claims(parts: list[str]) -> str:
 
 def claim_messages(image_url: str, item: dict[str, Any], claim: str) -> list[dict[str, Any]]:
     """Image first, then the question, so the server reads the image once for all of an image's claims."""
-    question = (f"Field: {item['name']} ({item['holds']}).\nClaim: {claim}\n"
+    # For a description written in one pass, the claim is one of its sentences, and the field's own text is a long
+    # list of everything a description covers, which would only get in the way of a yes or no.
+    holds = "one sentence from a description of this image" if item.get("direct") else item["holds"]
+    question = (f"Field: {item['name']} ({holds}).\nClaim: {claim}\n"
                 "Does the image clearly show this? Answer yes or no.")
     return [{"role": "system", "content": CLAIM_SYSTEM},
             {"role": "user", "content": [image_part(image_url), text_part(question)]}]
@@ -194,16 +197,25 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
         measured = measured and exact
         return p
 
+    # A sure tag can stand behind a short claim ("green eyes"). A whole sentence says several things, and one
+    # tag behind one of them says nothing for the rest, so sentences are judged by the Taste Tester alone.
+    prose = {id(item) for item in items if item.get("direct")}
+    current: list[dict[str, Any]] = [{}]
+
+    def is_backed(claim: str) -> bool:
+        return bool(backed) and id(current[0]) not in prose and backed(claim)
+
     def stays(claim: str, p: float) -> bool:
-        if backed and backed(claim):
+        if is_backed(claim):
             return True
         return p >= (max(bar, 0.9) if vague(claim) or (doubted and doubted(claim)) else bar)
 
     def worth(claim: str, p: float) -> float:
-        return max(p, bar) if backed and backed(claim) else p
+        return max(p, bar) if is_backed(claim) else p
 
     trimmed: list[str] = []
     for item in items:
+        current[0] = item
         for claim in claims(fields.get(item["key"], "")):
             if len(asked) >= MAX_CLAIMS:
                 break
@@ -221,18 +233,27 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
     out: dict[str, Any] = {"fields": dict(fields), "values": {}, "pruned": [], "asked": len(asked), "measured": measured,
                            "refused": False, "seconds": 0.0}
     shortened = {note.rsplit(" (kept: ", 1)[1][:-1] for note in trimmed}
-    gone = [(item, claim) for item, claim, p in asked if not stays(claim, p)]
+    gone = []
+    for item, claim, p in asked:
+        current[0] = item
+        if not stays(claim, p):
+            gone.append((item, claim))
     if asked and len(gone) * 2 > len(asked):
         out.update(refused=True, seconds=time.monotonic() - started,
                    values={item["key"]: min(p for i, _, p in asked if i is item) for item, _, _ in asked})
         return out
     for item in items:
+        current[0] = item
         mine = [(claim, p) for i, claim, p in asked if i is item]
         if not mine:
             continue
         kept = [(claim, p) for claim, p in mine if stays(claim, p)]
         if len(kept) != len(mine) or any(claim in shortened for claim, _ in kept):
-            out["fields"][item["key"]] = join_claims([claim for claim, _ in kept])
+            if item.get("direct"):
+                # A description written in one pass is prose: what is left is put back together as sentences.
+                out["fields"][item["key"]] = " ".join(c if c[-1] in '.!?"' else c + "." for c, _ in kept) or "none"
+            else:
+                out["fields"][item["key"]] = join_claims([claim for claim, _ in kept])
             out["pruned"] += [f"{item['name']}: {claim}" for claim, p in mine if not stays(claim, p)]
         if kept:
             out["values"][item["key"]] = min(worth(claim, p) for claim, p in kept)

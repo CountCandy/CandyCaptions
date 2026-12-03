@@ -47,6 +47,9 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_locked": False,
     # The captioner is told the tags were checked by a person and can be relied on.
     "tags_trusted": False,
+    # How the caption is written. "form": the model fills in the recipe's fields, and a second request turns
+    # them into a paragraph. "direct": the model writes the paragraph itself while it looks at the image.
+    "method": "form",
     # Facts about the whole dataset, told to the model with every image: who and what appears in it.
     "knowledge": "",
     # Words the code puts at the start of every description, as one sentence. The model never writes them.

@@ -339,3 +339,65 @@ async def test_run_everything_tags_then_captions_and_reports(api, tmp_path, mock
     assert server.something_running() is None
     data = (await api.get("/api/dataset")).json()
     assert data["auto_run"]["state"] == "done" and data["auto"]["judge"] is True and data["auto"]["verify"] is False and "closer" not in data["auto"]
+
+
+async def test_written_in_one_pass_the_description_is_made_by_the_look_and_checked_by_the_sentence(api, mock_url):
+    """The other way of writing a caption: no form and no second request. The model writes the paragraph while it
+    looks; the Taste Tester checks it sentence by sentence; the code checks hold it like any other caption."""
+    make_image(api.folder / "ghost.png", color=(120, 30, 160), tags="1girl, mock_ghost")
+    make_image(api.folder / "rules.png", color=(10, 120, 200), tags="1girl, mock_rules")
+    await api.post("/api/dataset/rescan")
+    await api.put("/api/dataset/settings", json={"method": "direct", "caption_opening": "KountKandy", "caption_never": "scarf"})
+    requests = mock_url[1].state.mock["requests"]
+    requests.clear()
+    images = await run(api, verify=True, judge=True)
+    plain, ghost, rules = images["plain.png"], images["ghost.png"], images["rules.png"]
+
+    # One Description field holds the paragraph, next to the fields the recipe records and keeps out of the caption.
+    assert set(plain["fields"]) == {"description", "style", "quality", "rating"}
+    body = (api.folder / "plain_nl.txt").read_text(encoding="utf-8")
+    assert body == "KountKandy. " + plain["fields"]["description"] + "\n" or body == "KountKandy. " + plain["fields"]["description"]
+    # No request turned notes into a paragraph: the look is where the caption was written.
+    said = [json.dumps(r["body"]) for r in requests]
+    assert not any("Turn the notes into one paragraph" in s for s in said)
+    look = next(r["body"] for r in requests if "write the description yourself" in json.dumps(r["body"]))
+    system = look["messages"][0]["content"]
+    assert "at most 160 words" in system and "Never use these words or phrases in the description" in system and "scarf" in system
+    assert "Never open with phrases like" in system                       # what guided the compose step guides the look
+    assert "framing" in system and "clothing and accessories" in system  # what the folded fields held is what to cover
+    assert sum(1 for part in look["messages"][1]["content"] if part["type"] == "image_url") == 1
+
+    # The Taste Tester is asked about each sentence, with a short question, and what it refuses is left out.
+    asked = [r["body"]["messages"][1]["content"][1]["text"] for r in requests if "Does the image clearly show this?" in json.dumps(r["body"])]
+    assert asked and all("one sentence from a description of this image" in q for q in asked)
+    assert ghost["signals"]["auto"]["pruned"] == ["Description: A ghost cat on one shoulder"]
+    assert "ghost" not in ghost["caption"].lower() and "ghost" not in ghost["fields"]["description"].lower()
+    assert ghost["reviewed"] == 2
+
+    # The code checks hold it: a side put right, a leave-out word mended, a sentence that says what is absent dropped.
+    assert "One hand holds a cup." in rules["caption"] and "left" not in rules["caption"]
+    assert "scarf" not in rules["caption"].lower() and "hat" not in rules["caption"]
+    assert any("says what is not there" in d for d in rules["signals"]["auto"]["dropped"])
+    # What is stored is what was written, so recomposing changes nothing and asks the model nothing.
+    requests.clear()
+    (await api.post("/api/run/start", json={"mode": "compose"})).raise_for_status()
+    await server.state.runner.wait()
+    again = {i["rel"]: i for i in server.state.project.store.images()}
+    assert again["plain.png"]["caption"] == plain["caption"] and again["rules.png"]["caption"] == rules["caption"]
+    assert not any("image_url" in json.dumps(r["body"]) for r in requests)
+
+
+def test_the_one_pass_recipe_is_the_same_recipe_with_its_caption_fields_folded_into_one():
+    from candycaption.prefills import default_prefill, direct_prefill
+    from candycaption.signals import home_field
+
+    style, character = direct_prefill(default_prefill("style")), direct_prefill(default_prefill("character"))
+    assert [f["key"] for f in style["fields"]] == ["description", "quality", "style", "rating"]
+    assert [f["key"] for f in character["fields"]] == ["description", "rating"]          # a character caption keeps its style
+    holds = character["fields"][0]["holds"]
+    assert "only changes from the character's usual look" in holds and "style and medium" in holds and "mention defects only" in holds
+    assert "Keep quality, style and medium out of this paragraph" in style["fields"][0]["holds"]
+    assert style["rules"] == default_prefill("style")["rules"] and style["direct"] and "direct" not in default_prefill("style")
+    # The word lists still find their field: everything about the image is in the description.
+    assert home_field("clothing", {"description", "style"}) == "description" and home_field("style", {"description", "style"}) == "style"
+    assert home_field("clothing", {"clothing"}) == "clothing" and home_field("lighting", {"setting"}) == "setting"
