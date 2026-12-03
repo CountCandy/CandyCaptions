@@ -41,6 +41,9 @@ async def run_bench(project: Project, app_settings: dict[str, Any], client: Mode
             verdicts = await captioner.score_facts(result["caption"], facts)
             entry.update(
                 fields=result["fields"], caption=result["caption"], seconds=round(result["seconds"], 2),
+                # Where the time went, so a slow batch can be read: the first look, the claim checks, everything.
+                timing={"look": round(result.get("look_seconds") or 0.0, 1), "checks": round(result.get("check_seconds") or 0.0, 1),
+                        "total": round(result.get("total_seconds") or result["seconds"], 1)},
                 signals=result["signals"], score=result["score"],
                 reasons=combine(result["signals"], app_settings.get("score_weights") or {})[1],
                 verdicts=verdicts, error=None,
@@ -93,6 +96,11 @@ def export_text(project: Project, run: dict[str, Any]) -> str:
             lines += ["FAILED: " + result["error"], ""]
             continue
         lines.append(f"Caption ({result.get('words', len(result['caption'].split()))} words): {result['caption']}")
+        timing = result.get("timing")
+        if timing:
+            asked = ((result.get("signals") or {}).get("auto") or {}).get("asked")
+            lines.append(f"  Time: {timing['total']:.0f} s in all. First look {timing['look']:.0f} s, claim checks {timing['checks']:.0f} s"
+                         + (f" for {asked} claims" if asked else "") + f", writing and the rest {max(0.0, timing['total'] - timing['look'] - timing['checks']):.0f} s.")
         for fact, verdict in zip(result.get("facts") or [], result.get("verdicts") or []):
             lines.append(f"  [{verdict}] {fact}")
         for phrase in result.get("avoid") or []:

@@ -427,6 +427,7 @@ class Captioner:
                 report["error"] = f"The claims could not be checked: {exc}"
             else:
                 checks = {"values": found["values"], "measured": found["measured"], "seconds": found["seconds"]}
+                report["asked"] = found["asked"]
                 if found["refused"]:
                     report["error"] = ("The Taste Tester would not confirm more than half of what the notes say. "
                                        "That is more likely a misreading than notes that bad, so nothing was taken out.")
@@ -510,7 +511,8 @@ class Captioner:
         approved = bool(auto["judge"] and auto_stages.is_clean(signals, float(auto["approve_bar"])))
         if report or approved:
             signals = dict(signals, auto=dict(report, approved=approved))
-        result.update(fields=fields, caption=caption, signals=signals, score=self.score(signals), approved=approved)
+        result.update(fields=fields, caption=caption, signals=signals, score=self.score(signals), approved=approved,
+                      total_seconds=time.monotonic() - started)
         if write and (report or approved):
             if changed_any:
                 self.project.write_caption(image, caption, "settled by the autopilot")

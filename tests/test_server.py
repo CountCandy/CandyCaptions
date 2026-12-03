@@ -358,3 +358,4 @@ async def test_the_answer_key_has_a_must_not_say_list_and_a_batch_exports_as_tex
     text = exported.text
     assert f"== {first['rel']}" in text and "[SAID] must not say: hair" in text and "[not said] must not say: purple umbrella" in text
     assert "Captioner: mock-captioner" in text and "Caption (" in text and "Tags: " in text
+    assert "  Time: " in text and "First look" in text                  # where the time went, for reading a slow batch

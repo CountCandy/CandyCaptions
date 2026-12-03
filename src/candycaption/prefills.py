@@ -137,9 +137,20 @@ COMPOSE_PROMPT_3 = (
     "Skip any note that says \"none\". Do not mention notes, fields or tags. End on a complete sentence: if you are "
     "running long, stop one sentence early instead of breaking one off. Reply with the paragraph only."
 )
-COMPOSE_PROMPT = (
+COMPOSE_PROMPT_5 = (
     "Turn the notes into one paragraph that describes the image, at most {max_words} words long. The notes are "
     "short phrases: join them into plain declarative sentences, in the order of the notes, and add nothing. Every "
+    "sentence must come from a note. Never pad: when the notes are used up, stop, even if the paragraph is short. "
+    "Do not add remarks about lighting, the camera, the framing, mood or style that the notes do not make. Say each "
+    "thing once. "
+    "Skip any note that says \"none\". Do not mention notes, fields or tags. End on a complete sentence. "
+    "Reply with the paragraph only."
+)
+COMPOSE_PROMPT = (
+    "Turn the notes into one paragraph that describes the image, at most {max_words} words long. The notes are "
+    "short phrases: join them into plain declarative sentences, in the order of the notes, and add nothing. Put "
+    "related facts in the same sentence, so that most sentences carry several facts: write \"She has long orange "
+    "hair, blue eyes and freckles\", never one short sentence for each. Every "
     "sentence must come from a note. Never pad: when the notes are used up, stop, even if the paragraph is short. "
     "Do not add remarks about lighting, the camera, the framing, mood or style that the notes do not make. Say each "
     "thing once. "
@@ -150,7 +161,7 @@ COMPOSE_PROMPT = (
 # MOSS-Image's own long captions are detailed descriptions; this is that length, not the old medium one.
 LONG_WORDS = (110, 160)
 OLD_WORDS = (40, 70)
-WORDING = 5      # raised whenever the built-in wording changes in a way saved recipes should pick up
+WORDING = 6      # raised whenever the built-in wording changes in a way saved recipes should pick up
 
 COMMON_TOGGLES = [
     {"id": "use_trigger", "label": "Refer to the subject as the trigger word", "line": "Refer to the character as {trigger}.", "stage": "compose", "on": False},
@@ -323,6 +334,8 @@ def upgrade_prefill(prefill: dict[str, Any], default: dict[str, Any]) -> None:
         for field in prefill.get("fields") or []:
             if field.get("key") == "camera":
                 field.setdefault("check", False)
+    if wording < 6 and prefill.get("compose_prompt") == COMPOSE_PROMPT_5:
+        prefill["compose_prompt"] = COMPOSE_PROMPT       # some models wrote one short sentence per fact
     prefill["wording"] = WORDING
 
 

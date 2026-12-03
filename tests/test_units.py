@@ -328,7 +328,7 @@ def test_saved_recipes_pick_up_the_longer_caption_without_losing_changes():
     assert untouched["fields"] == default_prefill("style")["fields"] and len(untouched["fields"]) == 11
     assert untouched["look_prompt"] == LOOK_PROMPT and "Never pad" in untouched["compose_prompt"]
     assert untouched["rules"] == COMMON_RULES
-    assert (untouched["min_words"], untouched["max_words"], untouched["wording"]) == (110, 160, 5)
+    assert (untouched["min_words"], untouched["max_words"], untouched["wording"]) == (110, 160, 6)
     assert not next(t for t in untouched["toggles"] if t["id"] == "lighting")["on"]
     # A recipe saved by the version before this one still told the model to "include the framing", which made
     # it state one even when the notes had none. The line goes, and Framing is no longer put to the yes or no check.
