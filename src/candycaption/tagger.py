@@ -416,7 +416,9 @@ CONFIRM_SYSTEM = ("You answer one question about one image with a single word: y
                   "image clearly shows it.")
 CONFIRM_LOW, CONFIRM_HIGH = 0.20, 0.50     # the tagger's doubtful band: below its bar but close, or only just over it
 CONFIRM_MOST = 12                          # questions per image, the ones nearest the bar first
-ADD_AT, DROP_AT = 0.75, 0.25               # how much "yes" adds a near-miss, and how little drops a written tag
+# How much "yes" adds a near-miss, and how little drops a written tag. Adding takes a very sure yes: the Captioner
+# treats a tag as a hint, so a tag added in error ("looking at viewer" on a sideways glance) becomes a wrong caption.
+ADD_AT, DROP_AT = 0.9, 0.25
 
 
 def doubtful_tags(tags: list[str], scores: dict[str, float], bar: float, never: list[str]) -> tuple[list[str], list[str]]:
