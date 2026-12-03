@@ -86,7 +86,7 @@ what your server supports.
 | Candy Shop | 1 · Connect | Pick the backend, the Captioner and the optional Taste Tester (verifier), then Test connection. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
 | Recipe Box | 2 · Prefills | Edit the Style, Character and Concept recipes: prompts, rules, fields and their order, option toggles, banned words. |
 | Pantry | 3 · Dataset | Open a folder. In the Browse window you can set the folder it starts in. Health checks (Freshness Check) run at once. The Label Maker writes tag files and has the model check them. Each image has an optional hint line. |
-| Taste Test | 4 · Test bench | Pin 5 to 10 hard images, give them hints and answer-key facts, and compare recipe versions on them before a full run. The newest 8 test batches are kept, each with the model that made it. |
+| Taste Test | 4 · Test bench | Pin 5 to 10 hard images, give them hints and an answer key, and compare recipe versions on them before a full run. The newest 8 test batches are kept, each with the model that made it, and each can be saved as a text file. |
 | Candy Factory | 5 · Run | Start, pause, resume and stop the batch, and watch it live. |
 | Sorting Table | 6 · Review | The doubtful captions with the field in doubt named, by file name or worst first. Fix them by hand or by talking to the model. All caption editing is here, including find and replace. |
 | Flavor Profile | Extra · Style | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
@@ -134,6 +134,32 @@ reads the locked tags as hints.
   next to `long hair`. Only a whole word at the end counts, so `hair` stays next to `hair ornament`. Leave it
   off if you want the LoRA to answer to the plain tag on its own as well.
 - **Apply the lists to the tag files now** brings existing files in line after you change a list.
+
+When the tagger gives one thing two sizes or two lengths, such as `short hair` and `long hair`, only the one it
+was surer of is written. Nothing is dropped when the tags show several people, and sleeves are left alone because
+short ones can be worn over long ones.
+
+### Leave-Out Jars: leave-out presets
+
+Under the tag lists is a row of tick boxes. Each one is a kind of word to keep out of this dataset's tag files,
+its descriptions, or both.
+
+| Jar | Keeps out | Ticked at first |
+| --- | --- | --- |
+| Watermarks and signatures | `watermark`, `signature`, `artist name`, user names, and the same words in descriptions | always |
+| Labels about the picture, not in it | `animification`, `parody`, `alternate costume`, `commentary` | always |
+| Style and medium | the style tags, `halftone`, `screentone`, and words like "line work" or "cel shading" in descriptions | with the Style recipe |
+| Camera and lighting terms | `depth of field`, `bokeh`, "color temperature", "soft shadows" | no; for sets of flat illustrations |
+| Praise and quality words | `masterpiece`, `best quality`, `highres` | always |
+| Text and speech bubbles | `english text`, `speech bubble` | no; these are in the image |
+
+Next to them, **Words never to use in the descriptions** is this dataset's own list, for the words that name its
+style. Hover over a jar to see exactly what it holds. The lists are editable in the Recipe Box, at the bottom,
+under `leave_out`.
+
+Leaving a watermark out of the words does not take it out of the picture. Clean it off the image; the jar only
+stops a stray mention coming back. An emptied speech bubble is the opposite case: it is still in the picture, so
+`blank speech bubble` is in no jar and a description says the bubble is there and empty.
 
 The tagger uses the graphics card. The NVIDIA libraries it needs are installed with the app by `uv sync`
 (a download of a few GB the first time), and it takes about 2 GB of video memory. If the card cannot be used
@@ -201,8 +227,14 @@ ocarina." It is given to the model as fact whenever that image is captioned, in 
 Candy Factory, and it stays with the image. Fill hints in from the Pantry list before a batch, only for the
 images that need one.
 
-**Tasting Notes** in the Taste Test are the opposite: an answer key the model never sees, used only to
-score test batches.
+**Known facts about this whole dataset**, in the recipe card, is the same thing for every image at once: who and
+what turns up in the set. It is told to the model before each image's own hint.
+
+The Taste Test has the opposite: an answer key the model never sees, used only to score test batches. It has two
+lists per pinned image. **Tasting Notes** are facts a caption should get right. The **Spit List** (must not say)
+is words and phrases a caption must not contain, such as an object the model keeps inventing; it is matched in
+code, so a hit is a hit. **Export** on a test batch saves its tags, captions, word counts and scores as one text
+file.
 
 ## Update
 
@@ -262,17 +294,35 @@ tagger, or fail for that image.
 
 ## How a caption is made
 
-Each image gets two short requests, and every request stands alone with exactly one image in it. The one
-exception in the whole app is **How does it differ?** in the Flavor Profile tab, which shows the model four
-images at once so it can compare them.
+Every request stands alone with exactly one image in it. The one exception in the whole app is **How does it
+differ?** in the Flavor Profile tab, which shows the model four images at once so it can compare them.
 
-1. **Look.** The image (turned upright, transparency filled, downscaled), its tags and its hint, if it
-   has one, go to the model, which fills in the recipe's fields as JSON, a few sentences each. The
-   built-in recipes have fifteen, including where things are in the frame, small details, and anything else.
-2. **Compose.** A text-only request turns the fields the prefill keeps into one paragraph of 110 to
-   160 words, the long caption MOSS-Image was trained on. Switching prefill later only reruns this step (**Recompose only**).
-3. Banned words trigger one rewrite, the caption is written to disk at once, and the fields are scored.
-   Captions are written in American English.
+1. **Look.** The image (turned upright, transparency filled, downscaled), its tags, the dataset's known facts and
+   its hint, if it has one, go to the model, which fills in the recipe's fields as JSON. The built-in recipes
+   have eleven fields and ask for short phrases, one fact each. A field with nothing certain to report says "none".
+2. **Check each claim.** Each phrase is put to the Taste Tester with the image, one yes or no question at a time.
+   A claim it will not confirm is left out. True beats long: the caption may come out short.
+3. **Compose.** A text-only request turns the fields the recipe keeps into one paragraph of at most 160 words.
+   Switching recipe later only reruns this step (**Recompose only**).
+4. **Code checks.** Before the caption is written, code reads it sentence by sentence. The model gets one chance
+   to rewrite; whatever still fails is taken out as a whole sentence.
+
+Captions are written in American English.
+
+### What the code checks hold a caption to
+
+| Check | Example it catches | What happens |
+| --- | --- | --- |
+| Length | more words than the recipe's top | one rewrite, then whole sentences are cut from the end; a sentence with quoted text is kept |
+| A body part's left or right | "her left hand" | put right by code: "one hand", then "her other hand" |
+| Saying what is not there | "she wears no hat" | rewritten or taken out. An empty speech bubble is the one exception |
+| Hedges | "as if", "appears to", "smoke or breath" | rewritten or taken out |
+| Position labels | "in the upper right quadrant" | rewritten or taken out |
+| Leave-out words | whatever this dataset's jars and list hold | rewritten or taken out |
+| Colors in a black and white image | "blonde hair" on a pencil drawing | rewritten or taken out |
+
+Text in quotation marks is never judged, so visible text is safe. The first sentence is never taken out, because
+the rest of the caption refers to it; if it fails, the caption is left for you. So is a caption under 60 words.
 
 Four measured signals flag captions for review. The model is never asked to rate its own confidence.
 
@@ -289,17 +339,25 @@ tag the caption does not mention is never a clash.
 
 ### The Conveyor Belt: letting a run settle itself
 
-The app is good at spotting captions that may be wrong. The Conveyor Belt card in the Candy Factory has it
-deal with as many of those as it can, so that what reaches you is only what it could not settle. Each stage
-is a tick box, kept per dataset, and applies to every batch.
+The Conveyor Belt card in the Candy Factory decides what each image goes through by itself, so that what reaches
+you is only what the app could not settle. Each stage is a tick box, kept per dataset, and applies to every batch.
+All four are on at first.
 
-| Stage | What it does | Extra requests per image | On at first |
-| --- | --- | --- | --- |
-| Settle doubts | For every flag, the model is shown the image and the doubt, and corrects the field if it is wrong. Up to two rounds. What it stands by stays flagged. | one per round, only for flagged images | yes |
-| Judge and approve | The Taste Tester answers yes or no about every field. A caption with no flag left and every field confirmed is approved by the autopilot. | one short one per field | yes |
-| Drop what is not there | The Taste Tester marks sentences the image does not support, and they are taken out. A caption that lost a sentence is left for you. | one | no |
-| Closer look | The model also looks at four enlarged quarters of the image and adds small things it finds to Small details. Skipped under 1024 pixels. | four with an image each | no |
-| Settle doubtful tags | In the Label Maker, a yes or no question for each tag the tagger was unsure of: confirmed near-misses are added, rejected ones removed. | up to twelve short ones | yes |
+| Stage | What it does | Extra requests per image |
+| --- | --- | --- |
+| Check each claim | Before the caption is written, the Taste Tester answers yes or no about every single claim in the notes. What it will not confirm is left out. | one short one per claim, usually 20 to 40 |
+| Judge and approve | A caption with no flag left and everything in it confirmed is approved by the autopilot. | none with Check each claim; otherwise one per field |
+| Settle doubts | For every flag, the model is shown the image and the doubt, and corrects the field if it is wrong. Up to two rounds. What it writes is checked claim by claim like the rest. | one per round, only for flagged images |
+| Settle doubtful tags | In the Label Maker, a yes or no question for each tag the tagger was unsure of: confirmed near-misses are added, rejected ones removed. | up to twelve short ones |
+
+Check each claim is the slow stage and the one that matters most. It is built for a run you leave alone.
+
+- **How sure is sure.** One number, 80% at first, is both how much "yes" a claim needs to stay and how sure an
+  approved caption is.
+- **The tagger as a second witness.** If a claim names something the tagger knows and gave no weight at all on
+  this image, such as an umbrella, it needs 90% to stay.
+- **A safety stop.** If the Taste Tester refuses more than half of an image's claims, it has more likely misread
+  the image than the notes are that bad. Nothing is taken out and the image is left for you.
 
 **Run everything** tags the images that have no tag file, has the model check the tags, then captions the
 folder with the ticked stages, and ends with a count: how many were captioned, how many the autopilot
@@ -307,12 +365,13 @@ approved, and how many are waiting for you.
 
 Captions the autopilot approved leave the normal Sorting Table queue. The **✓ Autopilot** chip there lists
 them, so you can spot-check, and putting one back in the queue takes its approval away. Each caption shows
-what was done to it: which fields were corrected, what was found up close, and which sentences were taken
-out. Every earlier version is in the caption's history.
+what was done to it: which claims were left out, which sentences the code checks took out, and which fields
+were corrected. Every earlier version is in the caption's history.
 
 The autopilot's approval is only as good as the second opinion behind it. Use a different model as Taste
 Tester than as Captioner, and score a change on your pinned Taste Test images before trusting it on a whole
-dataset: the stages run in the Taste Test too.
+dataset: the stages run in the Taste Test too. **Test connection** looks at the Taste Tester on its own, since
+a different model can differ in whether it thinks and whether it gives token probabilities.
 
 ### Thinking
 
@@ -333,8 +392,10 @@ a reply still comes back as thinking only, it asks once more with more room befo
 
 LM Studio's switch has changed between versions, so nothing is assumed about it until the test has run.
 
-A recipe saved by an older version of the app is brought up to date once, by itself: the three new fields are
-added, and the prompt and word range change only if you had left them at the old defaults.
+A recipe saved by an older version of the app is brought up to date once, by itself. Whatever you had left as
+the app wrote it (the form, the prompts, the rules) becomes today's version. Whatever you had edited is kept:
+an edited form stays as it is, and edited rules get the new rules added after them. To take the whole built-in
+recipe as it is now, press **Reset** on it in the Recipe Box; your word range is kept.
 
 ## Command line
 
@@ -396,7 +457,8 @@ src/candycaption/
 ├── backends.py     what each backend honors
 ├── connect.py      Test connection
 ├── dataset.py      scanning, caption files, health checks, find and replace
-├── autopilot.py    The Conveyor Belt: settle doubts, closer look, drop what is not there, approve
+├── autopilot.py    The Conveyor Belt: check each claim, settle doubts, approve
+├── lint.py         the code checks every caption has to pass before it is written
 ├── tagger.py       Label Maker: tag files from the image, and the model's check of them
 ├── style.py        Flavor Profile: source-quality pass, style lens, ringer test
 ├── similar.py      Flavor Profile: pairs of images or captions that are too alike
@@ -439,8 +501,8 @@ for your eye, not a verdict. A set needs at least 8 images.
 
 ## Not built yet
 
-A style-embedding model (CSD) as a third opinion for subtle differences, dataset-specific banned words
-from the style card, a full tag editor, the watched folder and the BluFlow export.
+A style-embedding model (CSD) as a third opinion for subtle differences, a full tag editor, the watched folder,
+the BluFlow export, a second tagger, and a border check from the pixels.
 
 ## License
 

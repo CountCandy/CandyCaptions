@@ -84,7 +84,21 @@ async def test_connection(settings: dict[str, Any], probe_image_url: str | None 
             note(None, "Without token probabilities, Mixed Flavors (uncertain words) is off and Taste Check "
                        "(field checks) uses plain yes or no.")
         caps["tested"] = True
-        return {"ok": True, "models": models, "caps": caps, "lines": lines}
+        result = {"ok": True, "models": models, "caps": caps, "lines": lines}
+        verifier = settings.get("verifier_model") or ""
+        if verifier and verifier != model:
+            # The Taste Tester is another model, so it is looked at on its own: the same test, with it as the model.
+            second = await test_connection(dict(settings, model=verifier, verifier_model=""), probe_image_url, transport)
+            note(None, f"Taste Tester ({verifier}):")
+            lines.extend({"ok": line["ok"], "text": "Taste Tester: " + line["text"]} for line in second["lines"][1:])
+            if second["ok"]:
+                result["verifier_caps"] = second["caps"]
+                if second["caps"].get("thinking_seen"):
+                    note(False, "The Taste Tester thinks before every answer and cannot be told not to. Its yes or no "
+                                "answers still work, but each one is slow. Turn thinking off for it on the server.")
+            else:
+                note(False, f"The Taste Tester could not be tested, so it is treated like the Captioner.")
+        return result
     except ModelServerError as exc:
         note(False, str(exc))
         return {"ok": False, "models": [], "caps": caps, "lines": lines}

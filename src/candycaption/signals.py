@@ -343,8 +343,20 @@ def check_items(values: dict[str, float], names: dict[str, str], threshold: floa
 
 
 def yes_probability(text: str, tokens: list[dict[str, Any]] | None) -> tuple[float, bool]:
-    """(probability of yes, measured). Falls back to a plain yes/no reading."""
-    for tok in tokens or []:
+    """(probability of yes, measured). Falls back to a plain yes/no reading.
+
+    A model that thinks out loud first has its thinking in the token list too. The answer is the first
+    word after it, so everything up to and including the closing think tag is skipped."""
+    tokens = list(tokens or [])
+    joined, closed = "", None
+    for number, tok in enumerate(tokens):
+        joined += tok.get("token", "")
+        if "</think>" in joined:
+            closed = number
+            break
+    if closed is not None and "".join(t.get("token", "") for t in tokens).lstrip().startswith("<think>"):
+        tokens = tokens[closed + 1:]
+    for tok in tokens:
         if not tok.get("token", "").strip():
             continue
         yes = no = 0.0

@@ -42,7 +42,7 @@ from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from .testbench import export_text, promote, request_preview, run_bench, summarize
-from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
+from .wordlists import DEFAULT_WORDLISTS, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="CandyCaption")
@@ -194,12 +194,15 @@ async def put_settings(body: dict = Body(...)):
     settings = load_settings()
     connection_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("backend", "base_url"))
     tokenizer_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("tokenizer_path", "tokenizer_repo"))
+    verifier_changed = body.get("verifier_model", settings.get("verifier_model")) != settings.get("verifier_model")
     for key, value in body.items():
-        if key in settings and key != "caps":
+        if key in settings and key not in ("caps", "verifier_caps"):
             settings[key] = value
     settings["base_url"] = normalize_base_url(settings["base_url"])
     if connection_changed:
         settings["caps"] = {}  # what one server supports says nothing about another
+    if connection_changed or verifier_changed:
+        settings["verifier_caps"] = {}  # and what one Taste Tester does says nothing about the next
     save_settings(settings)
     if tokenizer_changed:
         tokens.reset()
@@ -229,6 +232,7 @@ async def connect_test():
     result = await test_connection(settings, f"{state.base_url}/api/probe-image")
     if result["ok"]:
         settings["caps"] = result["caps"]
+        settings["verifier_caps"] = result.get("verifier_caps") or {}
         if not settings.get("model") and result["models"]:
             settings["model"] = result["models"][0]
         save_settings(settings)
@@ -388,6 +392,9 @@ def dataset_payload() -> dict[str, Any]:
         "tagged": sum(1 for i in images if i["has_tags"]),
         "tags_changed": sum(1 for i in all_images if any((i.get("tagging") or {}).get(k) for k in ("removed", "replaced", "added"))),
         "auto": auto_settings(proj.store.settings()),
+        "presets": [{"id": p["id"], "name": p["name"], "why": p.get("why", ""), "active": p["active"],
+                     "tags": p.get("tags") or [], "phrases": p.get("phrases") or []}
+                    for p in presets_for(load_wordlists(), proj.store.settings())],
         "tags_unchecked": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("checked_by")),
         "opening": proj.opening(),
         "opening_missing": sum(1 for i in all_images if proj.has_caption(i) and proj.opening() and not proj.read_caption(i).startswith(proj.opening())),

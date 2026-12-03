@@ -170,6 +170,20 @@
                     h('label', { class: 'check', title: 'Taggers write both the plain tag and the specific one: "dress" and "blue dress", "hair" and "long hair". With this on, the plain one is left out whenever a tag ending in the same word is there. Leave it off if you want the LoRA to answer to the plain tag on its own as well.' },
                         h('input', { type: 'checkbox', checked: !!d.settings.tags_drop_general, disabled: running, onchange: (e) => saveTagList({ tags_drop_general: e.target.checked }) }),
                         'Drop the plain tag when a specific one is there', h('span', { class: 'plain' }, 'dress, blue dress → blue dress')))),
+            h('h3', { style: 'margin-top:16px' }, candy('Leave-Out Jars', 'leave-out presets'), h('span', { class: 'plain' }, 'kinds of words kept out of this dataset\'s tag files and descriptions')),
+            h('div', { class: 'grid2' },
+                h('div', { class: 'field' },
+                    (d.presets || []).map((preset) => h('label', { class: 'check', style: 'margin:0 0 6px', title: `Tags left out: ${preset.tags.join(', ') || 'none'}.\nWords left out of descriptions: ${preset.phrases.join(', ') || 'none'}.\nThe lists themselves are edited in the Recipe Box, at the bottom, under leave_out.` },
+                        h('input', { type: 'checkbox', checked: preset.active, disabled: running, onchange: (e) => act(null, async () => {
+                            const chosen = Object.fromEntries((d.presets || []).map((p) => [p.id, p.id === preset.id ? e.target.checked : p.active]));
+                            await saveTagList({ leave_out: chosen });
+                            preset.active = e.target.checked;
+                        }) }),
+                        h('span', { style: 'white-space:nowrap' }, preset.name), h('span', { class: 'plain' }, preset.why)))),
+                h('div', { class: 'field' },
+                    h('label', null, 'Words never to use in the descriptions', h('span', { class: 'plain' }, 'separated by commas; on top of the ticked jars')),
+                    h('textarea', { rows: 3, value: d.settings.caption_never || '', disabled: running, placeholder: 'for a style LoRA, the words that name the style: halftone, thick outlines', onchange: (e) => saveTagList({ caption_never: e.target.value }) }),
+                    h('p', { class: 'hint', style: 'margin-top:4px' }, 'A sentence that uses one of these is rewritten once, and taken out if the word is still there. Text that is visible in the image, in quotation marks, is never touched. An emptied speech bubble stays in both files: it is in the picture.'))),
             h('label', { class: 'check', title: 'Normally the captioner is told the tags are hints that may be wrong. Tick this once you have been through them, and it is told they were checked by a person and that everything they name should end up in the caption\'s fields. It takes effect the next time an image is captioned or regenerated.' },
                 h('input', { type: 'checkbox', checked: !!d.settings.tags_trusted, disabled: running, onchange: (e) => saveTagList({ tags_trusted: e.target.checked }) }),
                 'I have checked the tags', h('span', { class: 'plain' }, 'the captioner relies on them instead of treating them as hints')),

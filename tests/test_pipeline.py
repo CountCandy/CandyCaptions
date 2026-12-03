@@ -406,3 +406,44 @@ async def test_thinking_and_token_probabilities_on_an_lm_studio_style_server(set
         assert quiet[0] == "responses" and "reasoning" not in quiet[1]
         assert loud[0] == "chat" and loud[1]["reasoning_effort"] == "medium" and loud[1]["max_tokens"] == 50 + 2048
         assert any("does not take the thinking switch" in line["text"] for line in found["lines"])
+
+
+async def test_the_taste_tester_is_tested_on_its_own_and_asked_the_way_it_answers(settings):
+    """Two different models can differ in what they support. Test connection looks at both, and a request to the
+    Taste Tester is built from what was found for it, not from what the Captioner does."""
+    from candycaption.client import ModelClient
+    from candycaption.signals import yes_probability
+
+    same = await probe_connection(dict(settings, verifier_model="mock-captioner"))
+    assert same["ok"] and "verifier_caps" not in same                      # one model: nothing more to find out
+    result = await probe_connection(dict(settings, verifier_model="mock-verifier"))
+    assert result["ok"] and result["verifier_caps"]["tested"] is True
+    assert any(line["text"] == "Taste Tester (mock-verifier):" for line in result["lines"])
+    assert sum(1 for line in result["lines"] if line["text"].startswith("Taste Tester: ")) >= 3
+
+    # A Taste Tester found to give no token probabilities on chat completions is not asked for them there.
+    differs = dict(result["verifier_caps"], chat_logprobs=False, thinking_control=None)
+    client = ModelClient(dict(settings, caps=result["caps"], verifier_model="mock-verifier", verifier_caps=differs))
+    try:
+        ask = [{"role": "user", "content": "Answer yes or no."}]
+        _, mine = client.build("mock-captioner", ask, sampling={}, max_tokens=4, want_logprobs=True)
+        _, theirs = client.build("mock-verifier", ask, sampling={}, max_tokens=4, want_logprobs=True)
+        assert mine.get("logprobs") is True and "logprobs" not in theirs
+        assert "chat_template_kwargs" in mine and "chat_template_kwargs" not in theirs
+    finally:
+        await client.close()
+    # With no separate findings, the Taste Tester is treated like the Captioner, as before.
+    plain = ModelClient(dict(settings, caps=result["caps"], verifier_model="mock-verifier"))
+    try:
+        assert plain.build("mock-verifier", ask, sampling={}, max_tokens=4, want_logprobs=True)[1].get("logprobs") is True
+    finally:
+        await plain.close()
+
+    # A model that thinks first has its thinking in the token list. The answer is the first word after it.
+    def tok(text, top=None):
+        return {"token": text, "logprob": -0.1, "top": top or [{"token": text, "logprob": -0.1}]}
+    answer = tok(" no", [{"token": " no", "logprob": -0.105}, {"token": " yes", "logprob": -2.3}])
+    thinking = [tok("<think>"), tok("yes"), tok(","), tok(" it"), tok(" might"), tok("</think>"), tok("\n"), answer]
+    p, measured = yes_probability("no", thinking)
+    assert measured and p < 0.2
+    assert yes_probability("yes", [tok("yes", [{"token": "yes", "logprob": -0.05}, {"token": "no", "logprob": -3.0}])])[0] > 0.9
