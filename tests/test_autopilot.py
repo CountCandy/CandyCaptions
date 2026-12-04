@@ -401,3 +401,28 @@ def test_the_one_pass_recipe_is_the_same_recipe_with_its_caption_fields_folded_i
     # The word lists still find their field: everything about the image is in the description.
     assert home_field("clothing", {"description", "style"}) == "description" and home_field("style", {"description", "style"}) == "style"
     assert home_field("clothing", {"clothing"}) == "clothing" and home_field("lighting", {"setting"}) == "setting"
+
+
+async def test_one_pass_keeps_its_opening_sentence_and_never_leaves_a_stub(settings):
+    from candycaption import lint
+    from candycaption.autopilot import prune_fields
+    from candycaption.client import ModelClient
+
+    client = ModelClient(settings)
+    snapshot = {"sampling": {}, "verifier_model": "mock-verifier"}
+    item = [{"key": "description", "name": "Description", "holds": "the paragraph", "direct": True}]
+    try:
+        fields = {"description": "A ghost girl with long hair stands in a field. She wears a red coat. She smiles. "
+                                 "A ghost cat and a dog sit beside her. The sky is blue."}
+        found = await prune_fields(client, snapshot, "data:image/png;base64,AAAA", item, fields, 0.8)
+    finally:
+        await client.close()
+    # The refused opening stays, so the rest still has someone to be about, and the caption is marked for a person.
+    assert found["fields"]["description"] == "A ghost girl with long hair stands in a field. She wears a red coat. She smiles. The sky is blue."
+    assert found["opening"].startswith("A ghost girl") and found["pruned"] == ["Description: A ghost cat and a dog sit beside her"]
+    # A two-word core ("A ghost cat") is not kept in place of a sentence.
+    assert "cat" not in found["fields"]["description"]
+
+    # A mended sentence with a hole where the left-out thing was is not accepted, so the sentence is taken out whole.
+    assert not lint.same_content("A signature is at the lower right.", "A is at the lower right.")
+    assert not lint.same_content("A cat and a hat.", "A cat and a.") and lint.same_content("A red hat with a halftone band.", "A red hat with a band.")

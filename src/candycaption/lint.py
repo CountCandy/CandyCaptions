@@ -106,7 +106,47 @@ def same_content(old: str, new: str) -> bool:
     not much longer. A model asked to fix one thing sometimes writes something else entirely."""
     was = set(re.findall(r"[a-z0-9]+", old.lower()))
     now = set(re.findall(r"[a-z0-9]+", new.lower()))
+    if _HOLLOW.search(unquoted(new)):
+        return False                 # "A is at the lower right": the word went and left a hole where the thing was
     return bool(now) and len(was & now) * 2 >= len(was) and words(new) <= words(old) * 1.3 + 3
+
+
+# What is left when a model takes a noun out and keeps the rest: an article with nothing after it.
+_HOLLOW = re.compile(r"\b(?:a|an|the)\s+(?:is|are|was|were|sits|sit|appears?|stands?|hangs?|lies|rests?|and|or|with|of|in|on|at)\b"
+                     r"|\b(?:a|an|the)\s*[.,;]", re.I)
+
+
+FIXES = {
+    "side": "Never use left or right for a body part. Write \"one hand\", \"the other hand\", or the side of the image.",
+    "negative": "Never say what is absent or not visible. Say only what is there.",
+    "hedge": "State it as a plain fact with no \"appears to\", \"as if\" or \"or\". Where two readings are offered, "
+             "keep the plainer one or use a word that covers both.",
+    "quarter": "Leave out position labels such as \"quadrant\" or \"(top left)\".",
+    "avoid": "Leave these words out and keep the rest",
+    "color": "This image is black and white. Name no colors other than black, white and gray.",
+}
+
+
+def same_content(old: str, new: str) -> bool:
+    """Whether a rewritten sentence still says what the old one said: most of its words are kept and it is
+    not much longer. A model asked to fix one thing sometimes writes something else entirely."""
+    was = set(re.findall(r"[a-z0-9]+", old.lower()))
+    now = set(re.findall(r"[a-z0-9]+", new.lower()))
+    if _HOLLOW.search(unquoted(new)):
+        return False                 # "A is at the lower right": the word went and left a hole where the thing was
+    return bool(now) and len(was & now) * 2 >= len(was) and words(new) <= words(old) * 1.3 + 3
+
+
+# What is left when a model takes a noun out and keeps the rest: an article with nothing after it.
+_HOLLOW = re.compile(r"\b(?:a|an|the)\s+(?:is|are|was|were|sits|sit|appears?|stands?|hangs?|lies|rests?|and|or|with|of|in|on|at)\b"
+                     r"|\b(?:a|an|the)\s*[.,;]", re.I)
+
+
+def leads(sentence: str, avoid: list[str] | None) -> bool:
+    """Whether a leave-out word is what the sentence is about: it comes in the first few words ("A signature is
+    in the corner"). Such a sentence has nothing left once the word is gone, so it is taken out, not mended."""
+    start = " ".join(unquoted(sentence).split()[:4])
+    return bool(avoided(start, avoid))
 
 
 def words(text: str) -> int:

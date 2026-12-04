@@ -220,7 +220,9 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
             if len(asked) >= MAX_CLAIMS:
                 break
             p = await ask(item, claim)
-            if not stays(claim, p) and core(claim):
+            # In prose, a core of two or three words ("A girl") is not a sentence worth keeping in place of one.
+            short_ok = core(claim) and (not item.get("direct") or len(core(claim).split()) >= 5)
+            if not stays(claim, p) and short_ok:
                 # One wrong detail should not cost the whole thing: "teal hair with yellow streaks" may be
                 # refused for the streaks. The plain core is asked on its own, and kept if it is confirmed.
                 short = core(claim)
@@ -231,7 +233,7 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
             asked.append((item, claim, p))
 
     out: dict[str, Any] = {"fields": dict(fields), "values": {}, "pruned": [], "asked": len(asked), "measured": measured,
-                           "refused": False, "seconds": 0.0}
+                           "refused": False, "opening": "", "seconds": 0.0}
     shortened = {note.rsplit(" (kept: ", 1)[1][:-1] for note in trimmed}
     gone = []
     for item, claim, p in asked:
@@ -248,13 +250,18 @@ async def prune_fields(client: ModelClient, snapshot: dict[str, Any], image_url:
         if not mine:
             continue
         kept = [(claim, p) for claim, p in mine if stays(claim, p)]
+        if item.get("direct") and mine and not stays(*mine[0]):
+            # The opening sentence of a description says who or what the rest is about. Without it the rest
+            # reads "She wears...", so it stays, and the caption is left for a person to look at.
+            kept = [mine[0]] + kept
+            out["opening"] = mine[0][0]
         if len(kept) != len(mine) or any(claim in shortened for claim, _ in kept):
             if item.get("direct"):
                 # A description written in one pass is prose: what is left is put back together as sentences.
                 out["fields"][item["key"]] = " ".join(c if c[-1] in '.!?"' else c + "." for c, _ in kept) or "none"
             else:
                 out["fields"][item["key"]] = join_claims([claim for claim, _ in kept])
-            out["pruned"] += [f"{item['name']}: {claim}" for claim, p in mine if not stays(claim, p)]
+            out["pruned"] += [f"{item['name']}: {claim}" for claim, p in mine if not stays(claim, p) and claim != out["opening"]]
         if kept:
             out["values"][item["key"]] = min(worth(claim, p) for claim, p in kept)
     out["pruned"] += trimmed

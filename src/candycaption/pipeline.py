@@ -449,8 +449,11 @@ class Captioner:
                 if found["refused"]:
                     report["error"] = ("The Taste Tester would not confirm more than half of what the notes say. "
                                        "That is more likely a misreading than notes that bad, so nothing was taken out.")
-                elif found["pruned"]:
-                    fields, report["pruned"] = found["fields"], found["pruned"]
+                else:
+                    if found["pruned"]:
+                        fields, report["pruned"] = found["fields"], found["pruned"]
+                    if found.get("opening"):
+                        report["unsure"] = [f"The Taste Tester would not confirm the opening sentence: {found['opening']}"]
 
         await stage("compose")
         caption, _, done = await self._compose(fields, note, held)
@@ -549,6 +552,7 @@ class Captioner:
         flagged = list(done.get("flagged") or [])
         if len(self.project.body(caption).split()) < SHORT_WORDS:
             flagged.append(f"The description is under {SHORT_WORDS} words.")
+        flagged += report.get("unsure") or []
         if flagged:
             report["flagged"] = flagged
         else:
