@@ -41,8 +41,8 @@ from . import tagger
 from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
-from .testbench import promote, request_preview, run_bench, summarize
-from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
+from .testbench import export_text, promote, request_preview, run_bench, summarize
+from .wordlists import DEFAULT_WORDLISTS, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="CandyCaption")
@@ -194,12 +194,15 @@ async def put_settings(body: dict = Body(...)):
     settings = load_settings()
     connection_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("backend", "base_url"))
     tokenizer_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("tokenizer_path", "tokenizer_repo"))
+    verifier_changed = body.get("verifier_model", settings.get("verifier_model")) != settings.get("verifier_model")
     for key, value in body.items():
-        if key in settings and key != "caps":
+        if key in settings and key not in ("caps", "verifier_caps"):
             settings[key] = value
     settings["base_url"] = normalize_base_url(settings["base_url"])
     if connection_changed:
         settings["caps"] = {}  # what one server supports says nothing about another
+    if connection_changed or verifier_changed:
+        settings["verifier_caps"] = {}  # and what one Taste Tester does says nothing about the next
     save_settings(settings)
     if tokenizer_changed:
         tokens.reset()
@@ -229,6 +232,7 @@ async def connect_test():
     result = await test_connection(settings, f"{state.base_url}/api/probe-image")
     if result["ok"]:
         settings["caps"] = result["caps"]
+        settings["verifier_caps"] = result.get("verifier_caps") or {}
         if not settings.get("model") and result["models"]:
             settings["model"] = result["models"][0]
         save_settings(settings)
@@ -388,6 +392,9 @@ def dataset_payload() -> dict[str, Any]:
         "tagged": sum(1 for i in images if i["has_tags"]),
         "tags_changed": sum(1 for i in all_images if any((i.get("tagging") or {}).get(k) for k in ("removed", "replaced", "added"))),
         "auto": auto_settings(proj.store.settings()),
+        "presets": [{"id": p["id"], "name": p["name"], "why": p.get("why", ""), "active": p["active"],
+                     "tags": p.get("tags") or [], "phrases": p.get("phrases") or []}
+                    for p in presets_for(load_wordlists(), proj.store.settings())],
         "tags_unchecked": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("checked_by")),
         "opening": proj.opening(),
         "opening_missing": sum(1 for i in all_images if proj.has_caption(i) and proj.opening() and not proj.read_caption(i).startswith(proj.opening())),
@@ -763,7 +770,8 @@ def auto_report(proj: Project) -> dict[str, int]:
         "approved_by_you": sum(1 for i in done if i["reviewed"] == 1),
         "need_you": sum(1 for i in done if not i["reviewed"]),
         "repaired": sum(1 for a in auto if a.get("repaired")),
-        "sentences_removed": sum(len(a.get("removed") or []) for a in auto),
+        "claims_removed": sum(len(a.get("pruned") or []) for a in auto),
+        "sentences_removed": sum(len(a.get("removed") or []) + len(a.get("dropped") or []) for a in auto),
         "failed": sum(1 for i in images if i["status"] == "failed"),
     }
 
@@ -1209,10 +1217,12 @@ async def replace_apply(body: dict = Body(...)):
 def bench_payload() -> dict[str, Any]:
     proj = project()
     pins = []
+    avoid = proj.store.testset_avoid()
     for image_id, facts in proj.store.testset().items():
         image = proj.store.image(image_id)
         if image and not image["missing"]:
-            pins.append({"id": image_id, "rel": image["rel"], "facts": facts, "note": image.get("note") or ""})
+            pins.append({"id": image_id, "rel": image["rel"], "facts": facts, "avoid": avoid.get(image_id) or [],
+                         "note": image.get("note") or ""})
     pins.sort(key=lambda pin: natural_key(pin["rel"]))
     return {"pins": pins, "runs": [summarize(r) for r in proj.store.test_runs()], "busy": state.bench_busy}
 
@@ -1234,6 +1244,24 @@ async def bench_facts(body: dict = Body(...)):
     facts = [" ".join(str(f).split()) for f in body.get("facts") or [] if str(f).strip()]
     project().store.set_facts(int(body["id"]), facts)
     return bench_payload()
+
+
+@app.put("/api/test/avoid")
+async def bench_avoid(body: dict = Body(...)):
+    avoid = [" ".join(str(f).split()) for f in body.get("avoid") or [] if str(f).strip()]
+    project().store.set_avoid(int(body["id"]), avoid)
+    return bench_payload()
+
+
+@app.get("/api/test/run/{run_id}/export")
+async def bench_export(run_id: int):
+    proj = project()
+    run = proj.store.test_run(run_id)
+    if not run:
+        raise fail(404, "That test run is gone.")
+    name = re.sub(r"[^A-Za-z0-9 _-]+", "", run["label"]).strip() or f"run {run_id}"
+    return Response(export_text(proj, run), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.txt"'})
 
 
 @app.post("/api/test/run")

@@ -339,3 +339,23 @@ async def test_hint_with_braces_and_quotes_is_sent_as_written(api, dataset, mock
     status = await run_batch(api, image_ids=[images[0]["id"]])
     assert status["done"] == 1 and status["failed"] == 0
     assert hint in requests[0]["body"]["messages"][1]["content"][0]["text"]
+
+
+async def test_the_answer_key_has_a_must_not_say_list_and_a_batch_exports_as_text(api):
+    """A phrase the caption must not say is found without a model, and a batch can be saved as one text file."""
+    data = (await api.get("/api/dataset")).json()
+    first = data["images"][0]
+    await api.post("/api/test/pin", json={"id": first["id"], "pinned": True})
+    pins = (await api.put("/api/test/avoid", json={"id": first["id"], "avoid": ["  hair ", "", "purple umbrella"]})).json()["pins"]
+    assert pins[0]["avoid"] == ["hair", "purple umbrella"]
+    done = (await api.post("/api/test/run", json={"label": "Key: test"})).json()
+    run = (await api.get(f"/api/test/run/{done['run_ids'][0]}")).json()
+    result = run["results"][0]
+    assert result["said"] == ["hair"] and result["avoid"] == ["hair", "purple umbrella"] and result["words"] > 3
+    assert (run["summary"]["said"], run["summary"]["avoid"]) == (1, 2)
+    exported = await api.get(f"/api/test/run/{done['run_ids'][0]}/export")
+    assert exported.status_code == 200 and 'filename="Key test.txt"' in exported.headers["content-disposition"]
+    text = exported.text
+    assert f"== {first['rel']}" in text and "[SAID] must not say: hair" in text and "[not said] must not say: purple umbrella" in text
+    assert "Captioner: mock-captioner" in text and "Caption (" in text and "Tags: " in text
+    assert "  Time: " in text and "First look" in text                  # where the time went, for reading a slow batch

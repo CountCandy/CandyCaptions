@@ -58,6 +58,8 @@
                 const [cls, icon] = VERDICTS[result.verdicts[index]] || VERDICTS.missing;
                 return h('span', { class: `chip ${cls} verdict`, title: result.verdicts[index] }, icon, ' ', fact);
             }),
+            (result.avoid || []).filter((phrase) => (result.said || []).includes(phrase)).map((phrase) =>
+                h('span', { class: 'chip bad verdict', title: 'The answer key says a caption must not say this' }, '✗ said: ', phrase)),
             [...new Set((result.reasons || []).map((r) => r.signal))].map((signal) => {
                 const reason = result.reasons.find((r) => r.signal === signal);
                 const chip = flagChip(signal, false);
@@ -72,7 +74,7 @@
         const a = await runDetail(selA);
         const b = selB && selB !== selA ? await runDetail(selB) : null;
         const head = (run) => h('div', null, h('b', null, run.label),
-            h('div', { class: 'hint' }, `${run.summary.model || 'model not recorded'} · ${run.summary.prefill} · ${run.summary.preset} · facts ${run.summary.captured}/${run.summary.facts} captured, ${run.summary.wrong} wrong`));
+            h('div', { class: 'hint' }, `${run.summary.model || 'model not recorded'} · ${run.summary.prefill} · ${run.summary.preset} · facts ${run.summary.captured}/${run.summary.facts} captured, ${run.summary.wrong} wrong` + (run.summary.avoid ? `, ${run.summary.said} of ${run.summary.avoid} must-not-say said` : '')));
         return h('div', { class: 'card' },
             h('h2', null, b ? 'Side by side' : 'Results'),
             h('div', { class: 'compare' + (b ? '' : ' single'), style: 'padding-top:6px' }, h('span'), head(a), b ? head(b) : null),
@@ -118,6 +120,11 @@
                     h('textarea', {
                         rows: 3, placeholder: 'two people\nred scarf\nnight', value: pin.facts.join('\n'),
                         onchange: (e) => act(null, async () => { bench = await api('/api/test/facts', 'PUT', { id: pin.id, facts: e.target.value.split('\n') }); }),
+                    }),
+                    h('label', { style: 'margin-top:8px' }, candy('Spit List', 'must not say, one word or phrase per line. A caption that contains one is marked; the model never sees it')),
+                    h('textarea', {
+                        rows: 2, placeholder: 'umbrella\nlow angle', value: (pin.avoid || []).join('\n'),
+                        onchange: (e) => act(null, async () => { bench = await api('/api/test/avoid', 'PUT', { id: pin.id, avoid: e.target.value.split('\n') }); }),
                     }))))));
 
         const runCard = h('div', { class: 'card' },
@@ -173,7 +180,8 @@
                     h('td', null, run.model || '–', run.verifier_model && run.verifier_model !== run.model ? h('div', { class: 'hint' }, `Taste Tester: ${run.verifier_model}`) : null),
                     h('td', null, run.prefill, h('div', { class: 'hint' }, run.preset)),
                     h('td', null, run.facts ? `${run.captured} of ${run.facts}` : h('span', { class: 'hint' }, 'no facts written')),
-                    h('td', null, run.wrong || h('span', { class: 'muted' }, '0')),
+                    h('td', null, run.wrong || h('span', { class: 'muted' }, '0'),
+                        run.avoid ? h('div', { class: 'hint', title: 'How many must-not-say phrases turned up in the captions' }, `${run.said} of ${run.avoid} said`) : null),
                     h('td', null, `${run.flagged} of ${run.images}`, run.failed ? h('div', { class: 'hint' }, `${run.failed} failed`) : null),
                     h('td', null, h('button', {
                         class: 'quiet small', title: 'Make this tested version the dataset\'s run settings', onclick: (e) => act(e.target, async () => {
@@ -183,6 +191,8 @@
                             render();
                         }),
                     }, 'Promote'), ' ',
+                    h('button', { class: 'quiet small', title: 'Save this batch as one text file: tags, captions and scores',
+                        onclick: () => { window.location = `/api/test/run/${run.id}/export`; } }, 'Export'), ' ',
                     h('button', {
                         class: 'quiet icon-btn', title: 'Remove this version', onclick: (e) => act(e.target, async () => {
                             bench = await api(`/api/test/run/${run.id}`, 'DELETE');

@@ -116,9 +116,10 @@ FIELDS = {"quality": "finished piece, watermark", "style": "watercolor", "camera
 def test_style_prefill_leaves_style_out_and_character_keeps_it():
     style = compose_messages(snapshot("style"), FIELDS)[1]["content"]
     assert "watercolor" not in style and "Content rating" not in style and "Clothing" not in style
-    assert "Quality (mention defects only" in style
+    assert "Quality" not in style and "watermark" not in style      # recorded, and kept out of a style description
+    assert "sunset" not in style                                     # the form no longer has a lighting field
     character = compose_messages(snapshot("character", trigger="kyarine"), FIELDS)
-    assert "Style and medium: watercolor" in character[1]["content"]
+    assert "Style and medium: watercolor" in character[1]["content"] and "Quality (mention defects only" in character[1]["content"]
     assert "Refer to the character as kyarine." in character[0]["content"]
     assert "only changes from the character's usual look" in character[1]["content"]
 
@@ -131,7 +132,11 @@ def test_layers_placeholders_and_request_order():
     assert "never mention the art style" not in system["content"].lower()   # caption-only rules stay out of the look
     assert [part["type"] for part in user["content"]] == ["text", "image_url"]  # fixed text first, image last
     compose = compose_messages(snap, FIELDS, avoid=["tasteful"])[0]["content"]
-    assert "110 to 160 words" in compose and "Rewrite without: tasteful" in compose and "masterpiece" in compose
+    assert "at most 160 words" in compose and "Rewrite without: tasteful" in compose and "masterpiece" in compose
+    facts = look_messages(dict(snap, knowledge="The fox spirit is called Kon."), "data:image/jpeg;base64,AAAA", "1girl", "a/fox.png", note="She holds a fan.")
+    told = facts[1]["content"][0]["text"]
+    assert "whole dataset" in told and "called Kon" in told and told.index("called Kon") < told.index("holds a fan")
+    assert "called Kon" in compose_messages(dict(snap, knowledge="The fox spirit is called Kon."), FIELDS)[0]["content"]
 
 
 def test_nudity_lives_only_in_prefill_text():
@@ -265,12 +270,15 @@ def test_a_clean_quality_note_is_recognized(value, clean):
 
 def test_a_clean_defects_only_note_never_reaches_the_caption_step():
     clean = dict(FIELDS, quality="finished piece, no visible watermark, signature, or blur")
-    style = compose_messages(snapshot("style"), clean)[1]["content"]
-    assert "Quality" not in style and "watermark" not in style
-    flawed = compose_messages(snapshot("style"), dict(FIELDS, quality="finished piece, watermark lower right"))[1]["content"]
+    character = compose_messages(snapshot("character", trigger="k"), clean)[1]["content"]
+    assert "Quality" not in character and "watermark" not in character
+    flawed = compose_messages(snapshot("character", trigger="k"), dict(FIELDS, quality="finished piece, watermark lower right"))[1]["content"]
     assert "watermark lower right" in flawed
-    # Recipes that keep the whole Quality field are untouched.
-    assert "no visible watermark" in compose_messages(snapshot("character", trigger="k"), clean)[1]["content"]
+    # A recipe whose Quality field carries no "defects only" note keeps the whole field.
+    whole = snapshot("character", trigger="k")
+    whole["prefill"] = json.loads(json.dumps(whole["prefill"]))
+    next(f for f in whole["prefill"]["fields"] if f["key"] == "quality")["caption_note"] = ""
+    assert "no visible watermark" in compose_messages(whole, clean)[1]["content"]
 
 
 def test_captions_come_out_in_american_spelling():
@@ -300,25 +308,47 @@ def test_thinking_is_switched_only_where_asked_and_gets_its_own_room():
 def test_saved_recipes_pick_up_the_longer_caption_without_losing_changes():
     from candycaption.prefills import LOOK_PROMPT, OLD_COMPOSE_PROMPT, OLD_LOOK_PROMPT, default_prefill, upgrade_prefill
 
+    from candycaption.prefills import ADDED_FIELDS, COMMON_RULES, OLD_FIELD_KEYS, RULES_3
+
+    def field(key):
+        return {"key": key, "name": key.title(), "holds": "something", "in_caption": True, "caption_note": ""}
+
     def old(**changes):
+        """The Style recipe as the first release saved it: twelve fields, short captions."""
         recipe = default_prefill("style")
-        recipe["fields"] = [f for f in recipe["fields"] if f["key"] not in ("layout", "details", "other")]
-        recipe.update(look_prompt=OLD_LOOK_PROMPT, compose_prompt=OLD_COMPOSE_PROMPT, min_words=40, max_words=70, wording=2)
+        recipe["fields"] = [field(key) for key in OLD_FIELD_KEYS if key not in ADDED_FIELDS]
+        recipe["toggles"] = recipe["toggles"] + [{"id": "lighting", "label": "Include lighting", "line": "Include the lighting.", "stage": "compose", "on": True}]
+        recipe.update(look_prompt=OLD_LOOK_PROMPT, compose_prompt=OLD_COMPOSE_PROMPT, min_words=40, max_words=70, wording=2, rules=list(RULES_3))
         recipe.update(changes)
         return recipe
 
     untouched = old()
     upgrade_prefill(untouched, default_prefill("style"))
-    keys = [f["key"] for f in untouched["fields"]]
-    assert keys == [f["key"] for f in default_prefill("style")["fields"]]
+    # Left as the app wrote it, so it becomes today's recipe: the shorter form, its prompts and its rules.
+    assert untouched["fields"] == default_prefill("style")["fields"] and len(untouched["fields"]) == 11
     assert untouched["look_prompt"] == LOOK_PROMPT and "Never pad" in untouched["compose_prompt"]
-    assert (untouched["min_words"], untouched["max_words"], untouched["wording"]) == (110, 160, 3)
+    assert untouched["rules"] == COMMON_RULES
+    assert (untouched["min_words"], untouched["max_words"], untouched["wording"]) == (110, 160, 6)
+    assert not next(t for t in untouched["toggles"] if t["id"] == "lighting")["on"]
+    # A recipe saved by the version before this one still told the model to "include the framing", which made
+    # it state one even when the notes had none. The line goes, and Framing is no longer put to the yes or no check.
+    saved = default_prefill("style")
+    saved["wording"] = 4
+    saved["toggles"].append({"id": "camera", "label": "Include the framing", "line": "Include the framing.", "stage": "compose", "on": True})
+    next(f for f in saved["fields"] if f["key"] == "camera").pop("check")
+    upgrade_prefill(saved, default_prefill("style"))
+    assert saved == default_prefill("style") and not any(t["id"] == "camera" for t in saved["toggles"])
+    assert next(f for f in saved["fields"] if f["key"] == "camera")["check"] is False
 
-    mine = old(look_prompt="My own instructions.", min_words=60, max_words=120)
+    mine = old(look_prompt="My own instructions.", min_words=60, max_words=120, rules=list(RULES_3) + ["My own rule."])
     mine["fields"] = [f for f in mine["fields"] if f["key"] != "lighting"]       # the user removed a field
     upgrade_prefill(mine, default_prefill("style"))
     assert mine["look_prompt"] == "My own instructions." and (mine["min_words"], mine["max_words"]) == (60, 120)
-    assert "details" in [f["key"] for f in mine["fields"]] and "lighting" not in [f["key"] for f in mine["fields"]]
+    # A form the user changed is theirs: nothing is added to it and nothing is taken away.
+    assert [f["key"] for f in mine["fields"]] == [k for k in OLD_FIELD_KEYS if k not in ADDED_FIELDS and k != "lighting"]
+    # Edited rules are kept, and the new rules are added after them without doubling the ones they replace.
+    assert mine["rules"][:len(RULES_3) + 1] == RULES_3 + ["My own rule."]
+    assert any("left or right" in rule for rule in mine["rules"]) and sum("American English" in r for r in mine["rules"]) == 1
     before = json.dumps(mine)
     upgrade_prefill(mine, default_prefill("style"))
     assert json.dumps(mine) == before                                            # and only once

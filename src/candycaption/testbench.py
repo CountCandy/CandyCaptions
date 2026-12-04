@@ -13,7 +13,7 @@ from typing import Any, Callable
 from .client import ModelClient, ModelServerError, redact
 from .dataset import Project
 from .pipeline import CaptionError, Captioner, build_snapshot, compose_limit
-from .prefills import compose_messages, load_prefills, save_prefills
+from .prefills import compose_messages, find_banned, load_prefills, save_prefills
 from .signals import combine
 from .wordlists import load_wordlists
 
@@ -24,6 +24,7 @@ async def run_bench(project: Project, app_settings: dict[str, Any], client: Mode
     snapshot = build_snapshot(project, app_settings)
     captioner = Captioner(project, client, app_settings, snapshot, load_wordlists())
     pins = project.store.testset()
+    avoid = project.store.testset_avoid()
     results = []
     from .store import natural_key
 
@@ -34,15 +35,20 @@ async def run_bench(project: Project, app_settings: dict[str, Any], client: Mode
             continue
         image_id = image["id"]
         publish({"type": "test_progress", "label": label, "done": number - 1, "total": len(pins), "rel": image["rel"]})
-        entry: dict[str, Any] = {"image_id": image_id, "rel": image["rel"], "facts": facts}
+        entry: dict[str, Any] = {"image_id": image_id, "rel": image["rel"], "facts": facts, "avoid": avoid.get(image_id) or []}
         try:
             result = await captioner.caption_image(image, write=False)
             verdicts = await captioner.score_facts(result["caption"], facts)
             entry.update(
                 fields=result["fields"], caption=result["caption"], seconds=round(result["seconds"], 2),
+                # Where the time went, so a slow batch can be read: the first look, the claim checks, everything.
+                timing={"look": round(result.get("look_seconds") or 0.0, 1), "checks": round(result.get("check_seconds") or 0.0, 1),
+                        "total": round(result.get("total_seconds") or result["seconds"], 1)},
                 signals=result["signals"], score=result["score"],
                 reasons=combine(result["signals"], app_settings.get("score_weights") or {})[1],
                 verdicts=verdicts, error=None,
+                # "Must not say" needs no model: the phrase is in the caption or it is not.
+                said=find_banned(result["caption"], entry["avoid"]), words=len(project.body(result["caption"]).split()),
             )
         except ModelServerError as exc:
             if exc.kind == "connect":
@@ -64,7 +70,49 @@ def summarize(run: dict[str, Any]) -> dict[str, Any]:
         "images": len(run["results"]), "failed": sum(1 for r in run["results"] if r.get("error")),
         "facts": len(verdicts), "captured": verdicts.count("captured"), "wrong": verdicts.count("wrong"),
         "flagged": sum(1 for r in run["results"] if r.get("reasons")),
+        "said": sum(len(r.get("said") or []) for r in run["results"]),
+        "avoid": sum(len(r.get("avoid") or []) for r in run["results"]),
     }
+
+
+def export_text(project: Project, run: dict[str, Any]) -> str:
+    """One test batch as plain text: per image its tags, caption and score, to read or to send to someone."""
+    info = summarize(run)
+    lines = [f"CandyCaption test batch: {run['label']}",
+             f"Captioner: {info['model'] or 'not recorded'}    Taste Tester: {info['verifier_model'] or 'not recorded'}",
+             f"Recipe: {info['prefill']}    Thinking: {'on' if run['snapshot']['sampling'].get('thinking') else 'off'}",
+             f"Facts captured: {info['captured']} of {info['facts']}, wrong: {info['wrong']}    "
+             f"Must not say: {info['said']} said of {info['avoid']}", ""]
+    images = [project.store.image(result["image_id"]) for result in run["results"]]
+    if images and not any(image and project.read_tags(image) for image in images):
+        lines += ["NOTE: none of these images has a tag file. The Captioner had no tags to go on, and the tagger could not",
+                  "act as a second witness. Run the Label Maker in the Pantry first for a fair test.", ""]
+    for result in run["results"]:
+        image = project.store.image(result["image_id"])
+        lines.append(f"== {result['rel']}")
+        if image:
+            lines.append("Tags: " + (project.read_tags(image) or "(none)"))
+        if result.get("error"):
+            lines += ["FAILED: " + result["error"], ""]
+            continue
+        lines.append(f"Caption ({result.get('words', len(result['caption'].split()))} words): {result['caption']}")
+        timing = result.get("timing")
+        if timing:
+            asked = ((result.get("signals") or {}).get("auto") or {}).get("asked")
+            lines.append(f"  Time: {timing['total']:.0f} s in all. First look {timing['look']:.0f} s, claim checks {timing['checks']:.0f} s"
+                         + (f" for {asked} claims" if asked else "") + f", writing and the rest {max(0.0, timing['total'] - timing['look'] - timing['checks']):.0f} s.")
+        for fact, verdict in zip(result.get("facts") or [], result.get("verdicts") or []):
+            lines.append(f"  [{verdict}] {fact}")
+        for phrase in result.get("avoid") or []:
+            lines.append(f"  [{'SAID' if phrase in (result.get('said') or []) else 'not said'}] must not say: {phrase}")
+        report = (result.get("signals") or {}).get("auto") or {}
+        for key, label in (("pruned", "Taken out before writing"), ("dropped", "Sentences dropped by the code checks")):
+            if report.get(key):
+                lines.append(f"  {label}: " + " | ".join(report[key]))
+        for reason in result.get("reasons") or []:
+            lines.append(f"  Flag: {reason.get('message')}")
+        lines.append("")
+    return "\n".join(lines)
 
 
 async def request_preview(project: Project, app_settings: dict[str, Any], image: dict[str, Any]) -> dict[str, Any]:

@@ -203,12 +203,15 @@ def test_the_dataset_lists_decide_what_leads_and_what_is_left_out():
 
     ds = {"trigger": "kandrevel", "tags_trigger_first": True, "tags_first": "best quality, Kandrevel", "tags_never": "* hair, blue_eyes, hat"}
     first, never = tag_rules(ds)
-    assert first == ["kandrevel", "best quality"] and never == ["* hair", "blue_eyes", "hat"]
+    # The dataset's own list comes first, then what the ticked leave-out presets add.
+    assert first == ["kandrevel", "best quality"] and never[:3] == ["* hair", "blue_eyes", "hat"] and "watermark" in never
     tags = ["1girl", "red hair", "Long_Hair", "blue eyes", "hat", "straw hat", "best quality", "hairband", "kandrevel"]
     # Patterns match whole tags: "* hair" takes the hair tags but not hairband, and "hat" does not take straw hat.
     assert arrange(tags, first, never) == ["kandrevel", "best quality", "1girl", "straw hat", "hairband"]
     assert arrange(["hat"], ["hat"], ["hat"]) == ["hat"]                    # a first tag wins over a never pattern
-    assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False}) == ([], [])
+    assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False})[0] == []
+    off = {"marks": False, "labels": False, "praise": False}
+    assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False, "leave_out": off}) == ([], [])
     assert arrange(tags, [], []) == tags
 
 
@@ -410,8 +413,9 @@ def test_tags_are_sorted_by_field_and_carry_the_taggers_confidence():
     assert groups["subjects"] == ["1girl", "solo"] and groups["appearance"] == ["long_hair", "red_hair"]
     assert groups["clothing"] == ["hair_ribbon", "white_dress"]        # a hair ribbon is worn, not hair
     assert groups["expression"] == ["smile"] and groups["action"] == ["sitting", "holding_sword"]
-    assert groups["setting"] == ["outdoors", "blue_sky"] and groups["camera"] == ["from_above"]
-    assert groups["lighting"] == ["night"] and groups["quality"] == ["watermark"] and groups[None] == ["sword", "kountkandy"]
+    # The form has no lighting field any more, so a time-of-day tag is shown with the setting.
+    assert groups["setting"] == ["outdoors", "blue_sky", "night"] and groups["camera"] == ["from_above"]
+    assert groups["quality"] == ["watermark"] and groups[None] == ["sword", "kountkandy"]
     # Groups come in the recipe's field order, with the leftovers last.
     order = [key for key, _ in group_tags(tags, DEFAULT_WORDLISTS["tag_map"], keys)]
     assert order == sorted(order[:-1], key=keys.index) + [None]
@@ -563,3 +567,51 @@ async def test_locked_tag_files_are_never_changed_by_anything_automatic(api, moc
     assert (folder / "d wipe.txt").read_text(encoding="utf-8").strip() == "1girl, hat, by hand"
     await api.put("/api/dataset/settings", json={"tags_locked": False})
     assert (await api.post("/api/tagger/apply")).json()["changed"] >= 1 and not untouched()
+
+
+def test_leave_out_presets_keep_their_tags_out_and_follow_the_recipe():
+    from candycaption.tagger import arrange, tag_rules
+    from candycaption.wordlists import leave_out_phrases, load_wordlists, presets_for
+
+    lists = load_wordlists()
+    style = {"prefill_id": "style"}
+    on = {p["id"]: p["active"] for p in presets_for(lists, style)}
+    # Marks, labels and praise start on everywhere; style words only for a style recipe; text stays in.
+    assert on == {"marks": True, "labels": True, "style": True, "camera": False, "praise": True, "text": False}
+    assert not {p["id"]: p["active"] for p in presets_for(lists, {"prefill_id": "character"})}["style"]
+    assert {p["id"]: p["active"] for p in presets_for(lists, {"prefill_id": "style-run3"})}["style"]      # a tested copy of the recipe
+
+    tags = ["kountkandy", "1girl", "watermark", "twitter username", "animification", "halftone", "traditional media",
+            "graphite (medium)", "speech bubble", "blank speech bubble", "english text", "depth of field", "red hair"]
+    first, never = tag_rules(dict(style, trigger="kountkandy"))
+    assert arrange(tags, first, never) == ["kountkandy", "1girl", "speech bubble", "blank speech bubble", "english text",
+                                           "depth of field", "red hair"]
+    # A dataset's own tick wins over where the preset starts, in both directions.
+    first, never = tag_rules(dict(style, trigger="kountkandy", leave_out={"style": False, "text": True, "camera": True}))
+    kept = arrange(tags, first, never)
+    assert "halftone" in kept and "graphite (medium)" in kept and "depth of field" not in kept
+    assert "speech bubble" not in kept and "english text" not in kept and "blank speech bubble" in kept    # an emptied bubble is content
+
+    phrases = leave_out_phrases(lists, dict(style, caption_never="Sparkle effect, glow\nlens flare"))
+    assert "watermark" in phrases and "halftone" in phrases and phrases[-3:] == ["Sparkle effect", "glow", "lens flare"]
+    assert "halftone" not in leave_out_phrases(lists, {"prefill_id": "character"})
+    # Word lists saved before the presets existed get them.
+    from candycaption.config import save_json
+    save_json("wordlists.json", {k: v for k, v in lists.items() if k != "leave_out"})
+    assert [p["id"] for p in load_wordlists()["leave_out"]][:2] == ["marks", "labels"]
+
+
+def test_two_sizes_or_two_lengths_of_one_thing_become_one():
+    from candycaption.tagger import arrange, drop_conflicts
+
+    tags = ["1girl", "short hair", "long hair", "large bow", "medium bow", "long sleeves", "short sleeves", "hair bow"]
+    # Without scores the first one stays, which is the tagger's own order. Sleeves can be layered, so both stay.
+    assert drop_conflicts(tags, set()) == ["1girl", "short hair", "large bow", "long sleeves", "short sleeves", "hair bow"]
+    # With scores, the one the tagger was surer of stays, wherever it sits in a hand-edited file.
+    assert drop_conflicts(tags, set(), {"long hair": 0.9, "short hair": 0.4, "medium_bow": 0.8, "large bow": 0.5}) == [
+        "1girl", "long hair", "medium bow", "long sleeves", "short sleeves", "hair bow"]
+    assert drop_conflicts(tags, {"short hair"}, {"long hair": 0.9, "short hair": 0.4})[1] == "short hair"   # a tag you put first is kept
+    assert "very long hair" in drop_conflicts(["very long hair", "long hair"], set()) and len(drop_conflicts(["very long hair", "long hair"], set())) == 1
+    # Several people can each have their own hair.
+    assert drop_conflicts(["2girls", "short hair", "long hair"], set()) == ["2girls", "short hair", "long hair"]
+    assert arrange(["short hair", "long hair"], [], []) == ["short hair"]

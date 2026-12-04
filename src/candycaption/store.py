@@ -38,10 +38,20 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_never": "",
     # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".
     "tags_drop_general": False,
+    # Leave-out presets ticked or unticked for this dataset: {preset id: true or false}. A preset not listed
+    # here is on or off as the word lists say for the recipe in use.
+    "leave_out": {},
+    # Words and phrases never to use in this dataset's descriptions, on top of the presets.
+    "caption_never": "",
     # Tag files that were already there are never changed by the Label Maker, the lists or the model's check.
     "tags_locked": False,
     # The captioner is told the tags were checked by a person and can be relied on.
     "tags_trusted": False,
+    # How the caption is written. "form": the model fills in the recipe's fields, and a second request turns
+    # them into a paragraph. "direct": the model writes the paragraph itself while it looks at the image.
+    "method": "form",
+    # Facts about the whole dataset, told to the model with every image: who and what appears in it.
+    "knowledge": "",
     # Words the code puts at the start of every description, as one sentence. The model never writes them.
     "caption_opening": "",
     # The Conveyor Belt (autopilot): see autopilot.DEFAULT_AUTO. Missing keys take their defaults there.
@@ -95,6 +105,9 @@ class Store:
             for column in ("note", "style", "tagging"):
                 if column not in have:
                     self._db.execute(f"ALTER TABLE images ADD COLUMN {column} TEXT")
+            # Stores made before the answer key had a "must not say" list get the column added.
+            if "avoid" not in {row["name"] for row in self._db.execute("PRAGMA table_info(testset)")}:
+                self._db.execute("ALTER TABLE testset ADD COLUMN avoid TEXT")
             self._db.commit()
         self.set_meta("folder", str(self.folder))
 
@@ -209,6 +222,13 @@ class Store:
 
     def set_facts(self, image_id: int, facts: list[str]) -> None:
         self._run("UPDATE testset SET facts=? WHERE image_id=?", (json.dumps(facts), image_id))
+
+    def testset_avoid(self) -> dict[int, list[str]]:
+        """Per pinned image, the words and phrases a caption must not say."""
+        return {r["image_id"]: json.loads(r["avoid"] or "[]") for r in self._all("SELECT * FROM testset")}
+
+    def set_avoid(self, image_id: int, avoid: list[str]) -> None:
+        self._run("UPDATE testset SET avoid=? WHERE image_id=?", (json.dumps(avoid), image_id))
 
     def add_test_run(self, label: str, snapshot: dict[str, Any], results: list[dict[str, Any]]) -> int:
         run_id = self._run("INSERT INTO test_runs(created,label,snapshot,results) VALUES(?,?,?,?)",

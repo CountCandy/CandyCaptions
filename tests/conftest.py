@@ -88,3 +88,8 @@ def autopilot_off(monkeypatch):
     from candycaption import autopilot
 
     monkeypatch.setattr(autopilot, "DEFAULT_AUTO", {key: (value if key == "approve_bar" else False) for key, value in autopilot.DEFAULT_AUTO.items()})
+    # The mock model writes a few short sentences per image, far under the length a real caption has, so the
+    # "very short, show a person" rule is off unless a test is about it.
+    from candycaption import pipeline
+
+    monkeypatch.setattr(pipeline, "SHORT_WORDS", 0)

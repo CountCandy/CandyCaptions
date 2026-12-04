@@ -52,6 +52,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "verifier_model": "",
     # What the connected server was seen to support. Filled by Test connection.
     "caps": {},
+    # The same for the Taste Tester, when it is a different model. Empty means "treat it like the Captioner".
+    "verifier_caps": {},
     "request_timeout": 300,
     "tokenizer_path": "",
     "tokenizer_repo": "Qwen/Qwen3.5-27B",
@@ -76,7 +78,7 @@ def load_settings() -> dict[str, Any]:
     settings = copy.deepcopy(DEFAULT_SETTINGS)
     saved = load_json("settings.json", {})
     for key, value in saved.items():
-        if isinstance(value, dict) and isinstance(settings.get(key), dict) and key != "caps":
+        if isinstance(value, dict) and isinstance(settings.get(key), dict) and key not in ("caps", "verifier_caps"):
             settings[key].update(value)
         else:
             settings[key] = value

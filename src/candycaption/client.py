@@ -127,6 +127,11 @@ class ModelClient:
         self.backend = settings.get("backend", "other")
         self.base_url = normalize_base_url(settings.get("base_url") or "")
         self.caps = effective_caps(settings)
+        # The Taste Tester can be a different kind of model: one may think, or lack token probabilities, where
+        # the other does not. Test connection looks at it separately, and requests to it go by what it found.
+        self.verifier = settings.get("verifier_model") or ""
+        own = settings.get("verifier_caps") if self.verifier and self.verifier != settings.get("model") else None
+        self.verifier_caps = effective_caps(dict(settings, caps=own)) if own else None
         headers = {}
         if settings.get("api_key"):
             headers["Authorization"] = f"Bearer {settings['api_key']}"
@@ -152,7 +157,7 @@ class ModelClient:
         think: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """Return (route, body). The body is exactly what gets sent."""
-        caps = self.caps
+        caps = self.verifier_caps if self.verifier_caps and model == self.verifier else self.caps
         switch, room = thinking_plan(caps, sampling, think)
         max_tokens = int(max_tokens) + room     # thinking is paid for out of the same limit as the answer
         route = "chat"

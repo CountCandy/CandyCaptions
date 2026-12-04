@@ -12,6 +12,9 @@ in an image's tag file to trigger a failure for that image.
     mock_unsure      the model wavers between red and orange clothing
     mock_contradict  the hair color disagrees with the tagger
     mock_doubt       the yes/no check will not confirm the Clothing field
+    mock_ghost       the notes claim a ghost cat that the yes/no check will not confirm
+    mock_blind       the yes/no check will not confirm anything about this image
+    mock_rules       the notes hedge, say what is not there and use a body part's left
 
 Run it with ``candycaption mock`` and point the Candy Shop tab at
 http://localhost:1234/v1.
@@ -38,7 +41,8 @@ LIGHTS = ["soft daylight from the left", "warm sunset light", "cool overcast lig
 FACES = ["a small smile, looking at the viewer", "a neutral expression, looking away", "an open-mouthed laugh, eyes closed", "a frown, looking down"]
 CAMERAS = ["upper body, seen from the front", "full body, seen from slightly below", "close-up on the face", "full body, seen from behind"]
 TOKEN_RE = re.compile(r"\s*(?:[A-Za-z0-9]+|[^A-Za-z0-9\s])|\s+$")
-MARKERS = ["mock_bad_json", "mock_flaky", "mock_empty", "mock_banned", "mock_error", "mock_unsure", "mock_contradict", "mock_doubt"]
+MARKERS = ["mock_bad_json", "mock_flaky", "mock_empty", "mock_banned", "mock_error", "mock_unsure", "mock_contradict", "mock_doubt",
+           "mock_ghost", "mock_blind", "mock_rules"]
 
 
 def _pick(pool: list[str], seed: int, salt: int) -> str:
@@ -81,15 +85,21 @@ def make_fields(keys: list[str], tags: list[str], seed: int) -> tuple[dict[str, 
         "style": "digital illustration with clean line work and flat shading",
         "camera": _pick(CAMERAS, seed, 2),
         "subjects": count,
-        "appearance": f"long {hair} hair, {eyes} eyes",
+        "appearance": f"long {hair} hair, {eyes} eyes" + ("; a ghost cat on one shoulder" if "mock_ghost" in tags else ""),
         "clothing": f"a {cloth_color} scarf and a {_pick(OUTFITS, seed, 9)}",
         "expression": _pick(FACES, seed, 11),
-        "action": _pick(POSES, seed, 13),
+        "action": _pick(POSES, seed, 13) + ("; her left hand holds a cup; no hat on her head; appears to wave"
+                                             if "mock_rules" in tags else ""),
         "setting": _pick(PLACES, seed, 15) + (" MOCK_BANNED" if "mock_banned" in tags else ""),
         "lighting": _pick(LIGHTS, seed, 17),
         "text": "none",
         "rating": "safe",
     }
+    if "description" in keys:
+        # Written in one pass: the same facts, as the finished paragraph.
+        parts = [p.strip() for k in ("camera", "subjects", "appearance", "clothing", "expression", "action", "setting")
+                 for p in values[k].split(";")]
+        values["description"] = " ".join(p[0].upper() + p[1:] + "." for p in parts if p)
     fields = {key: values.get(key, "none") for key in keys}
     unsure = {"red": ("orange", 0.42)} if "mock_unsure" in tags else {}
     return fields, unsure
@@ -116,7 +126,7 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
     """`thinks` is the server-side setting; `thinking_switches` are the per-request fields this server obeys.
     Thinking costs `thinking_tokens` out of the request's token limit, as it does on a real server."""
     app = FastAPI(title="CandyCaption mock model server")
-    state: dict[str, Any] = {"flaky_seen": set(), "doubt": set(), "requests": []}
+    state: dict[str, Any] = {"flaky_seen": set(), "doubt": set(), "blind": set(), "requests": []}
     app.state.mock = state
 
     def answer(body: dict[str, Any], messages: list[dict[str, Any]], schema_name: str | None,
@@ -171,6 +181,8 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
                 return 200, '{"quality": "finished piece", "style": "digital', {}
             if "mock_doubt" in tags:
                 state["doubt"].add(image_key)
+            if "mock_blind" in tags:
+                state["blind"].add(image_key)
             fields, unsure = make_fields(list(schema["properties"]), tags, seed)
             return 200, json.dumps(fields, ensure_ascii=False), unsure
 
@@ -190,11 +202,6 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             for old, new in re.findall(r"(\w+) (?:is|are|should be) (?:an? |the )?(\w+)\s*(?:[.,]|$)", last):
                 current = {k: re.sub(rf"\b\w+(?= {re.escape(old)}\b)", new, v) for k, v in current.items()}
             return 200, json.dumps(current, ensure_ascii=False), {}
-
-        if schema_name == "unsupported_sentences":
-            listed = re.findall(r"^(\d+)\. (.*)$", text, re.M)
-            # The mock "cannot see" anything said about the light.
-            return 200, json.dumps({"unsupported": [int(n) for n, s in listed if re.search(r"\b(light|lighting|lit|lamps?|sunlight)\b", s.lower())]}), {}
 
         if schema_name == "fact_scores":
             caption = re.search(r"Caption: (.*)", text).group(1).lower()
@@ -223,9 +230,6 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
         if schema_name:
             return 200, json.dumps({"answer": "ok"}), {}
 
-        if lower.startswith("you are shown one part of a larger image"):
-            return 200, "a tiny brass key; one girl", {}
-
         if lower.startswith("you answer one question about one image"):
             # A tag named "faint thing" is really there; anything with "mock_shaky" in it is not.
             there = "faint thing" in lower and "mock_shaky" not in lower
@@ -234,7 +238,18 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
         if "answer yes or no" in lower:
             # The doubt is about what the field first said. Once it has been rewritten, the answer is yes.
             doubted = image_key in state["doubt"] and "field: clothing" in lower and "claim: a plain coat" not in lower
+            # A single claim put to the Taste Tester: it cannot see a ghost, and sees nothing at all in a "blind" image.
+            claim = lower.split("claim:", 1)[1] if "claim:" in lower else ""
+            doubted = doubted or "ghost" in claim or image_key in state["blind"]
             return 200, "no" if doubted else "yes", {"__yes__": ("", 0.2 if doubted else 0.97)}
+
+        if lower.startswith("you fix one sentence of an image description"):
+            # It can take a named word out and settle "a or b"; it cannot unsay something that is not there.
+            sentence = text.split("Sentence:", 1)[1].strip()
+            for word in re.findall(r"Leave these words out and keep the rest: (.*?)\.\n", text):
+                for phrase in word.split(", "):
+                    sentence = re.sub(rf"\s*\b{re.escape(phrase)}\b", "", sentence, flags=re.I)
+            return 200, re.sub(r"\b(\w+) or \w+\b", r"\1", sentence), {}
 
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
@@ -244,7 +259,10 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             # Like a model that follows the note, leave out a "defects only" note that reports none.
             lines = [line for line in notes.strip().splitlines()
                      if ": " in line and not ("defects only" in line and "no visible defects" in line)]
-            values = [line.split(": ", 1)[1].strip().rstrip(".") for line in lines]
+            # Each phrase of a note becomes a sentence of its own.
+            values = [phrase.strip().rstrip(".") for line in lines for phrase in line.split(": ", 1)[1].split(";")]
+            if "broke the rules below" in text:
+                values = [v.replace("appears to ", "") for v in values]      # told what was wrong, it fixes the hedge
             banned = "MOCK_BANNED" in notes and "Rewrite without" not in text
             sentence = ". ".join(v[0].upper() + v[1:] for v in values if v) + "."
             sentence = sentence.replace(" MOCK_BANNED", "")
