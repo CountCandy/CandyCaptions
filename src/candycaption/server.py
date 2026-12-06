@@ -41,7 +41,7 @@ from . import tagger
 from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
-from . import factory, recipes, tagcheck, trials
+from . import factory, recipes, sorting, tagcheck, trials
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -1481,7 +1481,8 @@ async def factory_start(body: dict = Body(default={})):
     proj, settings = project(), load_settings()
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
-    images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     job.start(images, factory.caption_recipe(proj.store.settings()))
     state.factory = job
@@ -1532,6 +1533,52 @@ async def factory_request(image_id: int):
         raise fail(404, "This image has no caption from the run yet.")
     return {k: record.get(k) for k in ("request", "message", "thinking", "thought", "thinking_asked", "recipe", "tags",
                                        "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
+
+
+# -- Sorting Table (Review): the captions, the ones worth a look first (the new design, piece 6) -------
+
+@app.exception_handler(sorting.SortingError)
+async def sorting_error(_: Request, exc: sorting.SortingError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+def sorting_payload(order: str = "look") -> dict[str, Any]:
+    table = sorting.rows(project(), banned_words(), "name" if order == "name" else "look")
+    return {"rows": table, "counts": sorting.counts(table), "banned": banned_words(),
+            "job": state.factory.status() if state.factory else {"state": "idle"}}
+
+
+@app.get("/api/sorting")
+async def sorting_get(order: str = "look"):
+    return await asyncio.to_thread(sorting_payload, order)
+
+
+@app.get("/api/sorting/count")
+async def sorting_count():
+    """How many captions are worth a look and not looked at yet, for the tab's badge."""
+    if not state.project:
+        return {"to_look": 0}
+    return {"to_look": (await asyncio.to_thread(sorting_payload))["counts"]["to_look"]}
+
+
+@app.put("/api/sorting/{image_id}/caption")
+async def sorting_caption(image_id: int, body: dict = Body(...)):
+    """The owner's edit to a caption: into picture_nl.txt at once, the old text kept in history."""
+    await asyncio.to_thread(sorting.edit_caption, project(), image_id, str(body.get("text") or ""))
+    return sorting.row(project(), image_or_404(image_id), banned_words())
+
+
+@app.post("/api/sorting/{image_id}/looked")
+async def sorting_looked(image_id: int, body: dict = Body(...)):
+    sorting.mark_looked(project(), image_id, bool(body.get("looked")))
+    return sorting.row(project(), image_or_404(image_id), banned_words())
+
+
+@app.get("/api/sorting/{image_id}/history")
+async def sorting_history(image_id: int):
+    """The earlier versions of this image's caption file, newest first."""
+    image_or_404(image_id)
+    return {"history": [h for h in project().store.history(image_id) if h["kind"] == "caption"]}
 
 
 @app.get("/api/trials/{trial_id}")

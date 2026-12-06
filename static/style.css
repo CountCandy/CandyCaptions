@@ -643,6 +643,16 @@ tr.taste-row-on td { background: var(--input-bg); }
 .factory-row img { width: 96px; height: 96px; object-fit: cover; border-radius: var(--r-control); cursor: zoom-in; }
 .factory-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .factory-caption { margin: var(--s2) 0; line-height: 1.55; }
+/* Sorting Table (Review): plain paragraphs, the ones worth a look first */
+.sorting-list { display: grid; }
+.sorting-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--s4); padding: var(--s4) 0; border-top: 1px solid var(--line); }
+.sorting-row:first-child { border-top: 0; padding-top: 0; }
+.sorting-row img { width: 112px; height: 112px; object-fit: cover; border-radius: var(--r-control); cursor: zoom-in; }
+.sorting-text { margin: var(--s2) 0; line-height: 1.6; font-size: var(--text-md); }
+.sorting-edit { margin: var(--s2) 0; }
+.sorting-more { margin-top: var(--s1); }
+.sorting-more > summary { cursor: pointer; }
+.sorting-actions { margin-top: var(--s2); flex-wrap: wrap; }
 .jar-edit { border-top: 1px solid var(--line); padding: var(--s3) 0; }
 .jar-edit:last-child { padding-bottom: 0; }
 .jar-edit > summary { cursor: pointer; }
