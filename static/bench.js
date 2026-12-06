@@ -1,7 +1,8 @@
 // Taste Test (Test bench): prove a recipe on a few pinned images before a full run.
 
 (function () {
-    const panel = $('#panel-bench');
+    // The old bench draws into its own box; taste.js puts that box on the Taste Test tab when asked.
+    const panel = h('div');
     let bench = { pins: [], runs: [] };
     let selA = null, selB = null;
     let tasting = null;   // progress of the test run in flight, or the last one finished
@@ -236,7 +237,8 @@
     });
     window.addEventListener('resize', debounce(() => { if (App.tab === 'bench') showProgress(); }, 150));
 
-    App.tabs.bench = {
+    App.tabs.benchOld = {
+        host: panel,
         show: () => act(null, async () => {
             if (App.dataset.open) {
                 bench = await api('/api/test');

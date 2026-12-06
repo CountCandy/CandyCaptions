@@ -260,7 +260,7 @@ const TAB_INTROS = {
     connect: ['Step 1.', ' Point the app at your model server and pick the models. Images only ever go to the server you name here.'],
     prefills: ['Step 2.', ' A recipe is the instructions and the list of fields the model follows. The built-in ones work as they are; change one when captions keep going wrong in the same way.'],
     dataset: ['Step 3.', ' Open your folder of images. Fix what the Freshness Check finds, and give a hint to any image the model is likely to misread.'],
-    bench: ['Step 4.', ' Try the recipe on a few pinned images before spending time on the whole folder. Nothing on this tab is written to your dataset.'],
+    bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
     run: ['Step 5.', ' Caption the whole folder. Each caption is saved next to its image the moment it is written, so pausing or stopping loses nothing.'],
     review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
     style: ['Extra, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],

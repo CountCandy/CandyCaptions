@@ -41,6 +41,8 @@ class Reply:
     # True when the model produced reasoning ("thinking") as well as, or instead of, an answer.
     thought: bool = False
     cut_off: bool = False
+    # The thinking itself, where the server sends it apart from the answer.
+    reasoning: str = ""
 
     def why_empty(self) -> str:
         """Plain-words reason for a reply with no usable answer in it."""
@@ -226,26 +228,28 @@ class ModelClient:
         top_logprobs: int = 5,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         think: bool = False,
+        on_think: Callable[[str], Awaitable[None]] | None = None,
     ) -> Reply:
         route, body = self.build(
             model, messages, sampling=sampling, max_tokens=max_tokens, schema=schema,
             want_logprobs=want_logprobs, top_logprobs=top_logprobs, stream=on_delta is not None, think=think,
         )
-        return await self.send(route, body, on_delta)
+        return await self.send(route, body, on_delta, on_think)
 
-    async def send(self, route: str, body: dict[str, Any], on_delta=None) -> Reply:
+    async def send(self, route: str, body: dict[str, Any], on_delta=None, on_think=None) -> Reply:
         """Send one request. If thinking used up the whole reply, ask once more with room for it."""
-        reply = await self._send_once(route, body, on_delta)
+        reply = await self._send_once(route, body, on_delta, on_think)
         if reply.text or not (reply.thought and reply.cut_off):
             return reply
         key = "max_output_tokens" if route == "responses" else "max_tokens"
         roomier = dict(body)
         roomier[key] = int(body.get(key) or 0) + max(DEFAULT_THINKING_ROOM, int(body.get(key) or 0))
-        return await self._send_once(route, roomier, on_delta)
+        return await self._send_once(route, roomier, on_delta, on_think)
 
-    async def _send_once(self, route: str, body: dict[str, Any], on_delta=None) -> Reply:
+    async def _send_once(self, route: str, body: dict[str, Any], on_delta=None, on_think=None) -> Reply:
         started = time.monotonic()
         thought = cut_off = False
+        reasoning = ""
         if route == "responses":
             data = await self._post_or_get("POST", "/responses", body)
             raw, tokens = _parse_responses(data)
@@ -253,7 +257,7 @@ class ModelClient:
             thought = any(item.get("type") == "reasoning" for item in data.get("output") or [])
             cut_off = data.get("status") == "incomplete"
         elif body.get("stream"):
-            raw, tokens, used, thought, cut_off = await self._stream_chat(body, on_delta)
+            raw, tokens, used, thought, cut_off, reasoning = await self._stream_chat(body, on_delta, on_think)
         else:
             data = await self._post_or_get("POST", "/chat/completions", body)
             try:
@@ -262,7 +266,8 @@ class ModelClient:
                 raise ModelServerError("reply", "The server's answer had no choices in it.")
             message = choice.get("message") or {}
             raw = message.get("content") or ""
-            thought = bool(message.get("reasoning_content") or message.get("reasoning"))
+            reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "")
+            thought = bool(reasoning)
             cut_off = choice.get("finish_reason") == "length"
             tokens = _chat_tokens(choice.get("logprobs"))
             used = (data.get("usage") or {}).get("completion_tokens", 0)
@@ -272,7 +277,8 @@ class ModelClient:
         if raw.lstrip().startswith("<think>") and "</think>" not in raw:
             text = ""   # the reply ended while still thinking
         return Reply(text=text, raw=raw, tokens=tokens, completion_tokens=used or len(tokens or []),
-                     seconds=seconds, route=route, payload=body, thought=thought, cut_off=cut_off)
+                     seconds=seconds, route=route, payload=body, thought=thought, cut_off=cut_off,
+                     reasoning=reasoning)
 
     async def _post_or_get(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
@@ -281,8 +287,9 @@ class ModelClient:
             raise ModelServerError("connect", f"The model server at {self.base_url} is not answering ({type(exc).__name__}).")
         return _json_or_raise(response.status_code, response.text)
 
-    async def _stream_chat(self, body: dict[str, Any], on_delta) -> tuple[str, list | None, int, bool, bool]:
+    async def _stream_chat(self, body: dict[str, Any], on_delta, on_think=None) -> tuple[str, list | None, int, bool, bool, str]:
         raw, tokens, used, saw_logprobs = "", [], 0, False
+        reasoning = ""
         thought = cut_off = False
         try:
             async with self.http.stream("POST", self.base_url + "/chat/completions", json=body) as response:
@@ -302,7 +309,13 @@ class ModelClient:
                         used = data["usage"].get("completion_tokens", used)
                     for choice in data.get("choices") or []:
                         delta = choice.get("delta") or {}
-                        thought = thought or bool(delta.get("reasoning_content") or delta.get("reasoning"))
+                        pondered = delta.get("reasoning_content") or delta.get("reasoning")
+                        if pondered:
+                            thought = True
+                            if isinstance(pondered, str):
+                                reasoning += pondered
+                                if on_think:
+                                    await on_think(reasoning)
                         cut_off = cut_off or choice.get("finish_reason") == "length"
                         piece = delta.get("content")
                         if piece:
@@ -315,7 +328,7 @@ class ModelClient:
                             tokens.extend(got)
         except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError) as exc:
             raise ModelServerError("connect", f"The model server at {self.base_url} is not answering ({type(exc).__name__}).")
-        return raw, (tokens if saw_logprobs else None), used, thought, cut_off
+        return raw, (tokens if saw_logprobs else None), used, thought, cut_off, reasoning
 
 
 def _json_or_raise(status: int, text: str) -> dict[str, Any]:

@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE TABLE IF NOT EXISTS testset (image_id INTEGER PRIMARY KEY, facts TEXT);
 CREATE TABLE IF NOT EXISTS test_runs (id INTEGER PRIMARY KEY, created REAL, label TEXT, snapshot TEXT, results TEXT);
+CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY, created REAL, label TEXT, state TEXT, config TEXT, results TEXT);
 """
 
 MAX_TEST_RUNS = 8
@@ -232,3 +233,36 @@ class Store:
 
     def test_run(self, run_id: int) -> dict[str, Any] | None:
         return next((r for r in self.test_runs() if r["id"] == run_id), None)
+
+    # -- recipe tests (the new test bench) ------------------------------------
+
+    def add_trial(self, label: str, config: dict[str, Any]) -> int:
+        return self._run("INSERT INTO trials(created,label,state,config,results) VALUES(?,?,?,?,?)",
+                         (time.time(), label, "running", json.dumps(config), "[]")).lastrowid
+
+    def update_trial(self, trial_id: int, *, state: str | None = None, results: list[dict[str, Any]] | None = None) -> None:
+        if state is not None:
+            self._run("UPDATE trials SET state=? WHERE id=?", (state, trial_id))
+        if results is not None:
+            self._run("UPDATE trials SET results=? WHERE id=?", (json.dumps(results, ensure_ascii=False), trial_id))
+
+    @staticmethod
+    def _trial(row: sqlite3.Row, full: bool) -> dict[str, Any]:
+        out = {"id": row["id"], "created": row["created"], "label": row["label"], "state": row["state"],
+               "config": json.loads(row["config"])}
+        results = json.loads(row["results"] or "[]")
+        out["count"] = len(results)
+        if full:
+            out["results"] = results
+        return out
+
+    def trials(self) -> list[dict[str, Any]]:
+        """Every saved test, newest first, without the captions."""
+        return [self._trial(row, False) for row in self._all("SELECT * FROM trials ORDER BY id DESC")]
+
+    def trial(self, trial_id: int) -> dict[str, Any] | None:
+        rows = self._all("SELECT * FROM trials WHERE id=?", (trial_id,))
+        return self._trial(rows[0], True) if rows else None
+
+    def delete_trial(self, trial_id: int) -> None:
+        self._run("DELETE FROM trials WHERE id=?", (trial_id,))
