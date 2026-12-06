@@ -24,6 +24,7 @@ from .config import requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import RecipeError, get_recipe, ready, split_tags, user_text
+from . import tagcheck
 from .store import natural_key
 
 logger = logging.getLogger(__name__)
@@ -74,11 +75,27 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
         limit = max(30, min(3600, int(body.get("limit") or DEFAULT_LIMIT)))
     except (TypeError, ValueError):
         raise TrialError("The time limit is a number of seconds.")
-    return {"arms": arms, "hints": hints, "seeds": seeds, "limit": limit,
+    # Where each image's tags come from: its tag file, or the list reviewed in Label Maker (Tags).
+    tags_from = body.get("tags", "files")
+    if tags_from not in ("files", "reviewed"):
+        raise TrialError("Tags come from the tag files or from the review in Label Maker (Tags).")
+    return {"arms": arms, "hints": hints, "seeds": seeds, "limit": limit, "tags": tags_from,
             "image_ids": [image["id"] for image in images], "images": "pins" if body.get("images") == "pins" else "all"}
 
 
 TEXT_TAIL = 2000          # characters of a request's live text and thinking sent to the page at a time
+
+
+def image_tags(project: Project, image: dict[str, Any], source: str) -> tuple[str, str]:
+    """(the tags to send, where they came from). With "reviewed", an image whose tags were checked in Label Maker
+    (Tags) sends its reviewed list; one that was not checked sends its tag file, and says so."""
+    if source == "reviewed":
+        record = image.get("tagcheck") or {}
+        if record.get("check"):
+            stale = tagcheck.out_of_date(record, split_tags(project.read_tags(image)), image.get("note") or "")
+            return ", ".join(tagcheck.final_tags(record)), "reviewed" + (f" (out of date: {stale})" if stale else "")
+        return project.read_tags(image), "tag file (not reviewed)"
+    return project.read_tags(image), "tag file"
 
 
 class TrialJob:
@@ -202,7 +219,7 @@ class TrialJob:
                     self.publish({"type": "trial_text", **self._card(card)})
 
             try:
-                tags = project.read_tags(image)
+                tags, tags_from = image_tags(project, image, config.get("tags", "files"))
                 note = (image.get("note") or "") if with_hints else ""
                 url = await picture(image, int(arm.get("long_side") or 1536))
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
@@ -213,7 +230,7 @@ class TrialJob:
             finally:
                 self.in_flight.pop(order, None)
             finished[order] = {"image_id": image_id, "rel": image["rel"], "arm": arm["id"], "seed": seed,
-                               "hints": with_hints, "tags": ", ".join(split_tags(tags)), "note": note.strip(),
+                               "hints": with_hints, "tags": ", ".join(split_tags(tags)), "tags_from": tags_from, "note": note.strip(),
                                "message": user_text(arm, tags, note), **result}
             self.done += 1
             self.failed += 1 if result["error"] else 0
@@ -255,11 +272,11 @@ class TrialJob:
 
 
 async def preview(project: Project, app_settings: dict[str, Any], image: dict[str, Any], recipe: dict[str, Any],
-                  with_hints: bool, seed: int = 1) -> dict[str, Any]:
+                  with_hints: bool, seed: int = 1, tags_source: str = "files") -> dict[str, Any]:
     """The exact request for one image, with the image itself shown as a marker."""
     client = ModelClient(app_settings)
     try:
-        tags = project.read_tags(image)
+        tags, _ = image_tags(project, image, tags_source)
         note = (image.get("note") or "") if with_hints else ""
         url = await asyncio.to_thread(prepare_data_url, project.path(image), int(recipe.get("long_side") or 1536),
                                       project.store.settings().get("background", "#ffffff"))
@@ -280,7 +297,8 @@ def detail(trial: dict[str, Any]) -> dict[str, Any]:
     by_image: dict[int, dict[str, Any]] = {}
     for result in trial["results"]:
         block = by_image.setdefault(result["image_id"], {"image_id": result["image_id"], "rel": result["rel"],
-                                                          "tags": result["tags"], "note": "", "cells": {}})
+                                                          "tags": result["tags"], "tags_from": result.get("tags_from") or "tag file",
+                                                          "note": "", "cells": {}})
         if result["note"]:
             block["note"] = result["note"]
         key = f"{'with' if result['hints'] else 'without'}|{result['arm']}"
@@ -328,7 +346,8 @@ def export_json(trial: dict[str, Any]) -> dict[str, Any]:
                 "given besides the image. Nothing was scored by the app.",
         "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "note_line", "sampling",
                                            "thinking", "max_tokens")} for arm in config["arms"]],
-        "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "tags", "note", "message", "caption", "words",
+        "tags_from": config.get("tags", "files"),
+        "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "tags", "tags_from", "note", "message", "caption", "words",
                                             "seconds", "thought", "thinking", "error", "shown", "request")}
                     for r in trial["results"]],
     }
@@ -343,6 +362,7 @@ def export_markdown(trial: dict[str, Any]) -> str:
              f"- Model: {config.get('model')}",
              f"- Seeds: {', '.join(str(s) for s in config['seeds'])}",
              f"- Hints: {config['hints']}",
+             f"- Tags from: {'the review in Label Maker (Tags)' if config.get('tags') == 'reviewed' else 'the tag files'}",
              f"- State: {trial['state']}",
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
@@ -365,7 +385,8 @@ def export_markdown(trial: dict[str, Any]) -> str:
     for rel in sorted(blocks, key=natural_key):
         mine = blocks[rel]
         note = next((r["note"] for r in mine if r["note"]), "")
-        lines += [f"### {rel}", "", f"- Tags: {mine[0]['tags'] or '(none)'}", f"- Hint: {note or '(none)'}", ""]
+        lines += [f"### {rel}", "", f"- Tags ({mine[0].get('tags_from') or 'tag file'}): {mine[0]['tags'] or '(none)'}",
+                  f"- Hint: {note or '(none)'}", ""]
         for r in mine:
             arm = arms.get(r["arm"], {"name": r["arm"]})
             head = (f"**{arm['name']}**, {'with' if r['hints'] else 'without'} hint, seed {r['seed']} "

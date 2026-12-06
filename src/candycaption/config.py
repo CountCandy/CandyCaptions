@@ -56,6 +56,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # How many requests the new design's steps keep in flight at once (1 to 8). It should match the model
     # server's own limit (LM Studio: Max Concurrent Predictions, default 4), or the extra ones only queue there.
     "requests_at_once": 4,
+    # Label Maker (Tags): whether the model thinks during the tag check, and when it applies your tag notes.
+    # On is the decided method; both off is the middle option's tag half (design doc 4, section 6.8).
+    "tag_thinking_check": True,
+    "tag_thinking_notes": True,
     "tokenizer_path": "",
     "tokenizer_repo": "Qwen/Qwen3.5-27B",
     "token_limit": 512,

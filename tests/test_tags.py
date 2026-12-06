@@ -1,0 +1,318 @@
+"""The new design, piece 2: the tag check (Prompt C), tag notes, the batch review and the Leave-Out Jars."""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from candycaption import tagcheck, trials
+from candycaption.dataset import Project
+from candycaption.tagger import arrange, drop_conflicts, tag_rules
+from candycaption.wordlists import DEFAULT_WORDLISTS, leave_out_tags
+
+from conftest import make_image
+
+
+def open_project(folder):
+    project = Project(folder)
+    project.scan()
+    return project
+
+
+@pytest.fixture
+def tagged(tmp_path):
+    folder = tmp_path / "tagged"
+    folder.mkdir()
+    make_image(folder / "floof (2).png", (200, 60, 60), tags="1girl, fox ears, mock_wrong, apron, mock_unsure")
+    make_image(folder / "Yas (11).png", (60, 200, 60), tags="1girl, mermaid, mock_skip")
+    make_image(folder / "test.png", (60, 60, 200), tags="1girl, horns")
+    make_image(folder / "untagged.png", (90, 90, 90))
+    return folder
+
+
+async def run(project, settings, kind, scope="new", events=None):
+    job = tagcheck.TagWorkJob(project, settings, (events.append if events is not None else lambda e: None))
+    job.start(kind, job.check_todo(scope) if kind == "check" else job.notes_todo())
+    await job.wait()
+    return job
+
+
+def record(project, rel):
+    return project.store.image_by_rel(rel).get("tagcheck") or {}
+
+
+# -- Prompt C and the four lines -------------------------------------------------------
+
+def test_prompt_c_is_the_decided_text():
+    assert tagcheck.PROMPT_C.startswith("You check the tags of one image before a caption is written.")
+    assert "UNSURE: the tags in KEEP that you are not sure of, comma-separated" in tagcheck.PROMPT_C
+    assert "Apply every one of them, change nothing else, and reply with the four lines again." in tagcheck.PROMPT_C
+    assert tagcheck.PROMPT_C.endswith('- Write "none" on a line that has nothing.')
+    assert "ASK" not in tagcheck.PROMPT_C                    # dropped after run 3
+
+
+def test_message_and_chat_match_the_design_doc():
+    assert tagcheck.user_message(["1girl", "apron"], "A shrine maiden.\n") == "Tags: 1girl, apron\n\nNote from the owner: A shrine maiden."
+    assert tagcheck.user_message(["1girl"], "  ") == "Tags: 1girl"
+    first = tagcheck.chat("data:image/png;base64,AAAA", ["1girl"], "")
+    assert [m["role"] for m in first] == ["system", "user"] and [p["type"] for p in first[1]["content"]] == ["image_url", "text"]
+    notes = tagcheck.chat("data:image/png;base64,AAAA", ["1girl"], "", "KEEP: 1girl\nREMOVE: none\nADD: none\nUNSURE: none", "add smile")
+    # The image, its tags, the model's first reply, then the tag notes: one image's own chat, nothing else.
+    assert [m["role"] for m in notes] == ["system", "user", "assistant", "user"]
+    assert notes[2]["content"].startswith("KEEP: 1girl") and notes[3]["content"] == "add smile"
+
+
+def test_reading_the_four_lines():
+    fields, why = tagcheck.parse("**KEEP:** 1girl, fox ears\nREMOVE: apron\n- ADD: none\nUNSURE: fox ears.")
+    assert why == "" and fields == {"KEEP": ["1girl", "fox ears"], "REMOVE": ["apron"], "ADD": [], "UNSURE": ["fox ears."]}
+    fields, why = tagcheck.parse("KEEP: 1girl\nREMOVE: none")
+    assert fields is None and "ADD, UNSURE are missing" in why
+
+
+def test_settling_keeps_what_the_reply_does_not_clearly_remove():
+    original = ["1girl", "apron", "mermaid", "horns", "smile"]
+    fields = {"KEEP": ["1girl", "Smile", "apron", "tail"], "REMOVE": ["apron", "mermaid", "legs"], "ADD": ["slit pupils", "1girl", "signature"],
+              "UNSURE": ["mermaid"]}
+    settled = tagcheck.settle(original, fields, never=["signature", "<drop the general tag when a specific one is there>"])
+    assert settled["remove"] == []                          # apron: kept and removed; mermaid: removed but unsure
+    assert settled["keep"] == original and settled["unplaced"] == ["horns"]
+    assert settled["unsure"] == ["mermaid"]
+    assert settled["add"] == ["slit pupils", "tail"]       # "tail" was kept but never listed: shown as added
+    notes = " ".join(settled["notes"])
+    assert "Kept and removed at once, so kept: apron" in notes and "Removed but also unsure, so kept: mermaid" in notes
+    assert "not in the list, so nothing happened: legs" in notes and "never writes" in notes and "signature" in notes
+    plain = tagcheck.settle(["1girl", "apron"], {"KEEP": ["1girl"], "REMOVE": ["Apron"], "ADD": [], "UNSURE": []})
+    assert plain["keep"] == ["1girl"] and plain["remove"] == ["apron"] and plain["unplaced"] == []
+
+
+# -- the batch -------------------------------------------------------------------------------
+
+async def test_the_tag_check_runs_on_every_tagged_image_and_writes_no_tag_file(settings, tagged):
+    project = open_project(tagged)
+    project.store.update_image(project.store.image_by_rel("floof (2).png")["id"], note="A shrine maiden outfit.")
+    before = {p.name: p.read_bytes() for p in tagged.iterdir()}
+    settings["requests_at_once"] = 2
+    events = []
+    job = await run(project, settings, "check", events=events)
+    assert job.state == "done" and job.done == 3 and job.failed == 0     # the image with no tag file is left alone
+    assert {p.name: p.read_bytes() for p in tagged.iterdir()} == before   # nothing the model decides touches a tag file
+    floof = record(project, "floof (2).png")
+    assert floof["original"] == ["1girl", "fox ears", "mock_wrong", "apron", "mock_unsure"] and floof["hint"] == "A shrine maiden outfit."
+    assert floof["check"]["settled"]["remove"] == ["mock_wrong"] and floof["check"]["settled"]["unsure"] == ["mock_unsure"]
+    assert tagcheck.final_tags(floof) == ["1girl", "fox ears", "apron", "mock_unsure"]
+    sent = floof["check"]["request"]
+    assert sent["messages"][0]["content"] == tagcheck.PROMPT_C and sent["temperature"] == 0.4 and sent["stream"] is True
+    assert sent["messages"][1]["content"][1]["text"].endswith("Note from the owner: A shrine maiden outfit.")
+    assert sent["chat_template_kwargs"] == {"enable_thinking": True} and floof["check"]["thought"] is True
+    assert "data:image" not in str(sent)
+    # A tag the model did not place is kept, and shown.
+    yas = tagcheck.view(project.store.image_by_rel("Yas (11).png"), ["1girl", "mermaid", "mock_skip"])
+    assert yas["unplaced"] == ["mock_skip"] and "mock_skip" in yas["final"]
+    assert any(e["type"] == "tags_progress" and len(e["in_flight"]) == 2 for e in events)
+
+
+async def test_thinking_follows_the_switches_for_the_check_and_the_notes(settings, tagged):
+    project = open_project(tagged)
+    settings.update(tag_thinking_check=False, tag_thinking_notes=True)
+    await run(project, settings, "check")
+    check = record(project, "test.png")["check"]
+    assert check["request"]["chat_template_kwargs"] == {"enable_thinking": False} and check["thinking"] is False and not check["thought"]
+    image = project.store.image_by_rel("test.png")
+    project.store.update_image(image["id"], tagcheck={**image["tagcheck"], "notes": "add red hair bow"})
+    await run(project, settings, "notes")
+    notes = record(project, "test.png")["notes_round"]
+    assert notes["request"]["chat_template_kwargs"] == {"enable_thinking": True} and notes["thought"] is True
+
+
+async def test_tag_notes_go_only_to_their_own_image_and_redo_when_changed(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    floof = project.store.image_by_rel("floof (2).png")
+    project.store.update_image(floof["id"], tagcheck={**floof["tagcheck"], "notes": "remove apron. add slit pupils"})
+    job = await run(project, settings, "notes")
+    assert job.done == 1                                          # only the image with tag notes
+    rec = record(project, "floof (2).png")
+    sent = rec["notes_round"]["request"]["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    assert sent[2]["content"] == rec["check"]["reply"] and sent[3]["content"] == "remove apron. add slit pupils"
+    assert tagcheck.final_tags(rec) == ["1girl", "fox ears", "mock_unsure", "slit pupils"]
+    shown = tagcheck.view(project.store.image_by_rel("floof (2).png"), rec["original"])
+    assert shown["changed_by_notes"] == {"added": ["slit pupils"], "removed": ["apron"]}
+    assert {r["tag"]: r["by"] for r in shown["remove"]} == {"mock_wrong": "check", "apron": "notes"}
+    assert shown["add"] == [{"tag": "slit pupils", "by": "notes"}] and shown["notes_state"] == "sent"
+    assert record(project, "test.png").get("notes_round") is None
+    # Changing the notes redoes the correction from the first reply, with the new notes in full.
+    project.store.update_image(floof["id"], tagcheck={**rec, "notes": "remove apron"})
+    assert tagcheck.notes_state(record(project, "floof (2).png")) == "changed"
+    await run(project, settings, "notes")
+    again = record(project, "floof (2).png")
+    assert len(again["notes_round"]["request"]["messages"]) == 4
+    assert tagcheck.final_tags(again) == ["1girl", "fox ears", "mock_unsure"]
+    with pytest.raises(tagcheck.TagWorkError, match="No image has new tag notes"):
+        job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+        job.start("notes", job.notes_todo())
+
+
+async def test_hand_edits_come_last_and_can_be_undone(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    rec = record(project, "floof (2).png")
+    rec = tagcheck.hand_edit(rec, "out", "apron")                 # a wrong tag the model kept
+    rec = tagcheck.hand_edit(rec, "back", "mock_wrong")           # a true tag the model removed
+    rec = tagcheck.hand_edit(rec, "add", "hair_flower")
+    assert tagcheck.final_tags(rec) == ["1girl", "fox ears", "mock_wrong", "mock_unsure", "hair_flower"]
+    shown = tagcheck.view({**project.store.image_by_rel("floof (2).png"), "tagcheck": rec}, rec["original"])
+    assert {"tag": "apron", "by": "you"} in shown["remove"] and {"tag": "hair_flower", "by": "you"} in shown["add"]
+    assert {"tag": "mock_wrong", "how": "back"} in shown["keep"]
+    for action, tag in (("back", "apron"), ("out", "mock_wrong"), ("out", "hair flower")):
+        rec = tagcheck.hand_edit(rec, action, tag)
+    assert tagcheck.final_tags(rec) == tagcheck.model_tags(rec) and not any(rec["hand"].values())
+    with pytest.raises(tagcheck.TagWorkError):
+        tagcheck.hand_edit(rec, "add", " , ")
+
+
+async def test_a_reply_that_is_not_four_lines_keeps_every_tag_and_marks_the_image(settings, tagged):
+    make_image(tagged / "odd.png", (10, 10, 10), tags="1girl, mock_lines")
+    project = open_project(tagged)
+    job = await run(project, settings, "check")
+    assert job.failed == 1 and "need" in job.message
+    rec = record(project, "odd.png")
+    assert "not the four lines" in rec["check"]["error"] and tagcheck.final_tags(rec) == ["1girl", "mock_lines"]
+    assert tagcheck.view(project.store.image_by_rel("odd.png"), rec["original"])["failed"]
+
+
+async def test_a_changed_hint_or_tag_file_marks_the_check_out_of_date(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    image = project.store.image_by_rel("test.png")
+    project.store.update_image(image["id"], note="Only her horns show.")
+    (tagged / "Yas (11).txt").write_text("1girl, mermaid, underwater", encoding="utf-8")
+    assert tagcheck.out_of_date(record(project, "test.png"), ["1girl", "horns"], "Only her horns show.") == "the hint changed"
+    job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+    assert sorted(i["rel"] for i in job.check_todo("new")) == ["Yas (11).png", "test.png"]   # nothing is redone silently
+    assert len(job.check_todo("all")) == 3
+
+
+async def test_checking_again_keeps_the_notes_and_clears_the_rest(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    rec = record(project, "test.png")
+    project.store.update_image(project.store.image_by_rel("test.png")["id"], tagcheck=tagcheck.hand_edit({**rec, "notes": "add red hair bow"}, "out", "horns"))
+    await run(project, settings, "notes")
+    await run(project, settings, "check", scope="all")
+    again = record(project, "test.png")
+    assert again["notes"] == "add red hair bow" and again["notes_round"] is None and not any(again["hand"].values())
+    assert tagcheck.notes_state(again) == "unsent"                 # ready to send to the new check as it is
+
+
+async def test_cancel_finishes_the_tag_checks_in_flight(settings, tagged, monkeypatch):
+    project = open_project(tagged)
+    started = []
+
+    async def slow(client, model, messages, thinking, **kwargs):
+        started.append(1)
+        await asyncio.sleep(0.1)
+        return {"at": 0, "model": model, "thinking": thinking, "thought": False, "seconds": 0.1, "error": "",
+                "reply": "KEEP: 1girl\nREMOVE: none\nADD: none\nUNSURE: none", "reasoning": "", "request": {}}
+
+    monkeypatch.setattr(tagcheck, "ask", slow)
+    settings["requests_at_once"] = 2
+    job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+    job.start("check", job.check_todo("all"))
+    while not job.in_flight:
+        await asyncio.sleep(0.005)
+    job.stop()
+    await job.wait()
+    assert len(started) == 2 and job.state == "stopped" and job.done == 2
+
+
+async def test_a_test_can_caption_from_the_reviewed_tags(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    rec = tagcheck.hand_edit(record(project, "floof (2).png"), "out", "apron")
+    project.store.update_image(project.store.image_by_rel("floof (2).png")["id"], tagcheck=rec)
+    job = trials.TrialJob(project, settings, lambda e: None)
+    trial_id = job.start("reviewed", trials.plan(project, {"arms": ["writing-v2"], "seeds": [1], "tags": "reviewed"}))
+    await job.wait()
+    results = {r["rel"]: r for r in project.store.trial(trial_id)["results"]}
+    assert results["floof (2).png"]["tags"] == "1girl, fox ears, mock_unsure" and results["floof (2).png"]["tags_from"] == "reviewed"
+    assert results["untagged.png"]["tags_from"] == "tag file (not reviewed)"
+    assert "- Tags from: the review in Label Maker (Tags)" in trials.export_markdown(project.store.trial(trial_id))
+    with pytest.raises(trials.TrialError, match="tag files or from the review"):
+        trials.plan(project, {"arms": ["writing-v2"], "tags": "somewhere"})
+
+
+async def test_the_review_export_holds_every_reply_and_the_final_tags(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    floof = project.store.image_by_rel("floof (2).png")
+    project.store.update_image(floof["id"], tagcheck={**floof["tagcheck"], "notes": "remove apron"})
+    await run(project, settings, "notes")
+    data = tagcheck.export_json(project, settings)
+    assert [i["rel"] for i in data["images"]] == ["floof (2).png", "test.png", "Yas (11).png"]
+    first = data["images"][0]
+    assert first["tag_notes"] == "remove apron" and first["what_the_tag_notes_changed"] == {"added": [], "removed": ["apron"]}
+    assert first["tag_check"]["thinking_asked"] is True and first["final_tags"] == ["1girl", "fox ears", "mock_unsure"]
+    page = tagcheck.export_markdown(project, settings)
+    assert "## floof (2).png" in page and "Tag notes: remove apron" in page and "- Final tags: 1girl, fox ears, mock_unsure" in page
+
+
+# -- the Leave-Out Jars and the conflict rules, from safer-captions -------------------------------------
+
+def test_leave_out_jars_keep_their_tags_out_and_style_starts_unticked():
+    ds = {"prefill_id": "style", "leave_out": {}}
+    patterns = leave_out_tags(DEFAULT_WORDLISTS, ds)
+    assert "signature" in patterns and "character name" in patterns and "animification" in patterns
+    assert "monochrome" not in patterns and "hatching (texture)" not in patterns    # "Style and medium" is off unless ticked
+    ticked = leave_out_tags(DEFAULT_WORDLISTS, {"leave_out": {"style": True, "marks": False}})
+    assert "hatching (texture)" in ticked and "signature" not in ticked
+    first, never = tag_rules({"trigger": "", "tags_never": "", "leave_out": {}})
+    assert arrange(["1girl", "signature", "character name", "smile"], first, never) == ["1girl", "smile"]
+
+
+def test_conflicting_sizes_and_lengths_keep_the_surer_tag():
+    assert drop_conflicts(["short hair", "long hair", "smile"], set(), {"short hair": 0.4, "long hair": 0.8}) == ["long hair", "smile"]
+    assert drop_conflicts(["2girls", "short hair", "long hair"], set()) == ["2girls", "short hair", "long hair"]
+    assert drop_conflicts(["short sleeves", "long sleeves"], set()) == ["short sleeves", "long sleeves"]
+
+
+# -- through the app ---------------------------------------------------------------------------------------
+
+def test_label_maker_routes(settings, tagged):
+    from candycaption import server
+    from candycaption.config import save_settings
+
+    save_settings(settings)
+    server.state.project = None
+    server.state.tag_work = None
+    with TestClient(server.app) as app:
+        assert app.post("/api/dataset/open", json={"path": str(tagged)}).status_code == 200
+        page = app.get("/api/tags").json()
+        assert page["counts"] == {"images": 4, "tagged": 3, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0}
+        assert page["thinking"] == {"check": True, "notes": True} and [j["id"] for j in page["jars"]][:2] == ["marks", "labels"]
+        assert app.put("/api/tags/settings", json={"check": False}).json()["thinking"] == {"check": False, "notes": True}
+        assert app.post("/api/tags/adjust").status_code == 409
+        app.post("/api/tags/check", json={})
+        for _ in range(400):
+            page = app.get("/api/tags").json()
+            if page["job"]["state"] != "running":
+                break
+            import time
+            time.sleep(0.02)
+        assert page["job"]["state"] == "done" and page["counts"]["checked"] == 3 and page["counts"]["need_look"] == 1  # Yas: one not placed
+        floof = next(i for i in page["images"] if i["rel"] == "floof (2).png")
+        shown = app.put(f"/api/tags/{floof['id']}/notes", json={"text": "remove apron\r\n"}).json()
+        assert shown["notes"] == "remove apron" and shown["notes_state"] == "unsent"
+        assert app.get("/api/tags").json()["counts"]["notes_waiting"] == 1
+        shown = app.post(f"/api/tags/{floof['id']}/hand", json={"action": "add", "tag": "hair flower"}).json()
+        assert "hair flower" in shown["final"]
+        request = app.get(f"/api/tags/{floof['id']}/request").json()
+        assert request["body"]["messages"][0]["content"] == tagcheck.PROMPT_C and request["thinking"] is False
+        assert app.get(f"/api/tags/{floof['id']}/request?which=notes").status_code == 404
+        untagged = next(i for i in page["images"] if i["rel"] == "untagged.png")
+        assert app.post(f"/api/tags/{untagged['id']}/hand", json={"action": "add", "tag": "x"}).status_code == 409
+        exported = app.get("/api/tags/export")
+        assert exported.headers["content-disposition"].startswith('attachment; filename="tag review') and "## floof (2).png" in exported.text
+        assert app.get("/api/tags/export?format=json").json()["images"][0]["rel"] == "floof (2).png"
+    server.state.project = None
+    server.state.tag_work = None

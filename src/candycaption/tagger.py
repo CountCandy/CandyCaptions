@@ -15,6 +15,7 @@ import csv
 import fnmatch
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -31,6 +32,7 @@ from .autopilot import auto_settings
 from .pipeline import build_snapshot, refresh_tag_signals
 from .signals import yes_probability
 from .prefills import KNOWN_FACTS
+from .wordlists import leave_out_tags, load_wordlists
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +66,8 @@ def tag_rules(ds: dict[str, Any]) -> tuple[list[str], list[str]]:
     first = split_tags(ds.get("trigger") or "") if ds.get("tags_trigger_first", True) else []
     first += [t for t in split_tags(ds.get("tags_first") or "") if _same(t) not in {_same(f) for f in first}]
     never = split_tags(ds.get("tags_never") or "")
+    # The ticked Leave-Out Jars (leave-out presets) add their tags to the never list.
+    never += [p for p in leave_out_tags(load_wordlists(), ds) if _same(p) not in {_same(n) for n in never}]
     # Carried in the same list so every place that applies the lists applies this too.
     return first, never + ([DROP_GENERAL] if ds.get("tags_drop_general") else [])
 
@@ -86,13 +90,56 @@ def drop_general(tags: list[str], keep: set[str]) -> list[str]:
     return out
 
 
-def arrange(tags: list[str], first: list[str], never: list[str]) -> list[str]:
-    """Apply the dataset's lists: drop the never tags, then put the first tags in front.
+# One of each of these can be true of a thing at a time. The tagger sometimes writes two, a size above its bar and
+# the next size up or down as well. Only general size and length words are listed: no list here names a body part.
+TIERS = [
+    ["flat", "tiny", "small", "medium", "large", "huge", "gigantic", "enormous"],
+    ["very short", "short", "medium", "long", "very long", "absurdly long"],
+]
+LAYERED = {"sleeves"}          # short sleeves over long ones are both there
+SEVERAL = re.compile(r"^(?:[2-9]|6\+)(?:girls|boys|others)$|^multiple ")
+
+
+def drop_conflicts(tags: list[str], keep: set[str], scores: dict[str, float] | None = None) -> list[str]:
+    """Where two tags give the same thing two sizes or two lengths ("short hair" and "long hair"), keep one.
+
+    The one the tagger was surer of stays; without scores, the one that comes first in the file, which is
+    the tagger's own order. Nothing is dropped when the tags show several people, since each may differ.
+    """
+    names = [_same(t) for t in tags]
+    if any(SEVERAL.match(name) for name in names):
+        return tags
+    known = {_same(t): float(s) for t, s in (scores or {}).items()}
+    best: dict[tuple[int, str], str] = {}
+    for name in names:
+        for number, tier in enumerate(TIERS):
+            # The longest word of the tier that starts the tag, so "very long hair" is not read as "very" + ...
+            word = max((w for w in tier if name.startswith(w + " ")), key=len, default=None)
+            if word is None or name[len(word) + 1:] in LAYERED:
+                continue
+            key = (number, name[len(word) + 1:])
+            holder = best.get(key)
+            if holder is None or (name in keep and holder not in keep) or (
+                    holder not in keep and known.get(name, -1.0) > known.get(holder, -1.0)):
+                best[key] = name
+    losers = set()
+    for name in names:
+        for number, tier in enumerate(TIERS):
+            word = max((w for w in tier if name.startswith(w + " ")), key=len, default=None)
+            if word and name[len(word) + 1:] not in LAYERED and best.get((number, name[len(word) + 1:])) != name and name not in keep:
+                losers.add(name)
+    return [tag for tag, name in zip(tags, names) if name not in losers]
+
+
+def arrange(tags: list[str], first: list[str], never: list[str], scores: dict[str, float] | None = None) -> list[str]:
+    """Apply the dataset's lists: settle conflicting sizes and lengths, drop the never tags, then put the
+    first tags in front.
 
     A never entry may use * for "anything", so "* hair" drops every hair tag. A first tag is always
     kept, even when a never pattern would match it.
     """
     lead = {_same(t) for t in first}
+    tags = drop_conflicts(tags, lead, scores)
     if DROP_GENERAL in never:
         tags, never = drop_general(tags, lead), [p for p in never if p != DROP_GENERAL]
     patterns = [_same(p) for p in never]
@@ -118,7 +165,7 @@ def apply_rules(project: Project, only: set[int] | None = None) -> int:
         if not project.tags_path(image).exists() or (only is not None and image["id"] not in only):
             continue
         old = split_tags(project.read_tags(image))
-        new = arrange(old, first, never)
+        new = arrange(old, first, never, (image.get("tagging") or {}).get("scores"))
         if new != old:
             project.write_tags(image, ", ".join(new), "the dataset's tag lists were applied")
             changed += 1
@@ -524,7 +571,7 @@ class TagJob:
                             self.step_done += 1
                             self._tell()
                             continue
-                        project.write_tags(image, ", ".join(arrange(result["tags"], first, never)), "tagged again by the tagger")
+                        project.write_tags(image, ", ".join(arrange(result["tags"], first, never, result.get("scores"))), "tagged again by the tagger")
                         store.update_image(image["id"], tagging={
                             "by": getattr(tagger, "source", "tagger"), "at": time.time(), "count": len(result["tags"]),
                             "scores": result.get("seen") or result.get("scores") or {}, "by_hand": [],

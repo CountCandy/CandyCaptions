@@ -86,14 +86,16 @@ function notice(kind, bold, text = null) {
 
 // A status: a color and a mark, never color alone. Kinds: ok (✓), warn (!), bad (×), info (no mark).
 const CHIP_MARKS = { ok: '✓', warn: '!', bad: '×' };
+// With an onclick it is a button, so it can be reached with Tab and used with Enter or Space.
 function chip(kind, text, attrs = {}) {
     const mark = CHIP_MARKS[kind];
-    return h('span', { ...attrs, class: ['chip', kind, attrs.class].filter(Boolean).join(' ') }, mark ? `${mark} ` : null, text);
+    return h(attrs.onclick ? 'button' : 'span', { type: attrs.onclick ? 'button' : null, ...attrs, class: ['chip', kind, attrs.onclick ? 'clickable' : null, attrs.class].filter(Boolean).join(' ') },
+        mark ? `${mark} ` : null, text);
 }
 
-// A plain fact, with no color: "28 tags", "121 words", or one of the tagger's tags.
+// A plain fact, with no color: "28 tags", "121 words", or one of the tagger's tags. Clickable the same way.
 function tag(text, attrs = {}) {
-    return h('span', { ...attrs, class: ['tag', attrs.class].filter(Boolean).join(' ') }, text);
+    return h(attrs.onclick ? 'button' : 'span', { type: attrs.onclick ? 'button' : null, ...attrs, class: ['tag', attrs.onclick ? 'clickable' : null, attrs.class].filter(Boolean).join(' ') }, text);
 }
 
 // replaceChildren that skips null and false and flattens arrays, like h() does,
@@ -348,12 +350,13 @@ function hintBox(id, value, onsave, attrs = {}) {
 // What each tab is for, in one line, shown under the tab bar.
 const TAB_INTROS = {
     connect: ['Step 1.', ' Point the app at your model server and pick the models. Images only ever go to the server you name here.'],
-    prefills: ['Step 2.', ' A recipe is the instructions and the list of fields the model follows. The built-in ones work as they are; change one when captions keep going wrong in the same way.'],
-    dataset: ['Step 3.', ' Open your folder of images. Fix what the Freshness Check finds, and give a hint to any image the model is likely to misread.'],
+    dataset: ['Step 2.', ' Open your folder of images. Fix what the Freshness Check finds, and give a hint to any image the model is likely to misread.'],
+    style: ['Optional, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
+    labels: ['Step 3.', ' Tag the images, let the model check each list, then review them all: write tag notes where it went wrong and send them together. No tag file changes on this tab.'],
     bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
     run: ['Step 5.', ' Caption the whole folder. Each caption is saved next to its image the moment it is written, so pausing or stopping loses nothing.'],
     review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
-    style: ['Extra, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
+    prefills: ['For the old field captions.', ' A prefill is the instructions and the list of fields the old Candy Factory (Run) follows. The new design\'s recipes are in Taste Test (Test bench) for now.'],
 };
 
 function showTab(name) {

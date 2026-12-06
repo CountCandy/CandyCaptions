@@ -10,7 +10,7 @@
     let openRecipe = null;      // id of the recipe shown in the editor
     let openTrial = null;       // id of the test whose results are shown
     let shownHints = null;      // 'with' or 'without', when a test ran both
-    const picked = { arms: new Set(['writing-v2']), images: 'all', hints: 'without', seeds: '1, 2', limit: 600, label: '' };
+    const picked = { arms: new Set(['writing-v2']), images: 'all', hints: 'without', tags: localStorage.getItem('tasteTags') === 'reviewed' ? 'reviewed' : 'files', seeds: '1, 2', limit: 600, label: '' };
     const live = new Map();     // the requests in flight, by their place in the test's order
     let lastDone = 0;
 
@@ -140,7 +140,7 @@
         const first = inTest()[0], arm = [...picked.arms][0];
         if (!first || !arm) { toast('Pick at least one image and one recipe first.', true); return; }
         act(null, async () => {
-            const data = await api('/api/trials/request', 'POST', { id: first.id, recipe: arm, hints: picked.hints !== 'without' });
+            const data = await api('/api/trials/request', 'POST', { id: first.id, recipe: arm, hints: picked.hints !== 'without', tags: picked.tags });
             requestOverlay(`${recipe(arm).name}, ${first.rel}`, data.body, data.message);
         });
     }
@@ -166,7 +166,7 @@
         const busy = running();
         const go = h('button', { disabled: busy || !total, onclick: (e) => act(e.target, async () => {
             live.clear();
-            const started = await api('/api/trials/start', 'POST', { label: picked.label, arms: [...picked.arms], images: picked.images, hints: picked.hints, seeds, limit: picked.limit });
+            const started = await api('/api/trials/start', 'POST', { label: picked.label, arms: [...picked.arms], images: picked.images, hints: picked.hints, tags: picked.tags, seeds, limit: picked.limit });
             page = started;
             openTrial = started.trial_id;
             shownHints = null;
@@ -181,6 +181,9 @@
                     h('label', null, 'Recipes to compare', h('span', { class: 'plain' }, 'each one is an arm; every arm gets the same images, tags and seeds')),
                     arms),
                 h('div', null,
+                    h('div', { class: 'field' }, h('label', null, 'Tags', h('span', { class: 'plain' }, `${set.filter((i) => i.reviewed).length} of ${set.length} reviewed in Label Maker (Tags)`)),
+                        h('select', { onchange: (e) => { picked.tags = e.target.value; localStorage.setItem('tasteTags', picked.tags); } },
+                            [['files', 'From the tag files'], ['reviewed', 'Reviewed in Label Maker (Tags); the tag file where not reviewed']].map(([value, label]) => h('option', { value, selected: picked.tags === value }, label)))),
                     h('div', { class: 'field' }, h('label', null, 'Hints'),
                         h('select', { onchange: (e) => { picked.hints = e.target.value; render(); } },
                             [['without', 'Without hints'], ['with', 'With hints'], ['both', 'Both: first without, then with']].map(([value, label]) => h('option', { value, selected: picked.hints === value }, label)))),
@@ -301,7 +304,7 @@
                     h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),
                     h('div', { class: 'hint', style: 'word-break:break-all' }, block.rel),
                     h('details', null, h('summary', { class: 'hint' }, 'Tags and hint'),
-                        h('p', { class: 'hint' }, h('b', null, 'Tags: '), block.tags || 'none'),
+                        h('p', { class: 'hint' }, h('b', null, `Tags (${block.tags_from || 'tag file'}): `), block.tags || 'none'),
                         h('p', { class: 'hint' }, h('b', null, 'Hint: '), block.note || 'none'))),
                 d.arms.map((a) => h('div', null, (block.cells[`${shownHints}|${a.id}`] || []).map((r) => resultCell(r, `${a.name}, ${block.rel}, seed ${r.seed}`)),
                     (block.cells[`${shownHints}|${a.id}`] || []).length ? null : h('span', { class: 'hint' }, 'not run'))))));

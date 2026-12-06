@@ -54,7 +54,7 @@
                 h('div', { class: 'field' }, h('label', null, candy('Taste Tester', 'verifier model for field checks')), modelSelect('verifier_model', 'same as the captioner'))),
             h('p', { class: 'hint', style: 'margin:-4px 0 12px' }, 'The Taste Tester re-checks doubtful fields with short yes or no questions. A second model gives a real second opinion; left on "same as the captioner", the captioner checks its own work.'),
             h('div', { class: 'field' },
-                h('label', { for: 'requestsAtOnce', title: 'Used by the new steps, starting with Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
+                h('label', { for: 'requestsAtOnce', title: 'Used by the new steps: the tag check and tag notes in Label Maker (Tags), and Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
                     'Requests at once', h('span', { class: 'plain' }, 'images sent to the server at the same time')),
                 h('div', { class: 'row' },
                     h('input', { id: 'requestsAtOnce', type: 'number', min: 1, max: 8, step: 1, value: s.requests_at_once || 4, style: 'width:96px',
@@ -96,19 +96,15 @@
         }).catch(() => {});
         const labelMaker = h('div', { class: 'card' },
             h('h2', null, candy('Label Maker', 'auto-tagger: writes a tag file for each image')),
-            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'A small tagger model that reads an image and lists Danbooru-style tags. It runs inside CandyCaption, not on your model server, and is downloaded once (about 1.3 GB) the first time you tag. Run it from the Pantry tab.'),
+            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'A small tagger model that reads an image and lists Danbooru-style tags. It runs inside CandyCaption, not on your model server, and is downloaded once (about 1.3 GB) the first time you tag. Run it from the Label Maker (Tags) tab.'),
             h('div', { class: 'field' }, h('label', null, 'Local tagger folder', h('span', { class: 'plain' }, 'optional: a folder holding model.onnx and selected_tags.csv')),
                 h('input', { type: 'text', value: s.tagger_path, placeholder: 'leave empty to download', onchange: (e) => act(null, () => save({ tagger_path: e.target.value.trim() }).then(render)) })),
             h('div', { class: 'field' }, h('label', { title: 'The tagger needs about 2 GB of video memory. Choose the CPU if the graphics card is full with your models; it is slower but always works.' }, 'Runs on'),
                 h('select', { onchange: (e) => act(null, () => save({ tagger_device: e.target.value })) },
                     [['auto', 'The graphics card when it can be used, otherwise the CPU'], ['cpu', 'Always the CPU']].map(([value, label]) => h('option', { value, selected: (s.tagger_device || 'auto') === value }, label)))),
-            h('div', { class: 'grid3' },
-                h('div', { class: 'field' }, h('label', null, 'Download from', h('span', { class: 'plain' }, 'Hugging Face repo')),
-                    h('input', { type: 'text', value: s.tagger_repo, onchange: (e) => act(null, () => save({ tagger_repo: e.target.value.trim() }).then(render)) })),
-                h('div', { class: 'field' }, h('label', { title: 'A general tag is written when the tagger is at least this sure. Lower gives more tags and more wrong ones.' }, 'General tags', h('span', { class: 'plain' }, 'how sure, 0 to 1')),
-                    h('input', { type: 'number', min: 0.05, max: 0.99, step: 0.05, value: s.tagger_general, onchange: (e) => act(null, () => save({ tagger_general: Math.min(0.99, Math.max(0.05, Number(e.target.value) || 0.35)) })) })),
-                h('div', { class: 'field' }, h('label', { title: 'Character names need a higher bar, because a wrong name does more harm than a wrong detail.' }, 'Character tags', h('span', { class: 'plain' }, 'how sure, 0 to 1')),
-                    h('input', { type: 'number', min: 0.05, max: 0.99, step: 0.05, value: s.tagger_character, onchange: (e) => act(null, () => save({ tagger_character: Math.min(0.99, Math.max(0.05, Number(e.target.value) || 0.85)) })) }))));
+            h('div', { class: 'field' }, h('label', null, 'Download from', h('span', { class: 'plain' }, 'Hugging Face repo')),
+                h('input', { type: 'text', value: s.tagger_repo, onchange: (e) => act(null, () => save({ tagger_repo: e.target.value.trim() }).then(render)) })),
+            h('p', { class: 'hint' }, 'How sure the tagger must be to write a tag is set in the Label Maker (Tags) tab.'));
 
         const tokenizer = h('div', { class: 'card' },
             h('h2', null, candy('Wrapper Size', 'token counter: does each caption fit the trainer\'s limit')),
