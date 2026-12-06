@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="candy">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CandyCaption style and layout reference</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E🍬%3C/text%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/static/style.css">
+    <style>
+        /* Only this page: the two themes side by side, each on its own background. */
+        body { padding: var(--s5); }
+        .sample-intro { max-width: 1440px; margin: 0 auto var(--s5); }
+        .sample-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s5); max-width: 1800px; margin: 0 auto; }
+        @media (max-width: 1100px) { .sample-pair { grid-template-columns: 1fr; } }
+        .sample { background: var(--bg-gradient); color: var(--text-primary); border-radius: var(--r-shell); padding: var(--s5); border: 1px solid var(--glass-border); min-width: 0; }
+        .sample > h2.t-section { margin-bottom: var(--s4); }
+        .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--s2); }
+        .swatch { border-radius: var(--r-control); border: 1px solid var(--line); padding: var(--s2); font-size: var(--text-xs); color: var(--text-secondary); }
+        .swatch i { display: block; height: 28px; border-radius: 6px; margin-bottom: var(--s1); }
+    </style>
+</head>
+<body>
+    <div class="toast-container" id="toasts"></div>
+    <div class="sample-intro">
+        <h1>CandyCaption style and layout reference</h1>
+        <p class="t-help">Every part from the style and layout guide, drawn by the same styles and helpers the tabs use, in the Candy theme (left) and the Midnight theme (right). If a part looks wrong here, it looks wrong everywhere.</p>
+    </div>
+    <div class="sample-pair">
+        <section class="sample" data-theme="candy"></section>
+        <section class="sample" data-theme="dark"></section>
+    </div>
+    <script src="/static/core.js"></script>
+    <script>
+        (function () {
+            const card = (title, plain, help, ...body) => h('div', { class: 'card' },
+                h('div', { class: 'card-head' }, h('h2', null, title, plain ? h('span', { class: 't-plain' }, plain) : null)),
+                help ? h('p', { class: 't-help' }, help) : null, ...body);
+            const section = (title, ...body) => h('div', { class: 'card-section' }, h('h3', null, title), ...body);
+
+            function sample(theme) {
+                const colors = ['--surface-card', '--surface-well', '--line-strong', '--accent', '--ok', '--warn', '--error-text', '--info'];
+                return [
+                    h('h2', { class: 't-section' }, theme === 'candy' ? 'Candy (the default)' : 'Midnight'),
+
+                    card('Text', 'six sizes, three weights', 'The app name is 28. A section title inside a tab is 20, a card title 16, body text 14, help 13, and meta lines 12.',
+                        h('p', { class: 't-section' }, 'Section title, 20'),
+                        h('p', { class: 't-title' }, 'Card title, 16', h('span', { class: 't-plain' }, 'a plain name, 13')),
+                        h('p', null, 'Body text and every control, 14.'),
+                        h('p', { class: 't-help' }, 'Help text, 13: one sentence under its control.'),
+                        h('p', { class: 't-meta' }, 'Seed 1 · 121 words · 43 s · thinking seen'),
+                        section('Colors', h('div', { class: 'swatches' }, colors.map((name) => h('div', { class: 'swatch' }, h('i', { style: `background: var(${name})` }), name))))),
+
+                    card('Buttons', 'one main button per card', null,
+                        h('div', { class: 'row' },
+                            h('button', null, 'Run the test'),
+                            h('button', { class: 'quiet' }, 'Show the exact request'),
+                            h('button', { class: 'ghost' }, 'Undo'),
+                            h('button', { class: 'quiet small' }, 'Request'),
+                            h('button', { class: 'quiet icon', title: 'Remove', 'aria-label': 'Remove' }, '✕'),
+                            h('button', { disabled: true }, 'Disabled')),
+                        h('div', { class: 'card-foot' },
+                            h('button', null, 'Save recipe'), h('button', { class: 'quiet' }, 'Duplicate'),
+                            h('span', { class: 'push' }, h('button', { class: 'danger' }, 'Delete')))),
+
+                    card('Fields', 'label, control, help', null,
+                        h('div', { class: 'fields', style: '--cols: 2' },
+                            field(h('span', null, 'Name this test'), h('input', { type: 'text', placeholder: 'such as "16 reference images"' }), { help: 'Shown in the list of saved tests.' }),
+                            field('Hints', h('select', null, h('option', null, 'Without hints'), h('option', null, 'With hints')), { help: 'Both runs every image twice.' })),
+                        h('div', { class: 'fields', style: '--cols: 3' },
+                            field('Time limit', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', value: 600 }), h('span', null, 'seconds'))),
+                            field('Seeds', h('input', { type: 'text', value: '1, 2' }), { plain: 'one caption per seed' }),
+                            field('Locked', h('input', { type: 'text', value: 'cannot be used now', disabled: true }))),
+                        field('Hint', h('textarea', { rows: 2, placeholder: 'An elf girl sits on a tree stump and plays an ocarina.' })),
+                        field('System prompt', h('textarea', { rows: 3, readonly: true, value: 'Read-only text keeps normal contrast and a dashed border, so it can be read and copied.' }), { plain: 'locked' })),
+
+                    card('Choices', null, null,
+                        choice('checkbox', 'Thinking on for the caption', { checked: true, help: 'Slower; settles conflicts between a tag and a hint.' }),
+                        choice('checkbox', 'Lock the tag files that are already here'),
+                        choice('checkbox', 'Not available here', { disabled: true }),
+                        h('div', { class: 'choices-row', style: 'margin: 12px 0' },
+                            choice('radio', 'Every image in the folder', { name: `pick-${theme}`, checked: true }),
+                            choice('radio', 'Only the pinned images', { name: `pick-${theme}` })),
+                        h('div', { class: 'row', style: 'margin-bottom: 16px' }, toggle('Play the sound', { checked: true }), toggle('Think during the tag check')),
+                        field('View', segmented([['without', 'Without hints'], ['with', 'With hints']], 'without', () => {})),
+                        field('Volume', h('div', { class: 'slider' }, h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: 0.6 }), h('span', { class: 't-meta' }, '60%')))),
+
+                    card('Chips, tags and messages', null, null,
+                        h('div', { class: 'chips' }, chip('ok', 'hint'), chip('warn', 'no tags'), chip('bad', 'stopped'), chip('info', 'out of date'),
+                            tag('28 tags'), tag('121 words'), tag('fox ears'), tag('apron', { class: 'struck' })),
+                        notice('info', 'Nothing here is scored.', 'Use Export to hand the test to your scoring model.'),
+                        notice('ok', 'Test done.', '32 captions were written.'),
+                        notice('warn', 'Thinking did not follow the recipe in every caption.', 'Click "Test connection" in the Candy Shop (Connect) tab.'),
+                        notice('error', 'The model server is not answering.', 'Start LM Studio, then click Run again.')),
+
+                    card('Table', null, null,
+                        h('table', null,
+                            h('thead', null, h('tr', null, h('th', null, 'Test'), h('th', null, 'Recipes'), h('th', { class: 'num' }, 'Captions'), h('th'))),
+                            h('tbody', null,
+                                h('tr', { class: 'selected' }, h('td', null, '16 reference images'), h('td', null, 'Old baseline · Writing prompt v2'), h('td', { class: 'num' }, '64'), h('td', { class: 'actions' }, h('button', { class: 'ghost small' }, 'Export'))),
+                                h('tr', null, h('td', null, 'Thinking on everywhere'), h('td', null, 'Writing prompt v2'), h('td', { class: 'num' }, '32'), h('td', { class: 'actions' }, h('button', { class: 'ghost small' }, 'Export')))))),
+
+                    card('Progress and live text', null, null,
+                        h('div', { class: 'progress' },
+                            h('div', { class: 'progress-top' }, h('span', null, 'Caption 37 of 128'), h('span', { class: 't-meta' }, '4 at once · 43 s each')),
+                            h('div', { class: 'progress-bar' }, h('i', { style: 'width: 29%' }))),
+                        h('div', { class: 'well', style: 'margin-top: 12px' },
+                            h('details', null, h('summary', null, 'Thinking'), h('p', { class: 't-help' }, 'The apron tag disagrees with the hint, which says a shrine maiden outfit…')),
+                            h('p', null, 'A digital illustration of a fox girl with blonde hair…'))),
+
+                    card('Image tiles and a caption', null, null,
+                        h('div', { class: 'tiles' }, ['floof (2)', 'Yas (11)', 'test'].map((name, i) => h('div', { class: 'tile' + (i === 0 ? ' selected' : '') },
+                            h('div', { class: 'img', style: `background: linear-gradient(135deg, var(--accent), var(--info)); opacity: ${0.5 + i * 0.2}` }),
+                            h('button', { class: 'pin', 'aria-pressed': String(i === 1), 'aria-label': 'Pin', title: 'Pin' }, '★'),
+                            h('div', { class: 'name' }, `${name}.png`),
+                            h('div', { class: 'chips' }, i === 2 ? chip('warn', 'no tags') : chip('ok', 'hint'), tag(`${12 + i * 7} tags`))))),
+                        h('div', { class: 'result', style: 'margin-top: 16px' },
+                            h('div', { class: 'result-head' }, h('span', { class: 't-meta' }, 'Seed 1 · 121 words · 43 s · thinking seen'), h('button', { class: 'ghost small' }, 'Request')),
+                            h('p', null, 'A digital illustration of a young fox girl with blonde hair, fox ears and a large fox tail, leaning forward against a strong wind while both hands rest at the front of her legs.'))),
+                ];
+            }
+
+            document.querySelectorAll('.sample').forEach((slot) => slot.replaceChildren(sample(slot.dataset.theme)));
+        })();
+    </script>
+</body>
+</html>

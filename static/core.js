@@ -20,7 +20,80 @@ function h(tag, attrs, ...children) {
         else el.append(child.nodeType ? child : document.createTextNode(String(child)));
     };
     children.forEach(add);
+    if (tag === 'input' && el.type === 'range') rangeFill(el);
     return el;
+}
+
+// A slider shows how far along it is: the part of the track before the knob is colored.
+function rangeFill(input) {
+    const min = input.min === '' ? 0 : Number(input.min), max = input.max === '' ? 100 : Number(input.max);
+    const at = max > min ? ((Number(input.value) - min) / (max - min)) * 100 : 0;
+    input.style.setProperty('--fill', `${Math.min(100, Math.max(0, at))}%`);
+}
+document.addEventListener('input', (event) => { if (event.target.type === 'range') rangeFill(event.target); });
+
+// --- The parts of the style and layout guide. Tabs build these with the helpers, never by hand. ---
+
+let partCount = 0;
+
+// A label, its control and one sentence of help, from top to bottom. The label is tied to the control.
+// `plain` is a candy name's plain name, shown in muted text after the label.
+function field(label, control, { help = null, plain = null, attrs = {} } = {}) {
+    const target = control && control.matches && control.matches('input, select, textarea') ? control
+        : control && control.querySelector ? control.querySelector('input, select, textarea') : null;
+    if (target && !target.id) target.id = `part-${++partCount}`;
+    return h('div', { ...attrs, class: ['field', attrs.class].filter(Boolean).join(' ') },
+        h('label', { for: target ? target.id : null }, label, plain ? h('span', { class: 't-plain' }, plain) : null),
+        control,
+        help ? h('div', { class: 't-help' }, help) : null);
+}
+
+// A checkbox ('checkbox') or radio button ('radio'), drawn by the app, with its help under the label.
+// Use it for a setting that is saved with the card's button, or one of several long choices.
+function choice(kind, label, { help = null, checked = false, disabled = false, onchange = null, name = null, value = null, title = null } = {}) {
+    return h('label', { class: 'choice', title },
+        h('input', { type: kind === 'radio' ? 'radio' : 'checkbox', checked, disabled, name, value, onchange }),
+        h('span', null, label),
+        help ? h('span', { class: 't-help' }, help) : null);
+}
+
+// A switch: a setting that applies the moment it is clicked.
+function toggle(label, { checked = false, disabled = false, onchange = null, title = null } = {}) {
+    return h('label', { class: 'switch', title },
+        h('input', { type: 'checkbox', role: 'switch', checked, disabled, onchange }),
+        h('span', null, label));
+}
+
+// Two to four options, or a way to switch between views. `options` is [[value, label], ...].
+// Only the chosen segment changes look here; what the click changes on the page is up to `onchange`.
+function segmented(options, value, onchange, { label = null, disabled = false } = {}) {
+    const group = h('div', { class: 'seg', role: 'group', 'aria-label': label });
+    for (const [key, text] of options) {
+        group.append(h('button', { type: 'button', 'data-value': String(key), 'aria-pressed': String(key === value), disabled,
+            onclick: (event) => {
+                for (const button of group.children) button.setAttribute('aria-pressed', String(button === event.currentTarget));
+                if (onchange) onchange(key);
+            } }, text));
+    }
+    return group;
+}
+
+// A message from the app: what happened in bold, then what to do next. Kinds: info, ok, warn, error.
+function notice(kind, bold, text = null) {
+    return h('div', { class: `notice ${kind}`, role: kind === 'error' || kind === 'warn' ? 'alert' : 'status' },
+        bold ? h('b', null, bold) : null, bold && text ? ' ' : null, text);
+}
+
+// A status: a color and a mark, never color alone. Kinds: ok (✓), warn (!), bad (×), info (no mark).
+const CHIP_MARKS = { ok: '✓', warn: '!', bad: '×' };
+function chip(kind, text, attrs = {}) {
+    const mark = CHIP_MARKS[kind];
+    return h('span', { ...attrs, class: ['chip', kind, attrs.class].filter(Boolean).join(' ') }, mark ? `${mark} ` : null, text);
+}
+
+// A plain fact, with no color: "28 tags", "121 words", or one of the tagger's tags.
+function tag(text, attrs = {}) {
+    return h('span', { ...attrs, class: ['tag', attrs.class].filter(Boolean).join(' ') }, text);
 }
 
 // replaceChildren that skips null and false and flattens arrays, like h() does,

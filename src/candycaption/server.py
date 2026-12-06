@@ -152,6 +152,14 @@ async def index():
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/styleguide")
+async def styleguide():
+    """The style and layout reference: every part of the screens, drawn in both themes."""
+    html = (STATIC_DIR / "styleguide.html").read_text(encoding="utf-8")
+    html = re.sub(r'(/static/[\w.-]+\.(?:js|css))"', rf'\1?v={static_version()}"', html)
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "page_version": static_version()}

@@ -299,6 +299,10 @@ async def test_the_page_always_loads_its_current_scripts(api):
     assert page.text.count(f"?v={version}") == 12          # eleven scripts and the stylesheet
     script = await api.get("/static/bench.js")
     assert script.headers["cache-control"] == "no-cache" and "hintBox" in script.text
+    # The style and layout reference loads the same stylesheet and helpers as the app.
+    reference = await api.get("/styleguide")
+    assert reference.status_code == 200 and f'/static/style.css?v={version}"' in reference.text
+    assert f'/static/core.js?v={version}"' in reference.text and 'data-theme="dark"' in reference.text
     # Pantry comes before Taste Test, left to right.
     assert page.text.index('data-tab="dataset"') < page.text.index('data-tab="bench"')
 
