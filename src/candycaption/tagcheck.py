@@ -252,7 +252,9 @@ def hand_edit(record: dict[str, Any], action: str, tag: str) -> dict[str, Any]:
 def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str) -> str:
     """Why this image's check no longer matches its tag file or hint, or "" when it still does."""
     reasons = []
-    if [same(t) for t in tags_now] != [same(t) for t in record.get("original") or []]:
+    now = [same(t) for t in tags_now]
+    # The tag file still holds what was checked, or the reviewed list you saved into it.
+    if now != [same(t) for t in record.get("original") or []] and now != [same(t) for t in (record.get("saved") or {}).get("tags") or []]:
         reasons.append("the tag file changed")
     if tidy_hint(hint_now) != tidy_hint(record.get("hint") or ""):
         reasons.append("the hint changed")
@@ -330,6 +332,8 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
             "unplaced": in_order(list(settled.get("unplaced") or []), first),
             "problems": list(settled.get("notes") or []), "check": meta(check), "notes_round": meta(notes_round),
             "changed_by_notes": changed_by_notes, "hand": {k: list(hand.get(k) or []) for k in ("keep", "drop", "add")},
+            "in_file": [same(x) for x in final] == [same(x) for x in tags_now],
+            "saved_at": (record.get("saved") or {}).get("at"),
             "failed": bool(check.get("error")) or not check_settled.get("whole", False),
             "notes_failed": bool(notes_round) and not round_ok(notes_round),
             "stale": out_of_date(record, tags_now, image.get("note") or "")}
@@ -572,6 +576,36 @@ class TagWorkJob:
             await client.close()
             self.in_flight = {}
             self._tell()
+
+
+# -- saving the reviewed tags -------------------------------------------------------------------
+
+def save_tags(project: Project, image_ids: list[int] | None = None) -> dict[str, Any]:
+    """Write each reviewed list into its image's tag file (picture.txt), comma-separated, in reading order.
+
+    This is your own step after the review, so it is the one place a reviewed list reaches a tag file. The old
+    file is kept in the image's history. An image whose check is out of date is left alone: its review was made
+    against another tag file or hint. Returns {"saved", "unchanged", "out_of_date"} (file names for the last).
+    """
+    first = first_tags(project)
+    saved = unchanged = 0
+    stale: list[str] = []
+    for image in project.store.images():
+        record = image.get("tagcheck") or {}
+        if not record.get("check") or (image_ids is not None and image["id"] not in image_ids):
+            continue
+        tags_now = split_tags(project.read_tags(image))
+        if out_of_date(record, tags_now, image.get("note") or ""):
+            stale.append(image["rel"])
+            continue
+        final = final_tags(record, first)
+        if [same(t) for t in final] == [same(t) for t in tags_now] and _join(final) == _join(tags_now):
+            unchanged += 1
+            continue
+        project.write_tags(image, _join(final), "the reviewed tags from Label Maker (Tags) were saved")
+        project.store.update_image(image["id"], tagcheck={**record, "saved": {"tags": final, "at": time.time()}})
+        saved += 1
+    return {"saved": saved, "unchanged": unchanged, "out_of_date": stale}
 
 
 # -- the export ------------------------------------------------------------------------------

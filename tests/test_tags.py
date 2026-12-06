@@ -225,6 +225,33 @@ async def test_checking_again_keeps_the_notes_and_clears_the_rest(settings, tagg
     assert tagcheck.notes_state(again) == "unsent"                 # ready to send to the new check as it is
 
 
+async def test_saving_writes_the_reviewed_tags_into_the_tag_files(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")
+    floof = project.store.image_by_rel("floof (2).png")
+    project.store.update_image(floof["id"], tagcheck=tagcheck.hand_edit({**floof["tagcheck"], "notes": "add slit pupils"}, "out", "apron"))
+    await run(project, settings, "notes")
+    test = project.store.image_by_rel("test.png")
+    project.store.update_image(test["id"], note="Only her horns show.")          # out of date: left alone
+    result = tagcheck.save_tags(project)
+    assert result == {"saved": 1, "unchanged": 1, "out_of_date": ["test.png"]}     # Yas: the file already holds the list
+    assert (tagged / "floof (2).txt").read_text(encoding="utf-8").strip() == "1girl, fox ears, mock_unsure, slit pupils"
+    assert (tagged / "Yas (11).txt").read_text(encoding="utf-8").strip() == "1girl, mermaid, mock_skip"
+    assert (tagged / "test.txt").read_text(encoding="utf-8").strip() == "1girl, horns"
+    history = project.store.history(floof["id"])
+    assert history[0]["kind"] == "tags" and history[0]["old"].startswith("1girl, fox ears, mock_wrong, apron")
+    # The saved file is the review, so the check is not out of date and the image reads as saved.
+    row = next(r for r in tagcheck.review_rows(project) if r["rel"] == "floof (2).png")
+    assert row["stale"] == "" and row["in_file"] and row["saved_at"]
+    assert tagcheck.save_tags(project)["unchanged"] == 2
+    # A hand edit after saving: the list differs from the file again, until it is saved.
+    rec = tagcheck.hand_edit(record(project, "floof (2).png"), "add", "wind lift")
+    project.store.update_image(floof["id"], tagcheck=rec)
+    assert not next(r for r in tagcheck.review_rows(project) if r["rel"] == "floof (2).png")["in_file"]
+    assert tagcheck.save_tags(project, [floof["id"]])["saved"] == 1
+    assert "wind lift" in (tagged / "floof (2).txt").read_text(encoding="utf-8")
+
+
 async def test_cancel_finishes_the_tag_checks_in_flight(settings, tagged, monkeypatch):
     project = open_project(tagged)
     started = []
@@ -308,7 +335,8 @@ def test_label_maker_routes(settings, tagged):
     with TestClient(server.app) as app:
         assert app.post("/api/dataset/open", json={"path": str(tagged)}).status_code == 200
         page = app.get("/api/tags").json()
-        assert page["counts"] == {"images": 4, "tagged": 3, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0}
+        assert page["counts"] == {"images": 4, "tagged": 3, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0,
+                                  "to_save": 0}
         assert page["thinking"] == {"check": True, "notes": True} and [j["id"] for j in page["jars"]][:2] == ["marks", "labels"]
         assert app.put("/api/tags/settings", json={"check": False}).json()["thinking"] == {"check": False, "notes": True}
         assert app.post("/api/tags/adjust").status_code == 409
@@ -331,6 +359,10 @@ def test_label_maker_routes(settings, tagged):
         assert app.get(f"/api/tags/{floof['id']}/request?which=notes").status_code == 404
         untagged = next(i for i in page["images"] if i["rel"] == "untagged.png")
         assert app.post(f"/api/tags/{untagged['id']}/hand", json={"action": "add", "tag": "x"}).status_code == 409
+        assert page["counts"]["to_save"] == 1               # only floof's list differs from its file
+        saved = app.post("/api/tags/save", json={"ids": [floof["id"]]}).json()
+        assert saved["saved"] == 1 and saved["counts"]["to_save"] == 0
+        assert "hair flower" in (tagged / "floof (2).txt").read_text(encoding="utf-8")
         status = app.get("/api/tags/status").json()
         assert status["job"]["state"] == "done" and status["tag_job"]["state"] == "idle"
         assert app.get("/api/trials/status").json()["state"] in ("idle", "done")

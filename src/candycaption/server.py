@@ -1482,7 +1482,8 @@ def tags_payload() -> dict[str, Any]:
                    "to_check": sum(1 for r in rows if r["tags_now"] and (not r["checked"] or r.get("stale"))),
                    "notes_waiting": sum(1 for r in rows if r["checked"] and r["notes_state"] in ("unsent", "changed")),
                    "need_look": sum(1 for r in rows if r["checked"] and (r["failed"] or r["notes_failed"] or r["unplaced"])),
-                   "stale": sum(1 for r in rows if r.get("stale"))},
+                   "stale": sum(1 for r in rows if r.get("stale")),
+                   "to_save": sum(1 for r in rows if r["checked"] and not r.get("stale") and not r.get("in_file"))},
     }
 
 
@@ -1560,6 +1561,16 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
     record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""))
     project().store.update_image(image_id, tagcheck=record)
     return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
+
+
+@app.post("/api/tags/save")
+async def tags_save(body: dict = Body(default={})):
+    """Write the reviewed lists into the tag files: every reviewed image, or only the ones named in "ids"."""
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    result = await asyncio.to_thread(tagcheck.save_tags, project(), ids)
+    return {**result, **(await asyncio.to_thread(tags_payload))}
 
 
 @app.get("/api/tags/{image_id}/request")

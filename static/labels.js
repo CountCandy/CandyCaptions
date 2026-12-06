@@ -42,6 +42,7 @@
             notes_waiting: rows.filter((r) => r.checked && ['unsent', 'changed'].includes(notesState(r))).length,
             with_notes: rows.filter((r) => r.checked && notesState(r) !== 'empty').length,
             need_look: rows.filter(needsLook).length,
+            to_save: rows.filter((r) => r.checked && !r.stale && !r.in_file).length,
         };
     }
     const needsLook = (r) => r.checked && (r.failed || r.notes_failed || (r.unplaced || []).length || r.stale || (r.problems || []).length
@@ -180,13 +181,13 @@
                     onchange: (e) => saveDataset({ tags_trusted: e.target.checked }) })),
             h('div', { class: 'card-foot' },
                 h('button', { class: 'quiet', disabled: busy || !page.counts.tagged || lists.tags_locked,
-                    title: lists.tags_locked ? 'The tag files are locked. Untick the lock to apply the lists.' : 'Rewrites the tag files that do not follow the jars and lists yet. The old tags stay in each image\'s history.',
+                    title: lists.tags_locked ? 'The tag files are locked. Untick the lock to apply the lists.' : 'Takes out what the jars and lists keep out, in every tag file. This does not save your review: that is "Save to the tag files" under the review. The old tags stay in each image\'s history.',
                     onclick: (e) => act(e.target, async () => {
                         const result = await api('/api/tagger/apply', 'POST');
                         toast(result.changed ? `${plural(result.changed, 'tag file')} brought in line. Their tag checks are now out of date.` : 'Every tag file already follows the jars and lists.');
                         await load();
                         refreshAll();
-                    }) }, 'Apply to the tag files now')));
+                    }) }, 'Apply the jars and lists to the tag files')));
     }
 
     async function saveDataset(change) {
@@ -258,7 +259,7 @@
 
     // The send button is made once and only updated after that: a save that lands between pressing and
     // releasing the mouse must not swap the button out from under the click.
-    let sendButton = null, footText = null, footProgress = null;
+    let sendButton = null, saveButton = null, footText = null, footProgress = null;
     function footParts() {
         sendButton = h('button', { onclick: () => act(null, async () => {
             sendButton.disabled = true;
@@ -269,10 +270,11 @@
                 refreshAll();
             } finally { updateFoot(); }
         }) }, 'Review and adjust tags');
+        saveButton = h('button', { class: 'quiet', onclick: () => saveTags(null) }, 'Save to the tag files');
         footText = h('span', { class: 't-help' });
         footProgress = h('div', { class: 'tagrev-progress' });
         updateFoot();
-        return [footProgress, sendButton, footText,
+        return [footProgress, sendButton, saveButton, footText,
             h('span', { class: 'push' },
                 h('a', { href: '/api/tags/export', title: 'Every image\'s tags, the replies, your notes, what they changed and the final lists, for you or another model to read' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
                 h('a', { href: '/api/tags/export?format=json', title: 'The same, with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))];
@@ -284,10 +286,16 @@
         const c = counts(), job = page.job || {};
         const running = job.state === 'running';
         sendButton.disabled = running || !c.notes_waiting;
+        // One main button: sending tag notes while there are some, then saving the reviewed tags.
+        sendButton.className = c.notes_waiting || !c.to_save ? '' : 'quiet';
+        saveButton.className = c.notes_waiting || !c.to_save ? 'quiet' : '';
+        saveButton.disabled = running || !c.to_save;
+        saveButton.textContent = c.to_save ? `Save to the tag files (${c.to_save})` : 'Save to the tag files';
         footText.textContent = running ? (job.stopping ? 'Stopping after the ones in flight…' : '')
             : c.notes_waiting ? `${plural(c.notes_waiting, 'image')} with new tag notes. Each goes to that image's own chat; the rest stay as they are.`
-                : job.kind === 'notes' && job.message ? job.message
-                    : 'Write tag notes under an image\'s hint, then press this to send them all at once.';
+                : c.to_save ? `${plural(c.to_save, 'reviewed list')} not in the tag files yet.`
+                    : job.kind === 'notes' && job.message ? job.message
+                        : 'Write tag notes under an image\'s hint, then press "Review and adjust tags" to send them all at once.';
         if (!running) { footProgress.replaceChildren(); footProgress.hidden = true; return; }
         footProgress.hidden = false;
         const flying = (job.in_flight || []).map((card) => card.rel).join(', ');
@@ -324,6 +332,21 @@
         drawList(false);
         updateFoot();
         if (filterSlot) filterSlot.replaceChildren(filterBar());
+    }
+
+    // Write reviewed lists into the tag files: all of them, or one image's.
+    function saveTags(ids) {
+        return act(null, async () => {
+            const n = ids ? ids.length : counts().to_save;
+            const locked = page.lists.tags_locked ? ' Your tag files are locked against automatic changes; saving your review is your own step, so it writes them anyway.' : '';
+            if (!ids && !confirm(`Write the reviewed tags of ${plural(n, 'image')} into ${n === 1 ? 'its tag file' : 'their tag files'} (picture.txt)? Each old tag file stays in that image's history.${locked}`)) return;
+            const result = await api('/api/tags/save', 'POST', ids ? { ids } : {});
+            const { saved, unchanged, out_of_date: stale } = result;
+            page = result;
+            refreshAll();
+            toast(`${plural(saved, 'tag file')} saved` + (unchanged ? `, ${unchanged} already up to date` : '')
+                + (stale.length ? `. Left alone because they are out of date: ${stale.join(', ')}. Check those again first.` : '.'), stale.length > 0);
+        });
     }
 
     function hand(id, action, tag) {
@@ -387,6 +410,8 @@
         if (row.stale) out.push(chip('warn', 'out of date'));
         if (row.notes_state === 'unsent') out.push(chip('info', 'notes not sent'));
         if (row.notes_state === 'changed') out.push(chip('info', 'notes changed'));
+        if (!row.stale) out.push(row.in_file ? tag('in the tag file', { title: row.saved_at ? `Saved ${new Date(row.saved_at * 1000).toLocaleString()}` : 'The tag file already holds this list.' })
+            : chip('info', 'not saved yet', { title: 'The tag file still holds the old list. Save to write this one into it.' }));
         out.push(tag(plural(row.final.length, 'tag')));
         return out;
     }
@@ -417,7 +442,8 @@
             h('img', { class: 'tagrev-pic', src: thumbUrl(row.id), loading: 'lazy', alt: row.rel, title: 'Click to see the image at full size', onclick: () => viewImage(row.id, row.rel), ...pictureSize(row.id) }),
             h('div', { class: 'tagrev-body' },
                 h('div', { class: 'tagrev-head' }, h('b', null, row.rel), h('div', { class: 'chips' }, statusChips(row))),
-                h('div', { class: 'row tagrev-meta' }, roundMeta(row, 'check'), roundMeta(row, 'notes')),
+                h('div', { class: 'row tagrev-meta' }, roundMeta(row, 'check'), roundMeta(row, 'notes'),
+                    row.checked && !row.stale && !row.in_file ? h('button', { class: 'ghost small', title: 'Write this image\'s reviewed tags into its tag file', onclick: () => saveTags([row.id]) }, 'Save to tag file') : null),
                 hintBox(row.id, row.note, () => refreshSoon(), { class: 'tagrev-hint', 'data-focus': `hint-${row.id}` }),
                 row.checked ? fieldsView(row)
                     : h('div', null, h('p', { class: 't-help', style: 'margin-bottom:8px' }, row.tags_now.length ? 'Not checked yet. Its tag file:' : 'No tag file yet. Tag the images first.'),
