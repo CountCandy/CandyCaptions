@@ -44,6 +44,9 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
             recipe = get_recipe(str(recipe_id))
         except RecipeError:
             raise TrialError("One of the chosen recipes is gone. Pick the recipes again.")
+        if recipe.get("step", "caption") != "caption":
+            raise TrialError(f"\"{recipe['name']}\" is a tag-check recipe. Taste Test (Test bench) compares caption recipes; "
+                             "the tag check is run in Label Maker (Tags).")
         if (why := ready(recipe)):
             raise TrialError(why)
         arms.append(copy.deepcopy(recipe))
@@ -88,14 +91,18 @@ TEXT_TAIL = 2000          # characters of a request's live text and thinking sen
 
 def image_tags(project: Project, image: dict[str, Any], source: str) -> tuple[str, str]:
     """(the tags to send, where they came from). With "reviewed", an image whose tags were checked in Label Maker
-    (Tags) sends its reviewed list; one that was not checked sends its tag file, and says so."""
+    (Tags) sends its reviewed list; one that was not checked sends its tag file, and says so.
+
+    The trigger word is never sent: it is a made-up word that tells the model nothing about the picture."""
+    held = tagcheck.held_tags(project)
     if source == "reviewed":
         record = image.get("tagcheck") or {}
         if record.get("check"):
             stale = tagcheck.out_of_date(record, split_tags(project.read_tags(image)), image.get("note") or "")
-            return ", ".join(tagcheck.final_tags(record, tagcheck.first_tags(project))), "reviewed" + (f" (out of date: {stale})" if stale else "")
-        return project.read_tags(image), "tag file (not reviewed)"
-    return project.read_tags(image), "tag file"
+            final = tagcheck.final_tags(record, tagcheck.first_tags(project), held)
+            return ", ".join(tagcheck.for_model(final, held)), "reviewed" + (f" (out of date: {stale})" if stale else "")
+        return ", ".join(tagcheck.for_model(split_tags(project.read_tags(image)), held)), "tag file (not reviewed)"
+    return ", ".join(tagcheck.for_model(split_tags(project.read_tags(image)), held)), "tag file"
 
 
 class TrialJob:

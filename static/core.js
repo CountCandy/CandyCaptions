@@ -115,6 +115,13 @@ const App = {
     run: null, tab: null, tabs: {},
 };
 
+// The old field prefills, presets and word lists the old Candy Factory (Run) still reads until build piece 5
+// replaces it. They are no longer edited anywhere: recipes are written in Recipe Box (Prompts).
+App.loadPrefills = async function () {
+    const data = await api('/api/prefills');
+    Object.assign(App, { prefills: data.prefills, presets: data.presets, wordlists: data.wordlists });
+};
+
 async function api(path, method = 'GET', body) {
     const options = { method, headers: {} };
     if (body !== undefined) {

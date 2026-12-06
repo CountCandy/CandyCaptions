@@ -1248,7 +1248,11 @@ def recipes_payload() -> dict[str, Any]:
     settings = load_settings()
     caps = effective_caps(settings)
     sent = set(BACKENDS.get(settings.get("backend"), BACKENDS["other"])["sampling"])
+    proj = state.project
+    kind = proj.store.settings().get("prefill_id") if proj else None
     return {"recipes": [dict(r, not_ready=recipes.ready(r)) for r in recipes.load_recipes()],
+            "kinds": recipes.KINDS, "dataset_kind": kind if kind in recipes.KINDS else None,
+            "tag_recipe": recipes.tag_recipe(proj.store.settings())["id"] if proj else None,
             # Which settings this server is sent, and whether the app can switch thinking for each request.
             "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend"),
             "model_settings": model_settings(settings)}
@@ -1269,6 +1273,13 @@ async def recipes_put(recipe_id: str, body: dict = Body(...)):
 async def recipes_duplicate(recipe_id: str, body: dict = Body(default={})):
     new = recipes.duplicate_recipe(recipe_id, str(body.get("name") or ""))
     return {"id": new["id"], **recipes_payload()}
+
+
+@app.post("/api/recipes/{recipe_id}/default")
+async def recipes_default(recipe_id: str):
+    """Make a recipe the default for its kind of dataset, or the default tag check."""
+    recipes.make_default(recipe_id)
+    return recipes_payload()
 
 
 @app.delete("/api/recipes/{recipe_id}")
@@ -1391,6 +1402,9 @@ def tags_payload() -> dict[str, Any]:
         "jars": [{k: p.get(k) for k in ("id", "name", "why", "tags", "active")} for p in presets_for(load_wordlists(), ds)],
         "lists": {k: ds.get(k) for k in ("trigger", "tags_trigger_first", "tags_first", "tags_never", "tags_drop_general",
                                          "tags_locked", "tags_trusted")},
+        "recipes": [{"id": r["id"], "name": r["name"], "default": r["default"], "edited": bool(r.get("edited"))}
+                    for r in recipes.load_recipes() if r["step"] == "tags"],
+        "recipe": recipes.tag_recipe(ds)["id"],
         "counts": {"images": len(rows), "tagged": sum(1 for r in rows if r["tags_now"]),
                    "checked": sum(1 for r in rows if r["checked"]),
                    "to_check": sum(1 for r in rows if r["tags_now"] and (not r["checked"] or r.get("stale"))),
@@ -1404,6 +1418,15 @@ def tags_payload() -> dict[str, Any]:
 @app.get("/api/tags")
 async def tags_get():
     return await asyncio.to_thread(tags_payload)
+
+
+@app.put("/api/tags/trigger")
+async def tags_trigger(body: dict = Body(...)):
+    """Set the trigger word. With "files", also swap it in the tag files and the tag reviews."""
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    result = await asyncio.to_thread(tagcheck.change_trigger, project(), str(body.get("trigger") or ""), bool(body.get("files")))
+    return {**result, **(await asyncio.to_thread(tags_payload))}
 
 
 @app.put("/api/tags/settings")
@@ -1463,7 +1486,8 @@ async def tags_notes(image_id: int, body: dict = Body(...)):
     image, record = _record(image_id)
     record["notes"] = str(body.get("text") or "").replace("\r\n", "\n").strip()
     project().store.update_image(image_id, tagcheck=record)
-    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
+    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
+                         tagcheck.held_tags(project()))
 
 
 @app.post("/api/tags/{image_id}/hand")
@@ -1472,9 +1496,10 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
     image, record = _record(image_id)
     if not record.get("check"):
         raise fail(409, "Check this image's tags first. Hand edits are made on top of the model's check.")
-    record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""))
+    record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""), tagcheck.held_tags(project()))
     project().store.update_image(image_id, tagcheck=record)
-    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
+    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
+                         tagcheck.held_tags(project()))
 
 
 @app.post("/api/tags/save")

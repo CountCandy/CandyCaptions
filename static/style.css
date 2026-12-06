@@ -627,6 +627,9 @@ tr.taste-row-on td { background: var(--input-bg); }
 .recipe-list button { justify-content: space-between; width: 100%; text-align: left; }
 .recipe-list button[aria-current="true"] { background: var(--input-bg-focus); border-color: var(--accent); }
 .recipe-list .recipe-name { overflow: hidden; text-overflow: ellipsis; }
+.recipe-list .recipe-marks { display: flex; gap: var(--s1); align-items: center; flex-shrink: 0; }
+.recipe-group + .recipe-group { margin-top: var(--s4); }
+.recipe-group > h3 { margin-bottom: var(--s2); }
 .recipe-system { min-height: 360px; font-size: var(--text-sm); line-height: 1.5; }
 /* A wide table scrolls inside its card instead of widening the page */
 .table-wrap { overflow-x: auto; }

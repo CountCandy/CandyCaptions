@@ -90,7 +90,7 @@ what your server supports.
 | Taste Test | 5 · Test bench | Run recipes side by side on the same images, tags and seeds, and export each test for scoring. Pin images to the Sampler Box to test on a few. |
 | Candy Factory | 6 · Run | The old batch run: start, pause, resume and stop it, and watch it live. |
 | Sorting Table | 7 · Review | The doubtful captions with the field in doubt named. Fix them by hand or by talking to the model. All caption editing is here, including find and replace. |
-| Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking. "Test in Taste Test" ticks one there. The old field prefills are under "Old prefills" until the old run is replaced. |
+| Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The word lists (the Leave-Out Jars' tags and the tag map) are at the bottom. |
 
 Lists are in file-name order everywhere, with numbers read as numbers, so `ta (2)` comes before `ta (16)`.
 Click any picture to see it large.
@@ -147,7 +147,10 @@ with them.
 
 ### Trigger words: the tag files and the descriptions
 
-The two files get their trigger words separately, both set in the recipe card (Taste Test or Candy Factory).
+The two files get their trigger words separately. The trigger word is set in Label Maker (Tags), under
+"This dataset's own lists" (the old Candy Factory card shows it too). Changing it there can change it in every
+tag file and every tag review at once. It is never sent to the model in the new design: not in the tag check,
+where the model kept removing it, and not in the caption step.
 
 - **Trigger word** is the made-up word itself, such as `KountKandy`. The Label Maker puts it first in every
   tag file. The Character and Concept recipes also use it to name the subject. The Style recipe does not
@@ -185,7 +188,7 @@ Tags come from the tagger, descriptions from the model, and each is used to chec
 Tag files that were made before confidence was recorded, or by another tagger, have no percentages. In the
 Label Maker, choose **Do not change any tags; only record how sure the tagger is** to add them without
 touching a single tag file. Which tags sort under which field is an editable list (Recipe Box, at the
-bottom, under `tag_groups`).
+bottom, under Word lists).
 
 Once you have been through the tags, tick **I have checked the tags** on the Label Maker card. The model is
 then told the tags were checked by a person and that everything they name belongs in the description; the

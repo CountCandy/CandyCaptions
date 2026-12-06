@@ -1,21 +1,30 @@
-// Recipe Box (Prompts): the recipes, one per version of the prompts. A recipe holds the system prompt, the
-// message sent with each image, the lines that add the tags and the hint, and thinking. The model settings
-// live in Candy Shop (Connect). "Test in Taste Test" ticks a recipe there, so it can be run against the others.
-// Until build piece 6, the old field prefills are here too, behind the "Old prefills" switch.
+// Recipe Box (Prompts): the recipes, one per version of the prompts. A caption recipe holds the system prompt, the
+// message sent with each image, the lines that add the tags and the hint, and thinking; it is for one kind of
+// dataset (Style, Character, Concept) or any kind, and each kind has a default. A tag-check recipe holds the
+// tag check's prompts; Label Maker (Tags) picks which one a dataset uses. The model settings live in Candy Shop
+// (Connect). "Test in Taste Test" ticks a caption recipe there, so it can be run against the others.
 
 (function () {
     const panel = $('#panel-recipes');
-    let view = localStorage.getItem('recipeBoxView') === 'old' ? 'old' : 'prompts';
-    let book = { recipes: [], sent: [], thinking_control: null, model_settings: {} };
+    let book = { recipes: [], sent: [], thinking_control: null, model_settings: {}, kinds: {}, dataset_kind: null, tag_recipe: null };
     let openId = null;
     let draft = null;          // the open recipe as you are changing it
     let dirty = false;
 
     const recipe = (id) => book.recipes.find((r) => r.id === id);
+    const GROUPS = [
+        ['tags', 'Tag check', 'used in Label Maker (Tags)'],
+        ['style', 'Style', 'for a style LoRA'],
+        ['character', 'Character', 'for a character LoRA'],
+        ['concept', 'Concept', 'for a concept LoRA'],
+        ['', 'Any kind', 'tested prompts and the bar to beat'],
+    ];
+    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.kind || '');
+    const kindName = (key) => (GROUPS.find(([k]) => k === key) || [])[1] || 'Any kind';
 
     async function load() {
         book = await api('/api/recipes');
-        if (!recipe(openId)) openId = book.recipes[0] ? book.recipes[0].id : null;
+        if (!recipe(openId)) openId = (book.recipes.find((r) => r.default && groupOf(r) === book.dataset_kind) || book.recipes[0] || {}).id || null;
         if (!dirty || !draft || draft.id !== openId) startDraft();
     }
 
@@ -31,15 +40,29 @@
         return confirm(`Your changes to "${recipe(openId).name}" are not saved. Leave them?`);
     }
 
+    function listItem(r) {
+        const marks = [];
+        if (r.default) marks.push(chip('ok', 'default'));
+        if (r.not_ready) marks.push(chip('warn', 'not ready'));
+        else if (r.step === 'caption') marks.push(h('span', { class: 't-meta' }, r.thinking.caption ? 'thinking on' : 'thinking off'));
+        return h('button', {
+            class: 'quiet', role: 'listitem', 'aria-current': r.id === openId ? 'true' : null,
+            onclick: () => { if (r.id === openId || !leave()) return; openId = r.id; startDraft(); render(); },
+        }, h('span', { class: 'recipe-name' }, r.name, r.edited ? h('span', { class: 't-meta' }, ' · edited') : null), h('span', { class: 'recipe-marks' }, marks));
+    }
+
     function listCard() {
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Recipes', h('span', { class: 't-plain' }, 'one per version of the prompts'))),
-            h('div', { class: 'recipe-list', role: 'list' }, book.recipes.map((r) => h('button', {
-                class: 'quiet', role: 'listitem', 'aria-current': r.id === openId ? 'true' : null,
-                onclick: () => { if (r.id === openId || !leave()) return; openId = r.id; startDraft(); render(); },
-            }, h('span', { class: 'recipe-name' }, r.locked ? '🔒 ' : '', r.name),
-                r.not_ready ? chip('warn', 'not ready') : h('span', { class: 't-meta' }, r.thinking.caption ? 'thinking on' : 'thinking off')))),
-            h('p', { class: 't-help', style: 'margin-top:12px' }, 'A locked recipe keeps its results comparable: duplicate it to try a change.'));
+            GROUPS.map(([key, name, plain]) => {
+                const items = book.recipes.filter((r) => groupOf(r) === key);
+                if (!items.length) return null;
+                const here = key && key === book.dataset_kind ? ' · this dataset' : '';
+                return h('div', { class: 'recipe-group' },
+                    h('h3', null, name, h('span', { class: 't-plain' }, plain + here)),
+                    h('div', { class: 'recipe-list', role: 'list' }, items.map(listItem)));
+            }),
+            h('p', { class: 't-help', style: 'margin-top:12px' }, 'Every recipe can be changed. Tests already run keep their own copy of the recipe, so an edit never changes an old result. Reset puts a built-in recipe back as it came.'));
     }
 
     function settingsLine() {
@@ -53,44 +76,83 @@
             h('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('connect'); } }, 'Change them in Candy Shop (Connect)'), '.');
     }
 
+    // The buttons that send a recipe somewhere: Taste Test for a caption recipe, Label Maker for a tag check.
+    function useButton(r) {
+        if (r.step === 'tags') {
+            const inUse = book.tag_recipe === r.id;
+            return h('button', { class: 'quiet', disabled: inUse || !App.dataset.open,
+                title: !App.dataset.open ? 'Open a folder in Pantry (Images) first' : inUse ? 'This dataset\'s tag check already uses it' : 'The tag check of this dataset uses this recipe from now on',
+                onclick: (e) => act(e.target, async () => {
+                    if (!leave()) return;
+                    dirty = false;
+                    startDraft();
+                    await api('/api/dataset/settings', 'PUT', { tag_recipe: r.id });
+                    toast(`The tag check in Label Maker (Tags) now uses "${r.name}".`);
+                    showTab('labels');
+                }) }, inUse ? 'Used in Label Maker' : 'Use in Label Maker');
+        }
+        return h('button', { class: 'quiet', disabled: !!r.not_ready, title: r.not_ready || 'Tick this recipe in Taste Test (Test bench), next to the ones already ticked, to compare them',
+            onclick: () => { if (!leave()) return; dirty = false; startDraft(); App.tabs.bench.useRecipe(r.id); toast(`"${r.name}" is ticked in Taste Test (Test bench).`); } }, 'Test in Taste Test');
+    }
+
+    function defaultButton(r) {
+        const key = groupOf(r);
+        if (!key) return null;
+        const what = key === 'tags' ? 'the default tag check' : `the default for ${kindName(key)}`;
+        return h('button', { class: 'quiet', disabled: r.default || dirty,
+            title: r.default ? `This is ${what}.` : dirty ? 'Save your changes first.' : `Make this ${what}. ${key === 'tags' ? 'A dataset that has not picked a tag check uses it.' : `Candy Factory (Run) will use it for ${kindName(key)} datasets from build piece 5.`}`,
+            onclick: (e) => act(e.target, async () => {
+                book = await api(`/api/recipes/${r.id}/default`, 'POST');
+                toast(`"${r.name}" is now ${what}.`);
+                render();
+            }) }, r.default ? 'Default' : 'Make default');
+    }
+
     function editorCard() {
         const r = recipe(openId);
         if (!r || !draft) return h('div', { class: 'card' }, h('p', { class: 't-help' }, 'No recipes.'));
-        const locked = r.locked;
+        const tags = r.step === 'tags';
         let saveButton = null;
         const changed = () => { dirty = true; if (saveButton) saveButton.disabled = false; };
-        const box = (key, rows, attrs = {}) => h('textarea', { rows, value: draft[key] || '', readonly: locked, ...attrs,
+        const box = (key, rows, attrs = {}) => h('textarea', { rows, value: draft[key] || '', ...attrs,
             oninput: (e) => { draft[key] = e.target.value; changed(); } });
-        saveButton = locked ? null : h('button', { disabled: !dirty, onclick: (e) => act(e.target, async () => {
+        saveButton = h('button', { disabled: !dirty, onclick: (e) => act(e.target, async () => {
             book = await api(`/api/recipes/${r.id}`, 'PUT', draft);
             dirty = false;
             startDraft();
             toast(`Saved "${recipe(openId).name}".`);
             render();
         }) }, 'Save recipe');
-        const kind = r.locked ? 'built in, locked' : r.builtin ? 'built in' : 'yours';
+        const who = r.builtin ? (r.edited ? 'built in, edited' : 'built in') : 'yours';
+        const kindSelect = h('select', { onchange: (e) => { draft.kind = e.target.value; changed(); } },
+            GROUPS.filter(([key]) => key !== 'tags').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, kind))),
+            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${tags ? 'tag check' : 'caption'}, ${who}`))),
             h('p', { class: 't-help' }, r.about || 'Your own recipe.'),
             r.not_ready ? notice('warn', 'Not ready to test yet.', r.not_ready) : null,
-            r.builtin ? null : field('Name', h('input', { type: 'text', value: draft.name, oninput: (e) => { draft.name = e.target.value; changed(); } })),
+            h('div', { class: 'fields' },
+                r.builtin ? null : field('Name', h('input', { type: 'text', value: draft.name, oninput: (e) => { draft.name = e.target.value; changed(); } })),
+                tags ? null : field('Kind of dataset', kindSelect, { help: 'Which group it is listed in, and which default it can be.' })),
             field('System prompt', box('system', 18, { class: 'recipe-system' }), {
                 plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model',
-                help: locked ? 'Read-only: you can read and copy it, and duplicate the recipe to change it.' : null }),
-            field('Request', box('request', 3), { plain: 'the message sent with the image' }),
+                help: tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
+            field('Request', box('request', tags ? 2 : 3), { plain: 'the message sent with the image',
+                help: tags ? 'Optional. Sent before the tags. Prompt C sends none.' : null }),
             h('div', { class: 'fields' },
-                field('Tags line', box('tags_line', 2), { help: 'Added when the image has tags; {tags} is the list. Empty sends no tags.' }),
-                field('Hint line', box('note_line', 2), { help: 'Added when hints are on and the image has one; {note} is the hint.' })),
-            choice('checkbox', 'Thinking on for the caption', { checked: !!draft.thinking.caption, disabled: locked,
-                help: 'Slower; it settles conflicts between a tag and a hint.',
-                onchange: (e) => { draft.thinking.caption = e.target.checked; changed(); } }),
-            book.thinking_control ? null : notice('warn', 'The app cannot switch thinking for each request on this server yet.',
-                'Click "Test connection" in Candy Shop (Connect) with the model loaded. Until then the model thinks or not as the server is set.'),
+                field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),
+                field('Hint line', box('note_line', 2), { help: tags ? 'Added when the image has a hint; {note} is the hint.' : 'Added when hints are on and the image has one; {note} is the hint.' })),
+            tags
+                ? h('p', { class: 't-help' }, 'Thinking for the tag check and for tag notes is switched in Label Maker (Tags).')
+                : choice('checkbox', 'Thinking on for the caption', { checked: !!draft.thinking.caption,
+                    help: 'Slower; it settles conflicts between a tag and a hint.',
+                    onchange: (e) => { draft.thinking.caption = e.target.checked; changed(); } }),
+            !tags && !book.thinking_control ? notice('warn', 'The app cannot switch thinking for each request on this server yet.',
+                'Click "Test connection" in Candy Shop (Connect) with the model loaded. Until then the model thinks or not as the server is set.') : null,
             settingsLine(),
             h('div', { class: 'card-foot' },
                 saveButton,
-                h('button', { class: 'quiet', disabled: !!r.not_ready, title: r.not_ready || 'Tick this recipe in Taste Test (Test bench), next to the ones already ticked, to compare them',
-                    onclick: () => { if (!leave()) return; dirty = false; startDraft(); App.tabs.bench.useRecipe(r.id); toast(`"${r.name}" is ticked in Taste Test (Test bench).`); } }, 'Test in Taste Test'),
+                useButton(r),
+                defaultButton(r),
                 h('button', { class: 'quiet', title: 'Make a copy you can change. Each version keeps its own results.', onclick: (e) => act(e.target, async () => {
                     if (!leave()) return;
                     const name = prompt('Name the copy, such as "v3: shorter style rule"', `${r.name} (copy)`);
@@ -101,8 +163,8 @@
                     startDraft();
                     render();
                 }) }, 'Duplicate'),
-                locked ? null : h('span', { class: 'push' }, h('button', { class: 'danger', onclick: (e) => act(e.target, async () => {
-                    if (!confirm(r.builtin ? `Put "${r.name}" back as it came? Your pasted text is removed.` : `Delete "${r.name}"? Tests already run with it keep their own copy.`)) return;
+                r.builtin && !r.edited ? null : h('span', { class: 'push' }, h('button', { class: 'danger', onclick: (e) => act(e.target, async () => {
+                    if (!confirm(r.builtin ? `Put "${r.name}" back as it came? Your changes to it are removed${r.id === 'old-baseline' ? ', and so is your pasted prompt writer' : ''}.` : `Delete "${r.name}"? Tests already run with it keep their own copy.`)) return;
                     book = await api(`/api/recipes/${r.id}`, 'DELETE');
                     openId = r.builtin ? r.id : (book.recipes[0] || {}).id;
                     startDraft();
@@ -110,31 +172,40 @@
                 }) }, r.builtin ? 'Reset' : 'Delete'))));
     }
 
-    function switcher() {
-        return h('div', { style: 'margin-bottom:24px' }, segmented([['prompts', 'Prompts'], ['old', 'Old prefills (old Candy Factory)']], view, (value) => {
-            if (value === view) return;
-            if (view === 'prompts' && !leave()) { render(); return; }
-            view = value;
-            localStorage.setItem('recipeBoxView', value);
-            App.tabs.recipes.show();
-        }, { label: 'What to show' }));
+    // The word lists: the Leave-Out Jars' own tags, which tags are checked against which field, and the words
+    // the old run compares. Kept here, below the recipes, as one block of JSON.
+    function wordlistCard() {
+        const area = h('textarea', { class: 'mono', rows: 16, spellcheck: 'false', 'aria-label': 'Word lists, as JSON' }, JSON.stringify(App.wordlists, null, 2));
+        return h('details', { class: 'card', style: 'margin-top:24px' },
+            h('summary', null, 'Word lists: the Leave-Out Jars\' tags and the tag map'),
+            h('p', { class: 't-help', style: 'margin:12px 0 8px' },
+                '"leave_out" holds the tags of each Leave-Out Jar in Label Maker (Tags). "tag_map" says which tags are checked against which field, and "categories" which words count as different facts; the old Candy Factory (Run) uses those two.'),
+            area,
+            h('div', { class: 'card-foot' },
+                h('button', { onclick: (e) => act(e.target, async () => {
+                    let parsed;
+                    try { parsed = JSON.parse(area.value); } catch (err) { throw new Error(`That is not valid JSON: ${err.message}`); }
+                    App.wordlists = (await api('/api/wordlists', 'PUT', { wordlists: parsed })).wordlists;
+                    toast('Word lists saved.');
+                }) }, 'Save word lists'),
+                h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => {
+                    if (!confirm('Put the word lists back as they came? Your changes to them are removed.')) return;
+                    App.wordlists = (await api('/api/wordlists', 'PUT', { reset: true })).wordlists;
+                    area.value = JSON.stringify(App.wordlists, null, 2);
+                    toast('Word lists put back as they came.');
+                }) }, 'Reset')));
     }
 
     function render() {
-        if (view === 'old') {
-            panel.replaceChildren(switcher(), App.tabs.prefillsOld.host);
-            return;
-        }
-        panel.replaceChildren(switcher(), h('div', { class: 'cols side-left' }, h('div', null, listCard()), h('div', null, editorCard())));
+        panel.replaceChildren(h('div', { class: 'cols side-left' }, h('div', null, listCard()), h('div', null, editorCard())), wordlistCard());
     }
 
     App.tabs.recipes = {
         show: () => act(null, async () => {
-            if (view === 'old') { render(); await App.tabs.prefillsOld.show(); return; }
-            await load();
+            await Promise.all([load(), App.wordlists ? null : App.loadPrefills()]);
             render();
         }),
-        // From the old Candy Factory (Run): its recipe link opens the old prefills here.
-        openOld: () => { view = 'old'; localStorage.setItem('recipeBoxView', 'old'); showTab('recipes'); },
+        // Open one recipe, such as the tag check Label Maker (Tags) uses.
+        open: (id) => { if (dirty && id !== openId && !leave()) return; openId = id; dirty = false; draft = null; showTab('recipes'); },
     };
 })();

@@ -43,6 +43,8 @@ DEFAULT_DATASET: dict[str, Any] = {
     # Leave-Out Jars (leave-out presets) ticked or unticked for this dataset: {preset id: true or false}. A jar
     # not listed here is ticked or not as wordlists.py starts it.
     "leave_out": {},
+    # Label Maker (Tags): which tag-check recipe from Recipe Box (Prompts) the tag check uses. Empty: the default.
+    "tag_recipe": "",
     # The captioner is told the tags were checked by a person and can be relied on.
     "tags_trusted": False,
     # Words the code puts at the start of every description, as one sentence. The model never writes them.

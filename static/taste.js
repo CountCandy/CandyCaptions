@@ -75,9 +75,11 @@
         const total = picked.arms.size * set.length * seeds.length * modes;
         const pinned = page.images.filter((i) => i.pinned).length;
         const busy = running();
-        const arms = book.recipes.map((r) => choice('checkbox', r.name, {
+        const kindName = { style: 'Style', character: 'Character', concept: 'Concept' };
+        const arms = book.recipes.filter((r) => r.step !== 'tags').map((r) => choice('checkbox', r.name, {
             checked: picked.arms.has(r.id), disabled: !!r.not_ready || busy, title: r.not_ready || r.about || '',
-            help: r.not_ready ? 'Not ready: paste your prompt writer in Recipe Box (Prompts).' : (r.thinking.caption ? 'thinking on' : 'thinking off'),
+            help: r.not_ready ? 'Not ready yet: open it in Recipe Box (Prompts) to see why.'
+                : [kindName[r.kind] ? `${kindName[r.kind]}${r.default ? ' default' : ''}` : null, r.thinking.caption ? 'thinking on' : 'thinking off'].filter(Boolean).join(' · '),
             onchange: (e) => { if (e.target.checked) picked.arms.add(r.id); else picked.arms.delete(r.id); renderLeft(); } }));
         const go = h('button', { disabled: busy || !total, onclick: (e) => act(e.target, async () => {
             live.clear();

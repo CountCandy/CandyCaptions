@@ -35,8 +35,11 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - Nothing the model decides touches a tag file until the owner has reviewed it.
 - Nothing true is deleted on one model's say-so. A tag the model did not place is kept and shown.
 - No automatic step goes round twice. A step that fails on an image marks the image; it is not retried in a loop.
-- A recipe is data: the prompts, the settings and thinking per step. A test result is tied to the exact
-  recipe it ran with, and the exact request is always available.
+- A recipe is data: the prompts, the settings and thinking per step. Caption recipes are for one kind of dataset
+  (Style, Character, Concept) or any kind; tag-check recipes are picked in Label Maker. Built-in prompt text lives in
+  `prompts/`.
+  A test result is tied to the exact recipe it ran with, and the exact request is always available.
+- The trigger word is never sent to the model, and the tag check always keeps it.
 - A sampling setting the backend ignores (`backends.py`) is never sent and is grayed out in the UI.
   LM Studio's chat endpoint does not list Min P, so it is not sent there; the owner sets it in LM Studio.
 - Tests and recipes write nothing into the dataset folder. The app's own data lives in its data folder.
