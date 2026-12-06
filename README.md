@@ -88,7 +88,7 @@ what your server supports.
 | Flavor Profile | 3 · Style check | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
 | Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. |
 | Taste Test | 5 · Test bench | Run recipes side by side on the same images, tags and seeds, and export each test for scoring. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
-| Candy Factory | 6 · Run | The old batch run: start, pause, resume and stop it, and watch it live. |
+| Candy Factory | 6 · Run | The whole folder, step after step: where the hints, tags, tag check and your review stand; the tag check started from here; then the captions, one request per image with the reviewed tags and hint, with pause, resume and cancel. Captions are kept in the app and flagged by the code checks; saving them to `_nl.txt` comes with piece 4. |
 | Sorting Table | 7 · Review | The doubtful captions with the field in doubt named. Fix them by hand or by talking to the model. All caption editing is here, including find and replace. |
 | Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The word lists (the Leave-Out Jars' tags and the tag map) are at the bottom. |
 
@@ -404,6 +404,7 @@ src/candycaption/
 ├── recipes.py      the recipes: prompts and thinking, and the model settings
 ├── capstep.py      the caption step: one request with the image, its tags and its hint
 ├── trials.py       Taste Test: recipe tests run side by side, and their export
+├── factory.py      Candy Factory (Run): the caption step over the whole folder
 ├── tagcheck.py     Label Maker (Tags): the tag check, tag notes, the review and saving it
 ├── checks.py       the code checks: banned words, hedges, a body part's own left or right (flags only)
 ├── filters.py      review filters with AND, OR, NOT

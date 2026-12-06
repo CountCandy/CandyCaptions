@@ -182,23 +182,6 @@
                 : h('p', { class: 't-help' }, 'No tests yet. Each test is kept here with the exact recipes and model settings it ran with.'));
     }
 
-    // The caption with each sentence the code checks flagged marked, and what tripped it on hover.
-    const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right' };
-    function flagged(caption, flags) {
-        const out = [];
-        let at = 0;
-        for (const flag of flags) {
-            const start = caption.indexOf(flag.sentence, at);
-            if (start < 0) continue;
-            out.push(caption.slice(at, start));
-            const why = flag.kinds.map((kind) => `${CHECK_NAMES[kind]}: ${flag.found[kind].join(', ')}`).join('; ');
-            out.push(h('mark', { title: why }, flag.sentence));
-            at = start + flag.sentence.length;
-        }
-        out.push(caption.slice(at));
-        return out;
-    }
-
     function resultCell(result, title) {
         const meta = [`seed ${result.seed}`, `${result.words} words`, `${result.seconds} s`, result.thought ? 'thinking seen' : 'no thinking seen'];
         return h('div', { class: 'taste-result' + (result.error && !result.caption ? ' failed' : '') },
@@ -208,7 +191,7 @@
                 h('span', null,
                     result.same_text ? chip('warn', 'same text for every seed', { title: 'Both seeds gave word-for-word the same caption. Either the seed did not reach the model, or the answer is very settled.' }) : null,
                     h('button', { class: 'ghost small', onclick: () => requestOverlay(title, result.request || {}, result.message || '') }, 'Request'))),
-            result.caption ? h('p', null, flagged(result.caption, result.flags || [])) : null,
+            result.caption ? h('p', null, markFlags(result.caption, result.flags || [])) : null,
             (result.flags || []).length ? h('p', { class: 't-help taste-flags' }, chip('warn', 'code checks'), ' ', result.flag_line, '. Flags only: the caption is as the model wrote it.') : null,
             result.error ? notice('error', result.error) : null,
             result.partial ? h('details', null, h('summary', { class: 'hint' }, 'What it had written when it was stopped'), h('p', { class: 'hint' }, result.partial)) : null,

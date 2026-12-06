@@ -282,6 +282,8 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             # The new caption step: one paragraph, different for each seed, that shows what the request held.
             if "mock_loop" in lower:
                 return 200, "The same sentence comes around again. " * 60, {}
+            if "mock_error" in lower:
+                return 500, "mock server error", {}
             tags_line = re.search(r"(?:^Tags|following tags): (.*)$", text, re.M)
             count = len([t for t in tags_line.group(1).split(",") if t.strip()]) if tags_line else 0
             hint = re.search(r"^Note from the owner: (.*)$", text, re.M)

@@ -115,6 +115,39 @@ const App = {
     run: null, tab: null, tabs: {},
 };
 
+// A caption with each sentence the code checks flagged marked, and what tripped it on hover. The checks only
+// flag: the caption is shown exactly as the model wrote it.
+const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right' };
+function markFlags(caption, flags) {
+    const out = [];
+    let at = 0;
+    for (const flag of flags || []) {
+        const start = caption.indexOf(flag.sentence, at);
+        if (start < 0) continue;
+        out.push(caption.slice(at, start));
+        out.push(h('mark', { title: flag.kinds.map((kind) => `${CHECK_NAMES[kind]}: ${flag.found[kind].join(', ')}`).join('; ') }, flag.sentence));
+        at = start + flag.sentence.length;
+    }
+    out.push(caption.slice(at));
+    return out;
+}
+
+// This dataset's settings: change some now, and save them a moment later (or at once with flushDatasetSettings).
+let datasetSaveTimer = null;
+async function flushDatasetSettings() {
+    clearTimeout(datasetSaveTimer);
+    datasetSaveTimer = null;
+    if (App.dataset.open) await api('/api/dataset/settings', 'PUT', App.dataset.settings);
+}
+function patchDataset(patch) {
+    const settings = App.dataset.settings;
+    for (const [key, value] of Object.entries(patch)) {
+        if (key === 'sampling') Object.assign(settings.sampling, value); else settings[key] = value;
+    }
+    clearTimeout(datasetSaveTimer);
+    datasetSaveTimer = setTimeout(() => flushDatasetSettings().catch((err) => toast(err.message, true)), 350);
+}
+
 // The old field prefills, presets and word lists the old Candy Factory (Run) still reads until build piece 5
 // replaces it. They are no longer edited anywhere: recipes are written in Recipe Box (Prompts).
 App.loadPrefills = async function () {
@@ -361,7 +394,7 @@ const TAB_INTROS = {
     style: ['Optional, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
     labels: ['Step 3.', ' Tag the images, let the model check each list, then review them all: write tag notes where it went wrong and send them together. No tag file changes on this tab.'],
     bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
-    run: ['Step 5.', ' Caption the whole folder. Each caption is saved next to its image the moment it is written, so pausing or stopping loses nothing.'],
+    run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions. Captions are kept in the app; nothing on this tab writes a file yet.'],
     review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
     recipes: ['The prompts.', ' Each recipe is one version of the prompts and thinking. Write one here, then test it against the others in Taste Test (Test bench).'],
 };

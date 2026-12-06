@@ -160,14 +160,7 @@
                             toast('Added to this dataset\'s extra instructions.');
                             const matches = old.value.trim() ? (await api('/api/rules/matches', 'POST', { word: old.value })).matches : [];
                             result.replaceChildren(matches.length
-                                ? h('div', { class: 'row' }, h('span', null, `${matches.length} image${matches.length === 1 ? '' : 's'} mention "${old.value.trim()}" in their fields.`),
-                                    h('button', {
-                                        class: 'small', onclick: (ev) => act(ev.target, async () => {
-                                            App.run = await api('/api/run/start', 'POST', { image_ids: matches.map((m) => m.id) });
-                                            close();
-                                            showTab('run');
-                                        }),
-                                    }, 'Re-run them'))
+                                ? h('span', { class: 'hint' }, `${matches.length} image${matches.length === 1 ? '' : 's'} mention "${old.value.trim()}" in their fields.`)
                                 : h('span', { class: 'hint' }, old.value.trim() ? 'No other image mentions that word.' : 'Rule added. Give an old word to find images worth re-running.'));
                         }),
                     }, 'Add rule')), result));

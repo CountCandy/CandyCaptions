@@ -41,7 +41,7 @@ from . import tagger
 from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
-from . import recipes, tagcheck, trials
+from . import factory, recipes, tagcheck, trials
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,7 @@ class State:
     auto_run: "AutoRun | None" = None
     trial_job: "trials.TrialJob | None" = None
     tag_work: "tagcheck.TagWorkJob | None" = None
+    factory: "factory.CaptionRun | None" = None
 
 
 state = State()
@@ -103,8 +104,10 @@ async def caption_error(_: Request, exc: CaptionError):
 
 def something_running() -> str | None:
     """Plain words for whatever long job is under way, or None. Only one runs at a time."""
+    if state.factory and state.factory.busy:
+        return "The captions are being written in the Candy Factory (Run) tab."
     if state.runner and state.runner.busy:
-        return "A batch is running in the Candy Factory."
+        return "An old batch is running."
     if state.trial_job and state.trial_job.busy:
         return "A taste test is running."
     if state.style_job and state.style_job.busy:
@@ -475,6 +478,7 @@ async def open_dataset(body: dict = Body(...)):
     state.style_job = None
     state.tag_job = None
     state.tag_work = None
+    state.factory = None
     state.auto_run = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
@@ -1390,6 +1394,118 @@ def trial_or_404(trial_id: int) -> dict[str, Any]:
 def banned_words() -> list[str]:
     """The words the code checks flag in a caption: the ones this dataset's ticked Leave-Out Jars keep out."""
     return leave_out_phrases(load_wordlists(), project().store.settings())
+
+
+# -- Candy Factory (Run): the batch run, step after step (the new design, piece 5) ---------------
+
+@app.exception_handler(factory.FactoryError)
+async def factory_error(_: Request, exc: factory.FactoryError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+def factory_payload() -> dict[str, Any]:
+    """Where every step stands for this dataset, the captions written so far, and the run's progress."""
+    proj, settings = project(), load_settings()
+    ds = proj.store.settings()
+    rows = factory.rows(proj, banned_words())
+    tag_rows = tagcheck.review_rows(proj)
+    recipe = factory.caption_recipe(ds)
+    kind = factory.dataset_kind(ds)
+    written = [r for r in rows if r["caption"]]
+    return {
+        "kind": kind, "kinds": {k: v for k, v in recipes.KINDS.items() if k},
+        "recipe": recipe["id"], "recipe_not_ready": recipes.ready(recipe),
+        "recipes": [{"id": r["id"], "name": r["name"], "kind": r["kind"], "default": r["default"] and r["kind"] == kind,
+                     "not_ready": recipes.ready(r), "thinking": bool(r["thinking"].get("caption"))}
+                    for r in recipes.load_recipes() if r["step"] == "caption"],
+        "images": rows,
+        "job": state.factory.status() if state.factory else {"state": "idle"},
+        "tag_job": state.tag_work.status() if state.tag_work else {"state": "idle"},
+        "tagger_job": state.tag_job.status() if state.tag_job else {"state": "idle"},
+        "model": settings.get("model") or "", "at_once": requests_at_once(settings),
+        "banned": banned_words(),
+        "steps": {
+            "images": len(rows),
+            "hints": sum(1 for r in rows if r["hint"]),
+            "tagged": sum(1 for r in tag_rows if r["tags_now"]),
+            "checked": sum(1 for r in tag_rows if r["checked"] and not r.get("stale")),
+            "to_check": sum(1 for r in tag_rows if r["tags_now"] and (not r["checked"] or r.get("stale"))),
+            "notes_waiting": sum(1 for r in tag_rows if r["checked"] and r["notes_state"] in ("unsent", "changed")),
+            "need_look": sum(1 for r in tag_rows if r["checked"] and (r["failed"] or r["notes_failed"] or r["unplaced"])),
+            "not_saved": sum(1 for r in tag_rows if r["checked"] and not r.get("stale") and not r.get("in_file")),
+            "written": len(written),
+            "failed": sum(1 for r in rows if r["error"] and not r["caption"]),
+            "warned": sum(1 for r in rows if r["error"] and r["caption"]),
+            "stale": sum(1 for r in rows if r["stale"]),
+            "to_write": sum(1 for r in rows if not r["caption"] or r["error"] or r["stale"]),
+            "flagged": sum(1 for r in written if r["flags"]),
+        },
+    }
+
+
+@app.get("/api/factory")
+async def factory_get():
+    return await asyncio.to_thread(factory_payload)
+
+
+@app.get("/api/factory/status")
+async def factory_status():
+    """Only the progress of the caption run, and of the tag check it can start."""
+    return {"job": state.factory.status() if state.factory else {"state": "idle"},
+            "tag_job": state.tag_work.status() if state.tag_work else {"state": "idle"}}
+
+
+@app.put("/api/factory/settings")
+async def factory_settings(body: dict = Body(...)):
+    """The dataset's kind (Style, Character, Concept) and the caption recipe its run uses ("" for the kind's default)."""
+    proj = project()
+    ds = proj.store.settings()
+    if "kind" in body:
+        if body["kind"] not in ("style", "character", "concept"):
+            raise fail(422, "The kind is Style, Character or Concept.")
+        ds["prefill_id"] = body["kind"]
+    if "recipe" in body:
+        chosen = str(body["recipe"] or "")
+        if chosen and not any(r["id"] == chosen and r["step"] == "caption" for r in recipes.load_recipes()):
+            raise fail(422, "That recipe is gone, or it is not a caption recipe.")
+        ds["caption_recipe"] = chosen
+    proj.store.save_settings(ds)
+    return await asyncio.to_thread(factory_payload)
+
+
+@app.post("/api/factory/start")
+async def factory_start(body: dict = Body(default={})):
+    """Write the captions: scope "new" (no caption yet, failed or out of date) or "all"."""
+    proj, settings = project(), load_settings()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new")
+    job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    job.start(images, factory.caption_recipe(proj.store.settings()))
+    state.factory = job
+    return await asyncio.to_thread(factory_payload)
+
+
+@app.post("/api/factory/{action}")
+async def factory_control(action: str):
+    """pause, resume or stop (cancel) the caption run."""
+    job = state.factory
+    if action not in ("pause", "resume", "stop"):
+        raise fail(404, "That is not something the run can do.")
+    if not job or not job.busy:
+        raise fail(409, "No captions are being written right now.")
+    getattr(job, action)()
+    return {"job": job.status()}
+
+
+@app.get("/api/factory/{image_id}/request")
+async def factory_request(image_id: int):
+    """One image's caption request exactly as it was sent, with the model's thinking."""
+    record = image_or_404(image_id).get("captionrun") or {}
+    if not record.get("at"):
+        raise fail(404, "This image has no caption from the run yet.")
+    return {k: record.get(k) for k in ("request", "message", "thinking", "thought", "thinking_asked", "recipe", "tags",
+                                       "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
 
 
 @app.get("/api/trials/{trial_id}")

@@ -630,6 +630,19 @@ tr.taste-row-on td { background: var(--input-bg); }
 .recipe-list .recipe-marks { display: flex; gap: var(--s1); align-items: center; flex-shrink: 0; }
 .recipe-group + .recipe-group { margin-top: var(--s4); }
 .recipe-group > h3 { margin-bottom: var(--s2); }
+/* Candy Factory (Run): the steps, then the captions */
+.factory-step { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--s3); padding: var(--s4) 0; border-top: 1px solid var(--line); }
+.factory-step:first-of-type { border-top: 0; padding-top: 0; }
+.factory-step h3 { margin-bottom: var(--s1); }
+.factory-num { width: 28px; height: 28px; border-radius: var(--r-pill); display: grid; place-items: center; font-size: var(--text-sm); font-weight: 600;
+    background: var(--input-bg); border: 1px solid var(--field-border); color: var(--text-secondary); }
+.factory-actions { margin-top: var(--s2); flex-wrap: wrap; }
+.factory-list { display: grid; gap: 0; }
+.factory-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: var(--s3); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.factory-row:first-child { border-top: 0; }
+.factory-row img { width: 96px; height: 96px; object-fit: cover; border-radius: var(--r-control); cursor: zoom-in; }
+.factory-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.factory-caption { margin: var(--s2) 0; line-height: 1.55; }
 .jar-edit { border-top: 1px solid var(--line); padding: var(--s3) 0; }
 .jar-edit:last-child { padding-bottom: 0; }
 .jar-edit > summary { cursor: pointer; }

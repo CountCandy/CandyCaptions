@@ -259,7 +259,7 @@ async def test_the_page_always_loads_its_current_scripts(api):
     version = (await api.get("/health")).json()["page_version"]
     assert page.headers["cache-control"] == "no-store"
     assert f'/static/core.js?v={version}"' in page.text and f'/static/style.css?v={version}"' in page.text
-    assert page.text.count(f"?v={version}") == 12          # eleven scripts and the stylesheet
+    assert page.text.count(f"?v={version}") == 11          # ten scripts and the stylesheet
     script = await api.get("/static/labels.js")
     assert script.headers["cache-control"] == "no-cache" and "hintBox" in script.text
     assert "bench.js" not in page.text                     # the old test bench is gone

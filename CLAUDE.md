@@ -67,7 +67,8 @@ until build piece 6 removes it, so the app runs at every point. Until then these
   comparisons between captions (`Project.body`) leave it out.
 
 New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`,
-`tagcheck.py`, `checks.py`).
+`tagcheck.py`, `checks.py`, `factory.py`). The old Candy Factory screen is gone (piece 5); its
+backend (`runner.py`, the autopilot) stays until piece 6.
 
 ## Frontend
 
