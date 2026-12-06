@@ -24,7 +24,7 @@ from .config import model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import RecipeError, get_recipe, ready, split_tags, user_text
-from . import tagcheck
+from . import checks, tagcheck
 from .store import natural_key
 
 logger = logging.getLogger(__name__)
@@ -301,8 +301,10 @@ async def preview(project: Project, app_settings: dict[str, Any], image: dict[st
 
 # -- reading a finished test -----------------------------------------------
 
-def detail(trial: dict[str, Any]) -> dict[str, Any]:
-    """A test laid out for the page: one block per image, with every arm's captions and the plain warnings."""
+def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, Any]:
+    """A test laid out for the page: one block per image, with every arm's captions, the plain warnings and the
+    code checks' flags (`banned` is the dataset's leave-out words). The flags are worked out when the test is
+    read, so a test saved before the checks existed gets them too."""
     config = trial["config"]
     arms = [{"id": arm["id"], "name": arm["name"], "thinking": bool((arm.get("thinking") or {}).get("caption"))}
             for arm in config["arms"]]
@@ -316,7 +318,10 @@ def detail(trial: dict[str, Any]) -> dict[str, Any]:
         key = f"{'with' if result['hints'] else 'without'}|{result['arm']}"
         block["cells"].setdefault(key, []).append({k: result[k] for k in (
             "seed", "caption", "words", "seconds", "thought", "thinking", "error", "shown") if k in result} | {
-            "partial": result.get("partial", ""), "request": result.get("request"), "message": result.get("message", "")})
+            "partial": result.get("partial", ""), "request": result.get("request"), "message": result.get("message", ""),
+            "flags": checks.check(result.get("caption") or "", banned)})
+        cell = block["cells"][key][-1]
+        cell["flag_line"] = checks.summary(cell["flags"]) if cell["flags"] else ""
     same_text = 0
     for block in by_image.values():
         for cell in block["cells"].values():
@@ -338,17 +343,18 @@ def detail(trial: dict[str, Any]) -> dict[str, Any]:
                 "words_low": min((r["words"] for r in mine), default=0), "words_high": max((r["words"] for r in mine), default=0),
                 "seconds": round(sum(r["seconds"] for r in asked) / len(asked), 1) if asked else 0,
                 "thought": sum(1 for r in asked if r["thought"]),
+                "flagged": sum(1 for r in mine if checks.check(r["caption"], banned)),
             })
     return {"id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
             "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"], "arms": arms,
             "thinking_control": config.get("thinking_control"),
             "hint_modes": ["with" if h else "without" for h in HINT_MODES[config["hints"]]],
             "images": sorted(by_image.values(), key=lambda block: natural_key(block["rel"])),
-            "summary": summary, "same_text": same_text, "count": len(trial["results"])}
+            "summary": summary, "same_text": same_text, "count": len(trial["results"]), "banned": list(banned or [])}
 
 
-def export_json(trial: dict[str, Any]) -> dict[str, Any]:
-    """Everything about a test, for a model or a script to read."""
+def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, Any]:
+    """Everything about a test, for a model or a script to read, with the code checks' flags."""
     config = trial["config"]
     return {
         "test": trial["label"], "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(trial["created"])),
@@ -361,8 +367,12 @@ def export_json(trial: dict[str, Any]) -> dict[str, Any]:
         "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "note_line", "thinking",
                                            "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
         "tags_from": config.get("tags", "files"),
+        "code_checks": {"what": "Flags only; no caption was changed. Banned words (the dataset's Leave-Out Jars), hedges, "
+                                "and a body part's own left or right. Text in quotation marks is skipped.",
+                        "banned_words": list(banned or [])},
         "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "tags", "tags_from", "note", "message", "caption", "words",
                                             "seconds", "thought", "thinking", "error", "shown", "request")}
+                    | {"flags": checks.check(r.get("caption") or "", banned)}
                     for r in trial["results"]],
     }
 
@@ -373,7 +383,7 @@ def settings_line(settings: dict[str, Any]) -> str:
     return ", ".join(f"{names.get(k, k)} {v}" for k, v in settings.items() if v is not None)
 
 
-def export_markdown(trial: dict[str, Any]) -> str:
+def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> str:
     """The same test as one page a person or a model can read top to bottom."""
     config = trial["config"]
     arms = {arm["id"]: arm for arm in config["arms"]}
@@ -387,7 +397,10 @@ def export_markdown(trial: dict[str, Any]) -> str:
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
              *([f"- Model settings (Candy Shop): {settings_line(config['model_settings'])}"] if config.get("model_settings") else []),
-             "- Each caption below is one request with one image. Nothing here was scored by the app.", "",
+             "- Each caption below is one request with one image. Nothing here was scored by the app.",
+             "- Code checks (flags only, no caption was changed): banned words, hedges, and a body part's own left or right. "
+             "Text in quotation marks is skipped.",
+             f"- Banned words checked: {', '.join(banned) if banned else '(none)'}", "",
              "## The recipes (arms)", ""]
     for arm in config["arms"]:
         lines += [f"### {arm['name']}", "",
@@ -416,4 +429,7 @@ def export_markdown(trial: dict[str, Any]) -> str:
             if r["caption"] and r["error"]:
                 body += f"\n\n(Warning: {r['error']})"
             lines += [head, "", body, ""]
+            flags = checks.check(r["caption"] or "", banned)
+            if flags:
+                lines += [f"Code checks: {checks.summary(flags)}", *[f"- \"{f['sentence']}\"" for f in flags], ""]
     return "\n".join(lines).rstrip() + "\n"

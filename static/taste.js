@@ -182,6 +182,23 @@
                 : h('p', { class: 't-help' }, 'No tests yet. Each test is kept here with the exact recipes and model settings it ran with.'));
     }
 
+    // The caption with each sentence the code checks flagged marked, and what tripped it on hover.
+    const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right' };
+    function flagged(caption, flags) {
+        const out = [];
+        let at = 0;
+        for (const flag of flags) {
+            const start = caption.indexOf(flag.sentence, at);
+            if (start < 0) continue;
+            out.push(caption.slice(at, start));
+            const why = flag.kinds.map((kind) => `${CHECK_NAMES[kind]}: ${flag.found[kind].join(', ')}`).join('; ');
+            out.push(h('mark', { title: why }, flag.sentence));
+            at = start + flag.sentence.length;
+        }
+        out.push(caption.slice(at));
+        return out;
+    }
+
     function resultCell(result, title) {
         const meta = [`seed ${result.seed}`, `${result.words} words`, `${result.seconds} s`, result.thought ? 'thinking seen' : 'no thinking seen'];
         return h('div', { class: 'taste-result' + (result.error && !result.caption ? ' failed' : '') },
@@ -191,7 +208,8 @@
                 h('span', null,
                     result.same_text ? chip('warn', 'same text for every seed', { title: 'Both seeds gave word-for-word the same caption. Either the seed did not reach the model, or the answer is very settled.' }) : null,
                     h('button', { class: 'ghost small', onclick: () => requestOverlay(title, result.request || {}, result.message || '') }, 'Request'))),
-            result.caption ? h('p', null, result.caption) : null,
+            result.caption ? h('p', null, flagged(result.caption, result.flags || [])) : null,
+            (result.flags || []).length ? h('p', { class: 't-help taste-flags' }, chip('warn', 'code checks'), ' ', result.flag_line, '. Flags only: the caption is as the model wrote it.') : null,
             result.error ? notice('error', result.error) : null,
             result.partial ? h('details', null, h('summary', { class: 'hint' }, 'What it had written when it was stopped'), h('p', { class: 'hint' }, result.partial)) : null,
             result.thinking ? h('details', { class: 'taste-think' }, h('summary', null, 'Thinking'), h('pre', null, result.thinking)) : null);
@@ -213,10 +231,11 @@
                     h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model for scoring' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
                     h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
             h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `${d.model || 'model not recorded'} · seeds ${d.seeds.join(', ')} · ${d.count} captions · ${d.state}. Nothing here is scored; export the test to hand it to your scoring model.`),
-            h('table', null,
-                h('thead', null, h('tr', null, h('th', null, 'Recipe'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Captions'), h('th', { class: 'num' }, 'Failed'), h('th', { class: 'num' }, 'Words'), h('th', { class: 'num' }, 'Seconds each'), h('th', { class: 'num' }, 'Thinking seen'))),
+            h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Recipe'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Captions'), h('th', { class: 'num' }, 'Failed'), h('th', { class: 'num' }, 'Words'), h('th', { class: 'num' }, 'Seconds each'), h('th', { class: 'num' }, 'Thinking seen'), h('th', { class: 'num', title: 'Captions with at least one sentence the code checks flagged' }, 'Flagged'))),
                 h('tbody', null, d.summary.map((s) => h('tr', null, h('td', null, s.name), h('td', null, s.hints ? 'with' : 'without'), h('td', { class: 'num' }, s.captions), h('td', { class: 'num' }, s.failed || h('span', { class: 'muted' }, '0')),
-                    h('td', { class: 'num' }, s.captions ? `${s.words_low} to ${s.words_high}` : '–'), h('td', { class: 'num' }, s.seconds), h('td', { class: 'num' }, `${s.thought} of ${s.captions + s.failed}`))))),
+                    h('td', { class: 'num' }, s.captions ? `${s.words_low} to ${s.words_high}` : '–'), h('td', { class: 'num' }, s.seconds), h('td', { class: 'num' }, `${s.thought} of ${s.captions + s.failed}`), h('td', { class: 'num' }, s.flagged ? `${s.flagged} of ${s.captions}` : h('span', { class: 'muted' }, '0'))))))),
+            h('p', { class: 't-help', style: 'margin-top:8px' }, 'Code checks flag banned words (this dataset\'s Leave-Out Jars', d.banned.length ? `: ${d.banned.length} words` : ', none ticked', '), hedges such as "appears to" or "seems", and a body part\'s own left or right. Quoted text is skipped, and no caption is changed. Flagged sentences are marked below.'),
             surprise.length ? notice('warn', 'Thinking did not follow the recipe in every caption (see "Thinking seen").', 'The server may not take the app\'s thinking switch: click "Test connection" in Candy Shop (Connect), or set thinking in the server itself.') : null,
             d.same_text ? notice('warn', `${plural(d.same_text, 'time')}, every seed gave word-for-word the same caption.`, 'Those are marked below.') : null,
             h('div', { class: 'taste-grid taste-head', style: `grid-template-columns:${columns}` }, h('span'), d.arms.map((a) => h('b', null, a.name, h('span', { class: 'plain' }, a.thinking ? 'thinking on' : 'thinking off')))),

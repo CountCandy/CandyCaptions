@@ -42,7 +42,7 @@ from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from . import recipes, tagcheck, trials
-from .wordlists import DEFAULT_WORDLISTS, load_wordlists, presets_for, save_wordlists
+from .wordlists import DEFAULT_WORDLISTS, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="CandyCaption")
@@ -1355,9 +1355,14 @@ def trial_or_404(trial_id: int) -> dict[str, Any]:
     return trial
 
 
+def banned_words() -> list[str]:
+    """The words the code checks flag in a caption: the ones this dataset's ticked Leave-Out Jars keep out."""
+    return leave_out_phrases(load_wordlists(), project().store.settings())
+
+
 @app.get("/api/trials/{trial_id}")
 async def trials_detail(trial_id: int):
-    return trials.detail(trial_or_404(trial_id))
+    return trials.detail(trial_or_404(trial_id), banned_words())
 
 
 @app.delete("/api/trials/{trial_id}")
@@ -1373,9 +1378,9 @@ async def trials_export(trial_id: int, format: str = "md"):
     trial = trial_or_404(trial_id)
     name = re.sub(r"[^A-Za-z0-9 ._-]+", "", trial["label"]).strip() or f"test {trial_id}"
     if format == "json":
-        text, kind, suffix = json.dumps(trials.export_json(trial), indent=2, ensure_ascii=False), "application/json", "json"
+        text, kind, suffix = json.dumps(trials.export_json(trial, banned_words()), indent=2, ensure_ascii=False), "application/json", "json"
     else:
-        text, kind, suffix = trials.export_markdown(trial), "text/markdown", "md"
+        text, kind, suffix = trials.export_markdown(trial, banned_words()), "text/markdown", "md"
     return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
 
@@ -1401,7 +1406,7 @@ def tags_payload() -> dict[str, Any]:
         "tagger": tagger.status(settings),
         "jars": [{k: p.get(k) for k in ("id", "name", "why", "tags", "active")} for p in presets_for(load_wordlists(), ds)],
         "lists": {k: ds.get(k) for k in ("trigger", "tags_trigger_first", "tags_first", "tags_never", "tags_drop_general",
-                                         "tags_locked", "tags_trusted")},
+                                         "tags_locked")},
         "recipes": [{"id": r["id"], "name": r["name"], "default": r["default"], "edited": bool(r.get("edited"))}
                     for r in recipes.load_recipes() if r["step"] == "tags"],
         "recipe": recipes.tag_recipe(ds)["id"],

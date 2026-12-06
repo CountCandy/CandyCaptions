@@ -5,7 +5,8 @@
 This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) builds the design in the project docs
 "Design doc 4" and "Build plan" (5 Dec 2026). Read those before changing anything.
 
-- One branch and one pull request per piece, into `recomp`. Merge nothing unless the owner says so.
+- All work goes on one branch, `recomp-taste-recipes` (pull request #9), as the owner asked on 6 December.
+  Merge nothing unless the owner says so.
 - The owner is not a programmer. Say which branch, what to click and what to expect, in plain American English.
 - Propose no new step or check without saying what test would show it beats the baseline.
 - The owner scores results with another model. The app's job in testing is a fair comparison and a clean export.
@@ -66,7 +67,7 @@ until build piece 6 removes it, so the app runs at every point. Until then these
   comparisons between captions (`Project.body`) leave it out.
 
 New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`,
-`tagcheck.py`).
+`tagcheck.py`, `checks.py`).
 
 ## Frontend
 
