@@ -12,6 +12,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from .client import ModelClient, ModelServerError, redact
+from .config import MODEL_DEFAULTS
 from .recipes import caption_messages, sampling_for, split_tags
 
 DEFAULT_LIMIT = 600          # seconds one request may take before the loop guard stops it
@@ -44,11 +45,13 @@ def word_count(text: str) -> int:
 
 
 def build_request(client: ModelClient, model: str, recipe: dict[str, Any], image_url: str, tags: str = "",
-                  note: str = "", seed: int | None = None, http_url: str | None = None) -> tuple[str, dict[str, Any]]:
-    """(route, body): the request exactly as it will be sent."""
+                  note: str = "", seed: int | None = None, http_url: str | None = None,
+                  settings: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+    """(route, body): the request exactly as it will be sent. `settings` are the Candy Shop's model settings."""
+    settings = {**MODEL_DEFAULTS, **(settings or {})}
     return client.build(model, caption_messages(recipe, image_url, tags, note, http_url),
-                        sampling=sampling_for(recipe, "caption", seed), max_tokens=int(recipe.get("max_tokens") or 700),
-                        stream=True, think=True)
+                        sampling=sampling_for(settings, bool((recipe.get("thinking") or {}).get("caption")), seed),
+                        max_tokens=int(settings["max_tokens"]), stream=True, think=True)
 
 
 def shown(recipe: dict[str, Any], tags: str, note: str) -> dict[str, Any]:
@@ -62,12 +65,12 @@ async def write_caption(client: ModelClient, model: str, recipe: dict[str, Any],
                         note: str = "", seed: int | None = None, *, http_url: str | None = None,
                         on_text: Callable[[str], Awaitable[None]] | None = None,
                         on_think: Callable[[str], Awaitable[None]] | None = None,
-                        limit: float = DEFAULT_LIMIT) -> dict[str, Any]:
+                        limit: float = DEFAULT_LIMIT, settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """Write one caption. Never raises for one image's failure, except when the server itself is gone.
 
     Returns {"caption", "thinking", "thought", "seconds", "words", "error", "request", "shown"}.
     """
-    route, body = build_request(client, model, recipe, image_url, tags, note, seed, http_url)
+    route, body = build_request(client, model, recipe, image_url, tags, note, seed, http_url, settings)
     out: dict[str, Any] = {"caption": "", "thinking": "", "thought": False, "seconds": 0.0, "words": 0, "error": "",
                            "request": redact(body), "shown": shown(recipe, tags, note)}
     seen = {"text": "", "think": "", "checked": 0}
@@ -100,7 +103,7 @@ async def write_caption(client: ModelClient, model: str, recipe: dict[str, Any],
         if not out["caption"]:
             out["error"] = reply.why_empty() or "The model gave no answer."
         elif reply.cut_off:
-            out["error"] = "The caption was cut off at the token limit. Raise \"Longest answer\" in the recipe."
+            out["error"] = "The caption was cut off at the token limit. Raise \"Longest answer\" in Candy Shop (Connect)."
     except Stuck as exc:
         out.update(error=str(exc), caption="", thinking=seen["think"].strip(), thought=bool(seen["think"]),
                    partial=seen["text"].strip())

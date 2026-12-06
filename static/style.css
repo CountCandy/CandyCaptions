@@ -613,3 +613,9 @@ tr.taste-row-on td { background: var(--input-bg); }
 .labels-flight pre { white-space: pre-wrap; font-family: inherit; font-size: var(--text-xs); color: var(--text-secondary); max-height: 6em; overflow: hidden; margin: var(--s1) 0 0; }
 @media (max-width: 700px) { .tagrev { grid-template-columns: 1fr; } .tagrev-pic { width: min(320px, 100%); } }
 @media (min-width: 1100px) and (max-width: 1300px) { .tagrev { grid-template-columns: 112px minmax(0, 1fr); } .tagrev-pic { width: 112px; } }
+.labels-flight pre.labels-thinking { color: var(--text-muted); font-style: italic; }
+.tagrev-search { display: flex; align-items: center; gap: var(--s3); margin: var(--s4) 0 var(--s2); }
+.tagrev-search input { flex: 1 1 auto; }
+.tagrev-search .t-meta { white-space: nowrap; }
+.tagrev-progress { flex-basis: 100%; }
+.tag.hit, .chip.hit { box-shadow: 0 0 0 2px var(--accent); }

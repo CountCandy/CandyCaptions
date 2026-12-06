@@ -20,7 +20,7 @@ from typing import Any, Callable
 from .backends import effective_caps, profile
 from .capstep import DEFAULT_LIMIT, build_request, write_caption
 from .client import ModelClient, ModelServerError, redact
-from .config import requests_at_once
+from .config import model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import RecipeError, get_recipe, ready, split_tags, user_text
@@ -93,7 +93,7 @@ def image_tags(project: Project, image: dict[str, Any], source: str) -> tuple[st
         record = image.get("tagcheck") or {}
         if record.get("check"):
             stale = tagcheck.out_of_date(record, split_tags(project.read_tags(image)), image.get("note") or "")
-            return ", ".join(tagcheck.final_tags(record)), "reviewed" + (f" (out of date: {stale})" if stale else "")
+            return ", ".join(tagcheck.final_tags(record, tagcheck.first_tags(project))), "reviewed" + (f" (out of date: {stale})" if stale else "")
         return project.read_tags(image), "tag file (not reviewed)"
     return project.read_tags(image), "tag file"
 
@@ -141,7 +141,9 @@ class TrialJob:
         if not model:
             raise TrialError("No model is chosen. Pick one in the Candy Shop tab first.")
         self.at_once = requests_at_once(self.app)
+        # The Candy Shop's model settings as they are now: every arm of this test runs with this copy.
         config = {**config, "model": model, "backend": self.app.get("backend"), "at_once": self.at_once,
+                  "model_settings": model_settings(self.app),
                   "thinking_control": effective_caps(self.app).get("thinking_control"),
                   # Settings a recipe may hold that this kind of server is never sent, so the export can say so.
                   "not_sent": [key for key in ("temperature", "top_k", "top_p", "min_p", "repeat_penalty")
@@ -184,8 +186,10 @@ class TrialJob:
         # The picture sent with each request is made once and shared by the requests that use it (the seeds
         # and arms of one image), then let go once the last of them has started.
         uses: dict[tuple[int, int], int] = {}
+        settings = config.get("model_settings") or model_settings(self.app)
+        long_side = int(settings["long_side"])
         for _, (_, arm, image_id, _) in work:
-            key = (image_id, int(arm.get("long_side") or 1536))
+            key = (image_id, long_side)
             uses[key] = uses.get(key, 0) + 1
         pictures: dict[tuple[int, int], asyncio.Task] = {}
 
@@ -221,12 +225,12 @@ class TrialJob:
             try:
                 tags, tags_from = image_tags(project, image, config.get("tags", "files"))
                 note = (image.get("note") or "") if with_hints else ""
-                url = await picture(image, int(arm.get("long_side") or 1536))
+                url = await picture(image, long_side)
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
                 result = await write_caption(
                     client, config["model"], arm, url, tags, note, seed, http_url=http_url,
                     on_text=lambda text: live("text", text), on_think=lambda text: live("thinking", text),
-                    limit=config["limit"])
+                    limit=config["limit"], settings=settings)
             finally:
                 self.in_flight.pop(order, None)
             finished[order] = {"image_id": image_id, "rel": image["rel"], "arm": arm["id"], "seed": seed,
@@ -278,9 +282,10 @@ async def preview(project: Project, app_settings: dict[str, Any], image: dict[st
     try:
         tags, _ = image_tags(project, image, tags_source)
         note = (image.get("note") or "") if with_hints else ""
-        url = await asyncio.to_thread(prepare_data_url, project.path(image), int(recipe.get("long_side") or 1536),
+        settings = model_settings(app_settings)
+        url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]),
                                       project.store.settings().get("background", "#ffffff"))
-        _, body = build_request(client, app_settings.get("model") or "", recipe, url, tags, note, seed)
+        _, body = build_request(client, app_settings.get("model") or "", recipe, url, tags, note, seed, settings=settings)
         return {"endpoint": "/v1/chat/completions", "body": redact(body), "message": user_text(recipe, tags, note),
                 "thinking_control": client.caps.get("thinking_control")}
     finally:
@@ -344,13 +349,21 @@ def export_json(trial: dict[str, Any]) -> dict[str, Any]:
         "settings_not_sent_to_this_server": config.get("not_sent") or [],
         "note": "Each result is one request: one image, one recipe (arm), one seed. \"shown\" says what the model was "
                 "given besides the image. Nothing was scored by the app.",
-        "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "note_line", "sampling",
-                                           "thinking", "max_tokens")} for arm in config["arms"]],
+        # Tests run before the model settings moved to Candy Shop (Connect) kept them with each arm instead.
+        "model_settings": config.get("model_settings"),
+        "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "note_line", "thinking",
+                                           "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
         "tags_from": config.get("tags", "files"),
         "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "tags", "tags_from", "note", "message", "caption", "words",
                                             "seconds", "thought", "thinking", "error", "shown", "request")}
                     for r in trial["results"]],
     }
+
+
+def settings_line(settings: dict[str, Any]) -> str:
+    names = {"temperature": "temperature", "top_k": "top k", "top_p": "top p", "min_p": "min p", "repeat_penalty": "repeat penalty",
+             "max_tokens": "longest answer", "max_tokens_thinking": "thinking room", "long_side": "image long side"}
+    return ", ".join(f"{names.get(k, k)} {v}" for k, v in settings.items() if v is not None)
 
 
 def export_markdown(trial: dict[str, Any]) -> str:
@@ -366,14 +379,14 @@ def export_markdown(trial: dict[str, Any]) -> str:
              f"- State: {trial['state']}",
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
+             *([f"- Model settings (Candy Shop): {settings_line(config['model_settings'])}"] if config.get("model_settings") else []),
              "- Each caption below is one request with one image. Nothing here was scored by the app.", "",
              "## The recipes (arms)", ""]
     for arm in config["arms"]:
-        s = arm.get("sampling") or {}
-        settings = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in s.items() if v is not None)
         lines += [f"### {arm['name']}", "",
                   f"- Thinking: {'on' if (arm.get('thinking') or {}).get('caption') else 'off'}",
-                  f"- Settings: {settings}",
+                  *([f"- Settings: {settings_line({**(arm.get('sampling') or {}), 'max_tokens': arm.get('max_tokens')})}"]
+                    if "sampling" in arm else []),
                   f"- Request: {arm['request']}",
                   f"- Tags line: {arm.get('tags_line') or '(tags are not sent)'}",
                   f"- Hint line: {arm.get('note_line') or '(hints are not sent)'}", "",

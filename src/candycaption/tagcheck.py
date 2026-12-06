@@ -25,7 +25,8 @@ from typing import Any, Awaitable, Callable
 
 from .capstep import Stuck, looping
 from .client import ModelClient, ModelServerError, image_part, redact, text_part
-from .config import requests_at_once
+from .config import model_settings, requests_at_once
+from .recipes import sampling_for
 from .dataset import Project
 from .imaging import prepare_data_url
 from .store import natural_key
@@ -50,11 +51,7 @@ Rules:
 - Write "none" on a line that has nothing."""
 
 FIELDS = ("KEEP", "REMOVE", "ADD", "UNSURE")
-# The settings every hand test used. Min P is not sent to LM Studio; the owner sets it there.
-SAMPLING = {"temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05}
-MAX_TOKENS = 800             # room for the four lines; a long tag list is about 400 tokens
-THINKING_ROOM = 4096         # extra room when the model thinks
-LONG_SIDE = 1536             # the picture's longer side, as in the caption step
+# The model settings (temperature and the rest) come from Candy Shop (Connect), as for the caption step.
 LIMIT = 600                  # seconds one request may take before the loop guard stops it
 _CHECK_EVERY = 120
 TEXT_TAIL = 2000
@@ -67,6 +64,18 @@ class TagWorkError(Exception):
 def same(tag: str) -> str:
     """How tags are compared: "Red_Hair" and "red hair" are the same tag."""
     return " ".join(tag.lower().replace("_", " ").split())
+
+
+def in_order(tags: list[str], first: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Tags in reading order: the dataset's first tags (the trigger word and the "always first" list) in their
+    own order, then every other tag from A to Z."""
+    lead = {same(f): n for n, f in enumerate(first)}
+    return sorted(tags, key=lambda tag: (0, lead[same(tag)], "") if same(tag) in lead else (1, 0, same(tag)))
+
+
+def first_tags(project: Project) -> list[str]:
+    """The tags this dataset always puts first, so they lead every list on screen too."""
+    return tag_rules(project.store.settings())[0]
 
 
 def _join(tags: list[str]) -> str:
@@ -190,8 +199,8 @@ def model_tags(record: dict[str, Any]) -> list[str]:
     return list(settled.get("keep") or []) + list(settled.get("add") or [])
 
 
-def final_tags(record: dict[str, Any]) -> list[str]:
-    """The reviewed tag list: the model's answer, then what you undid or added by hand."""
+def final_tags(record: dict[str, Any], first: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """The reviewed tag list, in reading order: the model's answer, then what you undid or added by hand."""
     hand = record.get("hand") or {}
     drop = {same(t) for t in hand.get("drop") or []}
     back = {same(t) for t in hand.get("keep") or []}
@@ -207,7 +216,7 @@ def final_tags(record: dict[str, Any]) -> list[str]:
         if key not in drop and key not in seen:
             out.append(tag)
             seen.add(key)
-    return out
+    return in_order(out, first)
 
 
 def hand_edit(record: dict[str, Any], action: str, tag: str) -> dict[str, Any]:
@@ -261,10 +270,11 @@ def notes_state(record: dict[str, Any]) -> str:
     return "sent" if notes == sent else "changed"
 
 
-def view(image: dict[str, Any], tags_now: list[str]) -> dict[str, Any]:
-    """One image laid out for the review: the four fields as they stand, what changed and why."""
+def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+    """One image laid out for the review: the four fields as they stand, what changed and why. Every list is in
+    reading order (the first tags, then A to Z)."""
     record = image.get("tagcheck") or {}
-    base = {"id": image["id"], "rel": image["rel"], "note": image.get("note") or "", "tags_now": tags_now, "checked": False,
+    base = {"id": image["id"], "rel": image["rel"], "note": image.get("note") or "", "tags_now": in_order(tags_now, first), "checked": False,
             "notes": record.get("notes") or "", "notes_state": notes_state(record) if record else "empty"}
     check = record.get("check")
     if not check:
@@ -273,7 +283,7 @@ def view(image: dict[str, Any], tags_now: list[str]) -> dict[str, Any]:
     hand = record.get("hand") or {}
     answer = in_force(record) or {}
     settled = answer.get("settled") or {}
-    final = final_tags(record)
+    final = final_tags(record, first)
     final_keys = {same(t) for t in final}
     by_model = {same(t) for t in model_tags(record)}
     check_settled = check.get("settled") or {}
@@ -291,21 +301,22 @@ def view(image: dict[str, Any], tags_now: list[str]) -> dict[str, Any]:
         return "check"
 
     keep_row = []
-    for tag in original:
+    for tag in in_order(original, first):
         key = same(tag)
         if key not in final_keys:
             continue
         how = "back" if key in hand_back and key not in by_model else "unplaced" if key in unplaced else "unsure" if key in unsure else "plain"
         keep_row.append({"tag": tag, "how": how})
     add_row = [{"tag": t, "by": who(same(t), True)} for t in final if same(t) not in {same(o) for o in original}]
-    remove_row = [{"tag": t, "by": who(same(t), False)} for t in original if same(t) not in final_keys]
+    remove_row = [{"tag": t, "by": who(same(t), False)} for t in in_order(original, first) if same(t) not in final_keys]
     notes_round = record.get("notes_round")
     changed_by_notes = None
     if notes_round and round_ok(notes_round) and check_settled:
         before = {same(t): t for t in (check_settled.get("keep") or []) + (check_settled.get("add") or [])}
         after_s = notes_round["settled"]
         after = {same(t): t for t in (after_s.get("keep") or []) + (after_s.get("add") or [])}
-        changed_by_notes = {"added": [after[k] for k in after if k not in before], "removed": [before[k] for k in before if k not in after]}
+        changed_by_notes = {"added": in_order([after[k] for k in after if k not in before], first),
+                            "removed": in_order([before[k] for k in before if k not in after], first)}
 
     def meta(one: dict[str, Any] | None) -> dict[str, Any] | None:
         if not one:
@@ -315,7 +326,8 @@ def view(image: dict[str, Any], tags_now: list[str]) -> dict[str, Any]:
             "problems": list((one.get("settled") or {}).get("notes") or []), "fields": one.get("fields")}
 
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row,
-            "remove": remove_row, "unsure": list(settled.get("unsure") or []), "unplaced": list(settled.get("unplaced") or []),
+            "remove": remove_row, "unsure": in_order(list(settled.get("unsure") or []), first),
+            "unplaced": in_order(list(settled.get("unplaced") or []), first),
             "problems": list(settled.get("notes") or []), "check": meta(check), "notes_round": meta(notes_round),
             "changed_by_notes": changed_by_notes, "hand": {k: list(hand.get(k) or []) for k in ("keep", "drop", "add")},
             "failed": bool(check.get("error")) or not check_settled.get("whole", False),
@@ -326,11 +338,13 @@ def view(image: dict[str, Any], tags_now: list[str]) -> dict[str, Any]:
 # -- one request -------------------------------------------------------------------------
 
 async def ask(client: ModelClient, model: str, messages: list[dict[str, Any]], thinking: bool, *,
+              settings: dict[str, Any] | None = None,
               on_text: Callable[[str], Awaitable[None]] | None = None,
               on_think: Callable[[str], Awaitable[None]] | None = None, limit: float = LIMIT) -> dict[str, Any]:
     """Send one tag request. Never raises for one image's trouble, except when the server itself is gone."""
-    sampling = {**SAMPLING, "thinking": thinking, "max_tokens_thinking": THINKING_ROOM, "long_side": LONG_SIDE}
-    route, body = client.build(model, messages, sampling=sampling, max_tokens=MAX_TOKENS, stream=True, think=True)
+    settings = model_settings({"model_settings": settings or {}})
+    route, body = client.build(model, messages, sampling=sampling_for(settings, thinking, None),
+                               max_tokens=int(settings["max_tokens"]), stream=True, think=True)
     out: dict[str, Any] = {"at": time.time(), "model": model, "thinking": thinking, "thought": False, "seconds": 0.0,
                            "reply": "", "reasoning": "", "error": "", "request": redact(body)}
     seen = {"text": "", "think": "", "checked": 0}
@@ -476,6 +490,7 @@ class TagWorkJob:
         _, never = tag_rules(store.settings())
         model = self.app.get("model") or ""
         thinking = bool(self.app.get("tag_thinking_check" if self.kind == "check" else "tag_thinking_notes", True))
+        settings = model_settings(self.app)
         client = self.client_factory(self.app)
         queue = list(enumerate(image_ids))
         trouble: list[BaseException] = []
@@ -496,12 +511,12 @@ class TagWorkJob:
                     self.publish({"type": "tags_text", **self._card(card)})
 
             try:
-                url = await asyncio.to_thread(prepare_data_url, project.path(image), LONG_SIDE, background)
+                url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]), background)
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
                 if self.kind == "check":
                     tags = split_tags(project.read_tags(image))
                     hint = image.get("note") or ""
-                    sent = await ask(client, model, chat(url, tags, hint, http_url=http_url), thinking,
+                    sent = await ask(client, model, chat(url, tags, hint, http_url=http_url), thinking, settings=settings,
                                      on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t))
                     result = answer(tags, sent, never)
                     fresh = store.image(image_id) or image
@@ -515,7 +530,7 @@ class TagWorkJob:
                     check = record["check"]
                     notes = (record.get("notes") or "").strip()
                     sent = await ask(client, model, chat(url, record["original"], record.get("hint") or "", check.get("reply") or "",
-                                                         notes, http_url=http_url), thinking,
+                                                         notes, http_url=http_url), thinking, settings=settings,
                                      on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t))
                     result = answer(record["original"], {**sent, "notes": notes}, never)
                     fresh = (store.image(image_id) or image).get("tagcheck") or record
@@ -562,11 +577,11 @@ class TagWorkJob:
 # -- the export ------------------------------------------------------------------------------
 
 def review_rows(project: Project) -> list[dict[str, Any]]:
-    rows = []
+    rows, first = [], first_tags(project)
     for image in project.store.images():
         if (image.get("health") or {}).get("unreadable"):
             continue
-        rows.append(view(image, split_tags(project.read_tags(image))))
+        rows.append(view(image, split_tags(project.read_tags(image)), first))
     rows.sort(key=lambda row: natural_key(row["rel"]))
     return rows
 
@@ -593,7 +608,7 @@ def export_json(project: Project, app_settings: dict[str, Any]) -> dict[str, Any
                        "tag_notes_reply": one(record.get("notes_round")), "what_the_tag_notes_changed": row["changed_by_notes"],
                        "hand_edits": row["hand"], "final_tags": row["final"], "out_of_date": row["stale"]})
     return {"dataset": str(project.folder), "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "prompt": PROMPT_C,
-            "settings": {**SAMPLING, "thinking_for_the_tag_check": app_settings.get("tag_thinking_check", True),
+            "settings": {**model_settings(app_settings), "thinking_for_the_tag_check": app_settings.get("tag_thinking_check", True),
                          "thinking_for_tag_notes": app_settings.get("tag_thinking_notes", True)},
             "note": "Each image's tag check is one request with one image. Tag notes continue that image's own chat. "
                     "\"settled\" is what the app made of each reply; hand edits are applied after it. Nothing was scored.",
@@ -606,7 +621,8 @@ def export_markdown(project: Project, app_settings: dict[str, Any]) -> str:
     yes = lambda value: "on" if value else "off"      # noqa: E731
     lines = ["# CandyCaption tag review", "",
              f"- Dataset: {data['dataset']}", f"- Exported: {data['exported']}",
-             f"- Settings: temperature {SAMPLING['temperature']}, top k {SAMPLING['top_k']}, top p {SAMPLING['top_p']}",
+             "- Model settings when exported (Candy Shop): " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in model_settings(app_settings).items() if v is not None),
+             "- Each request below holds the settings it was really sent with.",
              "- Each image's tag check is one request with one image; tag notes continue that image's own chat. Nothing here was scored.",
              "", "## Prompt C", "", "```text", PROMPT_C, "```", ""]
     for image in data["images"]:

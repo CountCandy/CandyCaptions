@@ -43,6 +43,16 @@ def save_json(name: str, value: Any) -> None:
     os.replace(tmp, path)
 
 
+# The model settings every step of the new design uses: Taste Test (Test bench), the tag check and tag notes.
+# Set in Candy Shop (Connect); recipes hold only the prompts and thinking. Temperature 0.4, Top K 40, Top P 0.95
+# and Min P 0.05 are what every hand test used. No repeat penalty is set, so the server's own value applies.
+MODEL_DEFAULTS: dict[str, Any] = {
+    "temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+    "max_tokens": 1000,            # the longest answer, in tokens; about 700 words
+    "max_tokens_thinking": 4096,   # extra room for thinking, on top of the answer
+    "long_side": 1536,             # the picture is scaled so its longer side is this many pixels
+}
+
 # Score weights are a starting point (design doc, open question "Score weights").
 DEFAULT_SETTINGS: dict[str, Any] = {
     "backend": "lmstudio",
@@ -58,6 +68,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "requests_at_once": 4,
     # Label Maker (Tags): whether the model thinks during the tag check, and when it applies your tag notes.
     # On is the decided method; both off is the middle option's tag half (design doc 4, section 6.8).
+    "model_settings": dict(MODEL_DEFAULTS),
     "tag_thinking_check": True,
     "tag_thinking_notes": True,
     "tokenizer_path": "",
@@ -97,6 +108,11 @@ def load_settings() -> dict[str, Any]:
 
 def save_settings(settings: dict[str, Any]) -> None:
     save_json("settings.json", settings)
+
+
+def model_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """The Candy Shop's model settings, with the defaults filled in."""
+    return {**MODEL_DEFAULTS, **{k: v for k, v in (settings.get("model_settings") or {}).items() if k in MODEL_DEFAULTS}}
 
 
 def requests_at_once(settings: dict[str, Any]) -> int:

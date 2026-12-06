@@ -14,12 +14,9 @@
     const live = new Map();     // the requests in flight, by their place in the test's order
     let lastDone = 0;
 
-    const SETTINGS = [
-        ['temperature', 'Temperature', 'temperature'], ['top_k', 'Top K', 'top_k'], ['top_p', 'Top P', 'top_p'],
-        ['min_p', 'Min P', 'min_p'], ['repeat_penalty', 'Repeat penalty', 'repeat_penalty'],
-    ];
     const recipe = (id) => book.recipes.find((r) => r.id === id);
     const running = () => page.job && page.job.state === 'running';
+    const watch = () => { if (running()) watchJob('trial', '/api/trials/status', (status) => [{ type: 'trial_progress', ...status }]); };
 
     async function load() {
         [book, page] = await Promise.all([api('/api/recipes'), api('/api/trials')]);
@@ -39,16 +36,13 @@
         const box = (key, rows, note) => h('div', { class: 'field' },
             h('label', null, note[0], h('span', { class: 'plain' }, note[1])),
             h('textarea', { rows, value: r[key] || '', disabled: locked, oninput: (e) => { draft[key] = e.target.value; } }));
-        const number = ([key, label, needs]) => {
-            const ignored = !book.sent.includes(needs);
-            return h('div', { class: 'taste-number' + (ignored ? ' grayed' : ''), title: ignored ? 'This model server is not sent this setting. Set it in the server itself.' : '' },
-                h('label', null, label),
-                h('input', { type: 'number', step: 'any', value: r.sampling[key] == null ? '' : r.sampling[key], placeholder: 'server\'s own', disabled: locked,
-                    oninput: (e) => { draft.sampling[key] = e.target.value; } }));
-        };
         const thinking = h('input', { type: 'checkbox', checked: !!r.thinking.caption, disabled: locked, onchange: (e) => { draft.thinking.caption = e.target.checked; } });
-        const minPNote = !book.sent.includes('min_p') && r.sampling.min_p != null
-            ? h('p', { class: 'hint taste-warn' }, `This model server is not sent Min P. To use Min P ${r.sampling.min_p}, set it in the model's own settings in the server (in LM Studio: My Models, the gear next to the model, Inference).`) : null;
+        const ms = book.model_settings || {};
+        const shown = [['temperature', 'temperature'], ['top_k', 'top k'], ['top_p', 'top p'], ['min_p', 'min p'], ['repeat_penalty', 'repeat penalty'],
+            ['max_tokens', 'longest answer'], ['max_tokens_thinking', 'thinking room'], ['long_side', 'image long side']]
+            .filter(([key]) => ms[key] != null).map(([key, name]) => `${name} ${ms[key]}${!book.sent.includes(key) && ['min_p', 'repeat_penalty', 'top_k', 'top_p', 'temperature'].includes(key) ? ' (set in the server)' : ''}`);
+        const settingsLine = h('p', { class: 'hint', style: 'margin:8px 0' }, 'Model settings, from Candy Shop (Connect) for every recipe: ', shown.join(', '), '. ',
+            h('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('connect'); } }, 'Change them'));
         const thinkNote = !book.thinking_control
             ? h('p', { class: 'hint taste-warn' }, 'The app has not found a way to switch thinking for each request on this server, so the model thinks or not as the server is set. Click "Test connection" in the Candy Shop (Connect) tab with the model loaded; each result shows whether thinking was seen.') : null;
         const save = h('button', { onclick: (e) => act(e.target, async () => {
@@ -58,7 +52,7 @@
         }) }, 'Save recipe');
         return h('div', { class: 'card' },
             h('div', { class: 'spread' },
-                h('h2', null, candy('Recipes', 'the prompt and settings for a test arm')),
+                h('h2', null, candy('Recipes', 'the prompts and thinking for a test arm')),
                 h('div', { class: 'row' }, book.recipes.map((item) => h('button', {
                     class: 'quiet small' + (item.id === openRecipe ? ' taste-on' : ''), onclick: () => { openRecipe = item.id; render(); },
                 }, item.name, item.not_ready ? ' ⚠' : '')))),
@@ -73,15 +67,7 @@
                     box('note_line', 2, ['Hint line', 'added when hints are on and the image has one; {note} is the hint']),
                     h('label', { class: 'check' }, thinking, 'Thinking on for the caption', h('span', { class: 'plain' }, 'slower; settles conflicts between a tag and a hint')),
                     thinkNote,
-                    h('div', { class: 'taste-numbers' }, SETTINGS.map(number)),
-                    minPNote,
-                    h('div', { class: 'taste-numbers' },
-                        h('div', { class: 'taste-number' }, h('label', { title: 'Room for the caption itself, in tokens. 700 is about 500 words.' }, 'Longest answer'),
-                            h('input', { type: 'number', value: r.max_tokens, disabled: locked, oninput: (e) => { draft.max_tokens = e.target.value; } })),
-                        h('div', { class: 'taste-number' }, h('label', { title: 'Extra room for thinking, in tokens, on top of the answer.' }, 'Thinking room'),
-                            h('input', { type: 'number', value: r.max_tokens_thinking, disabled: locked, oninput: (e) => { draft.max_tokens_thinking = e.target.value; } })),
-                        h('div', { class: 'taste-number' }, h('label', { title: 'The image is scaled down so its longer side is this many pixels before it is sent.' }, 'Image long side'),
-                            h('input', { type: 'number', value: r.long_side, disabled: locked, oninput: (e) => { draft.long_side = e.target.value; } })))),
+                    settingsLine),
                 box('system', 22, ['System prompt', r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model'])),
             h('div', { class: 'row', style: 'margin-top:6px' },
                 locked ? null : save,
@@ -168,6 +154,7 @@
             live.clear();
             const started = await api('/api/trials/start', 'POST', { label: picked.label, arms: [...picked.arms], images: picked.images, hints: picked.hints, tags: picked.tags, seeds, limit: picked.limit });
             page = started;
+            watch();
             openTrial = started.trial_id;
             shownHints = null;
             render();
@@ -223,7 +210,8 @@
                 h('span', { class: 'hint' }, job.stopping ? 'Stopping: no new caption is started; the ones in flight finish.'
                     : cards.length ? `${cards.length} being written now (up to ${job.at_once || 1} at once)` : 'Getting ready…')),
             h('div', { class: 'taste-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })),
-            h('div', { class: 'taste-flights' }, cards.map(flightBox)));
+            h('div', { class: 'taste-flights' }, cards.map(flightBox)),
+            pollingNote());
     }
 
     function refreshLive() {
@@ -376,6 +364,7 @@
         const was = page.job && page.job.state;
         page.job = event;
         syncFlights(event.in_flight);
+        watch();
         if (was === 'running' && event.state !== 'running') {
             playGumdrops();
             if (App.tab === 'bench' && mode === 'new') act(null, async () => { await load(); await render(); });
@@ -391,6 +380,7 @@
             if (mode === 'old') { await render(); await App.tabs.benchOld.show(); return; }
             if (App.dataset.open) await load();
             syncFlights(page.job && page.job.in_flight);
+            watch();
             await render();
         }),
         reset: () => { openTrial = null; shownHints = null; resultsSlot = null; if (App.tabs.benchOld.reset) App.tabs.benchOld.reset(); },

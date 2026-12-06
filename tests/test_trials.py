@@ -30,7 +30,24 @@ def test_writing_prompt_is_the_decided_text():
     assert "Do not assume the subject is looking at the viewer." in v2["system"]
     assert "where the subject is looking." not in v2["system"]
     assert v2["system"].endswith("When a note from the owner is given: it is true. Use it to understand the image.")
-    assert v2["sampling"] == {"temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None}
+    # A recipe holds the prompts and thinking only; the model settings are Candy Shop's, shared by every recipe.
+    assert "sampling" not in v2 and "max_tokens" not in v2
+
+
+def test_model_settings_are_the_hand_tests_and_are_checked(settings):
+    from candycaption.config import model_settings
+
+    assert model_settings({}) == {"temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+                                  "max_tokens": 1000, "max_tokens_thinking": 4096, "long_side": 1536}
+    changed = recipes.check_model_settings({"temperature": "0.2", "repeat_penalty": ""}, model_settings({}))
+    assert changed["temperature"] == 0.2 and changed["repeat_penalty"] is None and changed["top_k"] == 40
+    with pytest.raises(recipes.RecipeError, match="between"):
+        recipes.check_model_settings({"top_p": 3})
+    with pytest.raises(recipes.RecipeError, match="Longest answer cannot be empty"):
+        recipes.check_model_settings({"max_tokens": ""})
+    sampling = recipes.sampling_for(changed, True, 2)
+    assert sampling == {"temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "thinking": True,
+                        "max_tokens_thinking": 4096, "long_side": 1536, "seed": 2}
 
 
 def test_message_matches_the_design_doc():
@@ -65,12 +82,10 @@ def test_locked_recipe_is_changed_through_a_copy():
     copy = recipes.duplicate_recipe("writing-v2", "v2 without thinking")
     assert copy["id"] == "v2-without-thinking" and not copy["locked"]
     changed = recipes.save_recipe(copy["id"], {"thinking": {"caption": False}, "sampling": {"temperature": "0.2"}})
-    assert changed["thinking"]["caption"] is False and changed["sampling"]["temperature"] == 0.2
+    assert changed["thinking"]["caption"] is False and "sampling" not in changed      # settings live in Candy Shop now
     assert changed["system"] == recipes.get_recipe("writing-v2")["system"]
     with pytest.raises(recipes.RecipeError, match=r"\{tags\}"):
         recipes.save_recipe(copy["id"], {"tags_line": "Tags follow"})
-    with pytest.raises(recipes.RecipeError, match="between"):
-        recipes.save_recipe(copy["id"], {"sampling": {"top_p": 3}})
     recipes.delete_recipe(copy["id"])
     assert [r["id"] for r in recipes.load_recipes()] == ["writing-v2", "old-baseline"]
 
@@ -177,6 +192,18 @@ async def test_a_test_runs_every_arm_on_the_same_images_and_seeds(settings, data
     data = trials.export_json(trial)
     assert len(data["results"]) == 24 and data["arms"][1]["system"].startswith("You write captions")
     assert "data:image" not in json.dumps(data)
+
+
+async def test_a_test_runs_with_the_candy_shop_model_settings_and_keeps_them(settings, dataset):
+    project = open_project(dataset)
+    settings["model_settings"] = {**settings["model_settings"], "temperature": 0.7, "max_tokens": 800}
+    job, trial_id, _ = start(project, settings, {"arms": ["writing-v2"], "seeds": [1], "images": "all"})
+    await job.wait()
+    trial = project.store.trial(trial_id)
+    sent = trial["results"][0]["request"]
+    assert sent["temperature"] == 0.7 and sent["top_k"] == 40 and trial["config"]["model_settings"]["max_tokens"] == 800
+    assert "- Model settings (Candy Shop): temperature 0.7, top k 40" in trials.export_markdown(trial)
+    assert trials.export_json(trial)["model_settings"]["temperature"] == 0.7
 
 
 async def test_export_says_which_settings_the_server_was_not_sent(settings, dataset, lmstudio_url):
@@ -318,6 +345,11 @@ def test_recipe_and_test_routes(settings, dataset, mock_url):
         assert app.post("/api/dataset/open", json={"path": str(dataset)}).status_code == 200
         assert app.put("/api/settings", json={"requests_at_once": 20}).json()["settings"]["requests_at_once"] == 8
         assert app.put("/api/settings", json={"requests_at_once": 2}).json()["settings"]["requests_at_once"] == 2
+        refused = app.put("/api/settings", json={"model_settings": {"top_p": 3}})
+        assert refused.status_code == 422 and "Top P has to be between 0 and 1" in refused.json()["detail"]
+        kept = app.put("/api/settings", json={"model_settings": {"temperature": 0.5}}).json()["settings"]["model_settings"]
+        assert kept["temperature"] == 0.5 and kept["top_k"] == 40          # only the setting named changes
+        assert app.get("/api/recipes").json()["model_settings"]["temperature"] == 0.5
         listed = app.get("/api/recipes").json()
         assert [r["id"] for r in listed["recipes"]] == ["writing-v2", "old-baseline"]
         assert listed["recipes"][1]["not_ready"] and listed["thinking_control"] == "chat_template_kwargs"

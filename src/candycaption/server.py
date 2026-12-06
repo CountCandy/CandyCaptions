@@ -26,7 +26,7 @@ from PIL import Image
 from . import tokens
 from .backends import BACKENDS, effective_caps
 from .client import ModelClient, ModelServerError, normalize_base_url
-from .config import STATIC_DIR, data_dir, load_settings, requests_at_once, save_settings
+from .config import STATIC_DIR, data_dir, load_settings, model_settings, requests_at_once, save_settings
 from .connect import test_connection
 from .dataset import HEALTH_CHECKS, Project
 from .filters import FilterError, compile_filter
@@ -178,16 +178,19 @@ async def events(request: Request):
                 yield f"data: {json.dumps({'type': 'state', **state.runner.status()})}\n\n"
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                    event = await asyncio.wait_for(queue.get(), timeout=3)
                     yield f"data: {json.dumps(event)}\n\n"
                 except asyncio.TimeoutError:
-                    yield ": keep-alive\n\n"
+                    # A ping the page can see, so it knows live updates are arriving. When they stop arriving (some
+                    # security software holds back a stream like this one), the page asks for progress itself.
+                    yield 'data: {"type": "ping"}\n\n'
                 if await request.is_disconnected():
                     break
         finally:
             state.broadcaster.unsubscribe(queue)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # -- connect ---------------------------------------------------------------
@@ -208,7 +211,10 @@ async def put_settings(body: dict = Body(...)):
     connection_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("backend", "base_url"))
     tokenizer_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("tokenizer_path", "tokenizer_repo"))
     for key, value in body.items():
-        if key in settings and key != "caps":
+        if key == "model_settings":
+            # Only the settings named change, each checked; the rest keep their values.
+            settings[key] = recipes.check_model_settings(value or {}, model_settings(settings))
+        elif key in settings and key != "caps":
             settings[key] = value
     settings["base_url"] = normalize_base_url(settings["base_url"])
     settings["requests_at_once"] = requests_at_once(settings)
@@ -1330,7 +1336,8 @@ def recipes_payload() -> dict[str, Any]:
     sent = set(BACKENDS.get(settings.get("backend"), BACKENDS["other"])["sampling"])
     return {"recipes": [dict(r, not_ready=recipes.ready(r)) for r in recipes.load_recipes()],
             # Which settings this server is sent, and whether the app can switch thinking for each request.
-            "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend")}
+            "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend"),
+            "model_settings": model_settings(settings)}
 
 
 @app.get("/api/recipes")
@@ -1393,6 +1400,12 @@ async def trials_start(body: dict = Body(default={})):
     state.trial_job = trials.TrialJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     trial_id = state.trial_job.start(label, config)
     return {"trial_id": trial_id, **trials_payload()}
+
+
+@app.get("/api/trials/status")
+async def trials_status():
+    """Only the running test's progress: what the page asks for when live updates are not reaching it."""
+    return state.trial_job.status() if state.trial_job else {"state": "idle"}
 
 
 @app.post("/api/trials/stop")
@@ -1511,6 +1524,13 @@ async def tags_adjust():
     return _tag_work("notes")
 
 
+@app.get("/api/tags/status")
+async def tags_status():
+    """Only the progress of the tag check or tag notes, and of the tagger."""
+    return {"job": state.tag_work.status() if state.tag_work else {"state": "idle"},
+            "tag_job": state.tag_job.status() if state.tag_job else {"state": "idle"}}
+
+
 @app.post("/api/tags/stop")
 async def tags_stop():
     if state.tag_work and state.tag_work.busy:
@@ -1528,7 +1548,7 @@ async def tags_notes(image_id: int, body: dict = Body(...)):
     image, record = _record(image_id)
     record["notes"] = str(body.get("text") or "").replace("\r\n", "\n").strip()
     project().store.update_image(image_id, tagcheck=record)
-    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)))
+    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
 
 
 @app.post("/api/tags/{image_id}/hand")
@@ -1539,7 +1559,7 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
         raise fail(409, "Check this image's tags first. Hand edits are made on top of the model's check.")
     record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""))
     project().store.update_image(image_id, tagcheck=record)
-    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)))
+    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
 
 
 @app.get("/api/tags/{image_id}/request")

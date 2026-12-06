@@ -11,12 +11,20 @@
     const blocks = new Map();                              // image id -> { el, sig }
     const pendingSaves = new Set();                        // tag notes still on their way to the app
     const drafts = new Map();                              // tag notes typed but not saved yet, by image id
+    let query = '';                                        // what the search box holds, as tags are compared
     let listSlot = null, footSlot = null, checkSlot = null, taggerSlot = null, filterSlot = null;
 
     const BY = { check: 'by the check', notes: 'by your notes', you: 'by you' };
     const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-    async function load() { page = await api('/api/tags'); }
+    async function load() { page = await api('/api/tags'); watch(); }
+
+    // Whenever a job here is running, its progress is also asked for when live updates go quiet.
+    function watch() {
+        if (!page) return;
+        if ((page.job || {}).state === 'running') watchJob('tags', '/api/tags/status', (status) => [{ type: 'tags_progress', ...status.job }]);
+        if ((page.tag_job || {}).state === 'running') watchJob('tagger', '/api/tags/status', (status) => [{ type: 'tag_progress', ...status.tag_job }]);
+    }
 
     // An image's tag notes state, counting what you have typed and not saved yet.
     function notesState(row) {
@@ -64,6 +72,7 @@
             : h('button', { class: untagged ? '' : 'quiet', onclick: (e) => act(e.target, async () => {
                 if (tagScope === 'all' && c.tagged && !confirm(`Replace the tag files of all ${c.images} images? The old tags stay in each image's history, and every tag check is marked out of date.`)) return;
                 page.tag_job = await api('/api/tagger/run', 'POST', { scope: tagScope, check: false });
+                watch();
                 renderLeft();
             }) }, 'Tag the images');
         taggerSlot = h('div', { id: 'labelsTagger' }, taggerLine());
@@ -106,6 +115,7 @@
                 const again = scope === 'all' ? c.checked : page.images.filter((r) => r.checked && r.stale).length;
                 if (again && !confirm(`Check the tags of ${plural(again, 'image')} again? The model's earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again.`)) return;
                 page = await api('/api/tags/check', 'POST', { scope });
+                watch();
                 refreshAll();
             }) }, 'Check the tags');
         checkSlot = h('div', { id: 'labelsLive' }, liveView());
@@ -137,7 +147,8 @@
                 h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
             (job.in_flight || []).map((card) => h('div', { class: 'labels-flight' },
                 h('div', { class: 't-meta' }, h('b', null, card.rel), ` · ${card.seconds} s`, card.thinking && !card.text ? ' · thinking' : ''),
-                card.text ? h('pre', null, card.text.slice(-300)) : null)));
+                card.text ? h('pre', null, card.text.slice(-300)) : card.thinking ? h('pre', { class: 'labels-thinking' }, card.thinking.slice(-300)) : null)),
+            pollingNote());
     }
 
     function refreshLive() {
@@ -198,7 +209,18 @@
 
     // ---- The right column: the batch review --------------------------------------------------------
 
+    // How tags are compared: "Red_Hair" and "red hair" are the same.
+    const same = (text) => String(text).toLowerCase().replace(/_/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+    const hit = (tagText) => !!query && same(tagText).includes(query);
+    function rowTags(row) {
+        return [...row.tags_now, ...(row.final || []), ...(row.remove || []).map((r) => r.tag), ...(row.add || []).map((a) => a.tag), ...(row.unsure || [])];
+    }
+    function found(row) {
+        return !query || same(row.rel).includes(query) || rowTags(row).some(hit);
+    }
+
     function shown(row) {
+        if (!found(row)) return false;
         if (showing === 'look') return needsLook(row);
         if (showing === 'notes') return row.checked && row.notes_state !== 'empty';
         return true;
@@ -213,6 +235,16 @@
         }, { label: 'Which images to show' });
     }
 
+    // Find the images that have a tag (or part of one), or by file name. The tags it finds are marked.
+    let searchCount = null;
+    function searchBox() {
+        const input = h('input', { type: 'search', value: query, placeholder: 'Find images by tag or file name, such as apron or floof',
+            'aria-label': 'Find images by tag or file name', spellcheck: 'false',
+            oninput: debounce((e) => { query = same(e.target.value); drawList(true); }, 150) });
+        searchCount = h('span', { class: 't-meta' });
+        return h('div', { class: 'tagrev-search' }, input, searchCount);
+    }
+
     function reviewCard() {
         listSlot = h('div', { class: 'tagrev-list' });
         footSlot = h('div', { class: 'card-foot tagrev-foot' }, ...footParts());
@@ -220,34 +252,51 @@
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Tag review', h('span', { class: 't-plain' }, 'step 3, every image as the model sorted its tags')), filterSlot),
             h('p', { class: 't-help' }, 'Click a kept tag to take it out, a removed one to put it back. Where the model got it wrong, write tag notes under the hint, then send them all with the button at the bottom.'),
+            searchBox(),
             listSlot, footSlot);
     }
 
     // The send button is made once and only updated after that: a save that lands between pressing and
     // releasing the mouse must not swap the button out from under the click.
-    let sendButton = null, footText = null;
+    let sendButton = null, footText = null, footProgress = null;
     function footParts() {
         sendButton = h('button', { onclick: () => act(null, async () => {
             sendButton.disabled = true;
             try {
                 await flushNotes();
                 page = await api('/api/tags/adjust', 'POST');
+                watch();
                 refreshAll();
             } finally { updateFoot(); }
         }) }, 'Review and adjust tags');
         footText = h('span', { class: 't-help' });
+        footProgress = h('div', { class: 'tagrev-progress' });
         updateFoot();
-        return [sendButton, footText];
+        return [footProgress, sendButton, footText,
+            h('span', { class: 'push' },
+                h('a', { href: '/api/tags/export', title: 'Every image\'s tags, the replies, your notes, what they changed and the final lists, for you or another model to read' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                h('a', { href: '/api/tags/export?format=json', title: 'The same, with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))];
     }
 
+    // The button, its line and, while the model works, a progress bar: the foot stays in view while you scroll.
     function updateFoot() {
         if (!sendButton) return;
         const c = counts(), job = page.job || {};
         const running = job.state === 'running';
         sendButton.disabled = running || !c.notes_waiting;
-        footText.textContent = running && job.kind === 'notes' ? `Applying tag notes: ${job.done} of ${job.total}.`
+        footText.textContent = running ? (job.stopping ? 'Stopping after the ones in flight…' : '')
             : c.notes_waiting ? `${plural(c.notes_waiting, 'image')} with new tag notes. Each goes to that image's own chat; the rest stay as they are.`
-                : 'Write tag notes under an image\'s hint, then press this to send them all at once.';
+                : job.kind === 'notes' && job.message ? job.message
+                    : 'Write tag notes under an image\'s hint, then press this to send them all at once.';
+        if (!running) { footProgress.replaceChildren(); footProgress.hidden = true; return; }
+        footProgress.hidden = false;
+        const flying = (job.in_flight || []).map((card) => card.rel).join(', ');
+        footProgress.replaceChildren(h('div', { class: 'progress' },
+            h('div', { class: 'progress-top' },
+                h('span', null, `${job.kind === 'notes' ? 'Applying tag notes' : 'Checking tags'}: ${job.done} of ${job.total}`),
+                h('span', { class: 't-meta' }, flying ? `now: ${flying}` : 'getting ready…')),
+            h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
+            App.polling ? h('p', { class: 't-meta', style: 'margin-top:4px' }, 'Live updates are not reaching this page, so it checks every 2 seconds.') : null);
     }
 
     // Save every tag notes box that has changed and wait for all of them, so nothing typed is left behind.
@@ -282,7 +331,9 @@
     }
 
     // A tag you can click. Enter and Space work too, because it is a button.
-    const kept = (row, item) => {
+    const mark = (el, tagText) => { if (hit(tagText)) el.classList.add('hit'); return el; };
+    const kept = (row, item) => mark(keptTag(row, item), item.tag);
+    const keptTag = (row, item) => {
         const out = () => hand(row.id, 'out', item.tag);
         if (item.how === 'unsure') return chip('info', `? ${item.tag}`, { title: 'Kept, but the model is unsure of it. Click to take it out.', onclick: out });
         if (item.how === 'unplaced') return chip('warn', item.tag, { title: 'The model did not place this tag, so it was kept. Click to take it out.', onclick: out });
@@ -296,9 +347,9 @@
             h('div', { class: 'chips' }, items.length ? items : h('span', { class: 't-meta' }, 'none')));
         return h('div', { class: 'tagrev-fields' },
             line('KEEP', row.keep.map((item) => kept(row, item)), 'The tags that stay'),
-            line('ADD', row.add.map((item) => chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to take this tag out', onclick: () => hand(row.id, 'out', item.tag) })), 'New tags'),
-            line('REMOVE', row.remove.map((item) => chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to put this tag back', onclick: () => hand(row.id, 'back', item.tag) })), 'The tags that go'),
-            line('UNSURE', row.unsure.map((t) => tag(t)), 'Tags the model kept but is unsure of'));
+            line('ADD', row.add.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to take this tag out', onclick: () => hand(row.id, 'out', item.tag) }), item.tag)), 'New tags'),
+            line('REMOVE', row.remove.map((item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to put this tag back', onclick: () => hand(row.id, 'back', item.tag) }), item.tag)), 'The tags that go'),
+            line('UNSURE', row.unsure.map((t) => mark(tag(t), t)), 'Tags the model kept but is unsure of'));
     }
 
     function notesChanged(row) {
@@ -370,7 +421,7 @@
                 hintBox(row.id, row.note, () => refreshSoon(), { class: 'tagrev-hint', 'data-focus': `hint-${row.id}` }),
                 row.checked ? fieldsView(row)
                     : h('div', null, h('p', { class: 't-help', style: 'margin-bottom:8px' }, row.tags_now.length ? 'Not checked yet. Its tag file:' : 'No tag file yet. Tag the images first.'),
-                        h('div', { class: 'chips' }, row.tags_now.map((t) => tag(t)))),
+                        h('div', { class: 'chips' }, row.tags_now.map((t) => mark(tag(t), t)))),
                 row.checked ? notesChanged(row) : null,
                 row.checked ? problems(row) : null,
                 row.checked ? addByHand(row) : null,
@@ -388,7 +439,7 @@
         const keep = new Set();
         const nodes = rows.map((row) => {
             keep.add(row.id);
-            const sig = JSON.stringify(row);
+            const sig = JSON.stringify(row) + query;
             const known = blocks.get(row.id);
             if (known && known.sig === sig && !all) return known.el;
             if (known && holder === known.el && !all) return known.el;      // being typed in: leave it be for now
@@ -399,7 +450,9 @@
         for (const id of [...blocks.keys()]) if (!keep.has(id)) blocks.delete(id);
         const focusKey = active && active.closest && active.closest('[data-focus]') ? active.closest('[data-focus]').dataset.focus || active.dataset.focus : active && active.dataset ? active.dataset.focus : null;
         const y = window.scrollY;
-        listSlot.replaceChildren(...(nodes.length ? nodes : [h('p', { class: 't-help' }, showing === 'all' ? 'No images in this folder.' : 'No image here right now.')]));
+        listSlot.replaceChildren(...(nodes.length ? nodes : [h('p', { class: 't-help' },
+            query ? 'No image here has a tag or file name with those words.' : showing === 'all' ? 'No images in this folder.' : 'No image here right now.')]));
+        if (searchCount) searchCount.textContent = query ? `${plural(rows.length, 'image')} found` : '';
         if (window.scrollY !== y) window.scrollTo(0, y);
         if (focusKey && !listSlot.contains(active)) {
             const again = $(`[data-focus="${focusKey}"]`, listSlot);
@@ -457,6 +510,7 @@
         if (!page) return;
         const was = page.job && page.job.state, before = page.job && page.job.done;
         page.job = event;
+        watch();
         if (App.tab !== 'labels') return;
         if (was === 'running' && event.state !== 'running') {
             playGumdrops();
@@ -477,6 +531,7 @@
         if (!page) return;
         const was = (page.tag_job || {}).state;
         page.tag_job = event;
+        watch();
         if (App.tab !== 'labels') return;
         if (was === 'running' && event.state !== 'running') act(null, async () => { await load(); renderLeft(); drawList(true); });
         else if (taggerSlot && taggerSlot.isConnected) taggerSlot.replaceChildren(taggerLine());

@@ -90,6 +90,37 @@
                 ? 'Mixed Flavors (uncertain words) and measured Taste Check (field check) scores are on.'
                 : 'Without them, Mixed Flavors (uncertain words) is off and Taste Check (field checks) falls back to plain yes or no.'));
 
+        // The model settings every new step uses. Recipes hold only the prompts and thinking.
+        const ms = s.model_settings || {};
+        const sent = profile.sampling || [];
+        const MODEL_FIELDS = [
+            ['temperature', 'Temperature', null, 'any'], ['top_k', 'Top K', null, 1], ['top_p', 'Top P', null, 'any'], ['min_p', 'Min P', null, 'any'],
+            ['repeat_penalty', 'Repeat penalty', null, 'any'], ['max_tokens', 'Longest answer', 'tokens', 1],
+            ['max_tokens_thinking', 'Thinking room', 'tokens', 1], ['long_side', 'Image long side', 'pixels', 1],
+        ];
+        const modelField = ([key, label, unit, step]) => {
+            const ignored = ['temperature', 'top_k', 'top_p', 'min_p', 'repeat_penalty'].includes(key) && !sent.includes(key);
+            const input = h('input', { type: 'number', step, value: ms[key] == null ? '' : ms[key], disabled: ignored,
+                placeholder: key === 'repeat_penalty' ? "server's own" : '',
+                title: ignored ? 'This model server is not sent this setting. Set it in the server itself.' : '',
+                onchange: (e) => act(null, async () => {
+                    try {
+                        await save({ model_settings: { [key]: e.target.value === '' ? null : Number(e.target.value) } });
+                    } catch (err) {
+                        e.target.value = ms[key] == null ? '' : ms[key];
+                        throw err;
+                    }
+                }) });
+            return field(label, unit ? h('div', { class: 'with-unit' }, input, h('span', null, unit)) : input);
+        };
+        const modelCard = h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Model settings', h('span', { class: 't-plain' }, 'for every step of the new design'))),
+            h('p', { class: 't-help' }, 'Used by Label Maker (Tags) and Taste Test (Test bench); every run keeps a copy of the values it used.'),
+            h('div', { class: 'fields', style: '--cols: 4' }, MODEL_FIELDS.map(modelField)),
+            !sent.includes('min_p') && ms.min_p != null ? notice('info', `${profile.name || 'This server'} is not sent Min P.`,
+                `To use Min P ${ms.min_p}, set it in the model's own settings there (in LM Studio: My Models, the gear next to the model, Inference).`) : null,
+            h('p', { class: 't-meta' }, 'Thinking is set in each recipe and in Label Maker (Tags). The old Candy Factory (Run) keeps its own settings.'));
+
         const tokenizerStatus = h('span', { class: 'hint' }, 'checking…');
         api('/api/tokenizer').then((t) => {
             tokenizerStatus.replaceChildren(h('span', { class: 'chip ' + (t.exact ? 'good' : 'health') }, t.exact ? '✓ exact' : '≈ approximate'), ' ', t.source);
@@ -145,7 +176,7 @@
 
         const reference = h('p', { class: 't-meta' }, 'For whoever builds the screens: ',
             h('a', { href: '/styleguide', target: '_blank', rel: 'noopener' }, 'the style and layout reference'), ', every part drawn in both themes.');
-        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, tokenizer, advanced, reference)));
+        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, modelCard, tokenizer, advanced, reference)));
     }
 
     App.tabs.connect = { show: render };

@@ -450,15 +450,51 @@ function setSound(on) {
 }
 
 // --- Live events ---
+// The app sends progress as it happens, and a ping every few seconds when there is nothing else to say.
 const eventHandlers = {};
 function on(type, fn) { (eventHandlers[type] = eventHandlers[type] || []).push(fn); }
+function dispatch(event) {
+    for (const fn of eventHandlers[event.type] || []) {
+        try { fn(event); } catch (err) { console.error(err); }       // one tab's mistake never stops the others
+    }
+}
+App.lastEvent = 0;
+App.polling = false;
 function connectEvents() {
     const source = new EventSource('/api/events');
     source.onmessage = (message) => {
-        const event = JSON.parse(message.data);
-        (eventHandlers[event.type] || []).forEach((fn) => fn(event));
+        App.lastEvent = Date.now();
+        App.polling = false;
+        dispatch(JSON.parse(message.data));
     };
 }
+
+// While a job runs, the page asks for its progress itself whenever the live updates have gone quiet, and
+// hands the answer to the same handlers. Some security software holds back the live stream from this app;
+// then the progress still moves, every two seconds, and the end of the job is still noticed.
+// `read` turns what `url` returns into the events to hand on.
+const watchers = new Map();
+function watchJob(name, url, read) {
+    if (watchers.has(name)) return;
+    let busy = false;
+    const timer = setInterval(async () => {
+        if (busy || Date.now() - App.lastEvent < 4500) return;
+        busy = true;
+        try {
+            const events = read(await api(url));
+            App.polling = true;
+            events.forEach(dispatch);
+            if (events.every((event) => event.state !== 'running')) stop();
+        } catch (err) { /* the app may be busy or restarting; try again in two seconds */ }
+        finally { busy = false; }
+    }, 2000);
+    const stop = () => { clearInterval(timer); watchers.delete(name); };
+    watchers.set(name, stop);
+}
+
+// A line for a live view when its progress comes from asking rather than from live updates.
+const pollingNote = () => (App.polling ? h('p', { class: 't-meta', style: 'margin-top:8px' },
+    'Live updates are not reaching this page, so it checks every 2 seconds. Some security software holds them back.') : null);
 
 // Fields as they stream in: read whatever key/value pairs are complete enough to show.
 function partialFields(text) {

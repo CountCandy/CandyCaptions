@@ -85,6 +85,25 @@ def test_settling_keeps_what_the_reply_does_not_clearly_remove():
     assert plain["keep"] == ["1girl"] and plain["remove"] == ["apron"] and plain["unplaced"] == []
 
 
+def test_tags_read_from_a_to_z_after_the_trigger_word():
+    tags = ["solo", "Kandrevel", "apron", "1girl", "Blue_Eyes", "best quality"]
+    assert tagcheck.in_order(tags) == ["1girl", "apron", "best quality", "Blue_Eyes", "Kandrevel", "solo"]
+    assert tagcheck.in_order(tags, ["kandrevel", "best quality"]) == ["Kandrevel", "best quality", "1girl", "apron", "Blue_Eyes", "solo"]
+
+
+async def test_the_review_lists_tags_in_reading_order(settings, tagged):
+    project = open_project(tagged)
+    project.store.save_settings({**project.store.settings(), "trigger": "senko"})
+    (tagged / "floof (2).txt").write_text("senko, mock_wrong, fox ears, 1girl, apron", encoding="utf-8")
+    project.scan()
+    await run(project, settings, "check")
+    row = next(r for r in tagcheck.review_rows(project) if r["rel"] == "floof (2).png")
+    assert [k["tag"] for k in row["keep"]] == ["senko", "1girl", "apron", "fox ears"] and row["final"][0] == "senko"
+    assert row["tags_now"] == ["senko", "1girl", "apron", "fox ears", "mock_wrong"]
+    # What the model was sent stays in the tag file's own order, as in the hand runs.
+    assert record(project, "floof (2).png")["original"] == ["senko", "mock_wrong", "fox ears", "1girl", "apron"]
+
+
 # -- the batch -------------------------------------------------------------------------------
 
 async def test_the_tag_check_runs_on_every_tagged_image_and_writes_no_tag_file(settings, tagged):
@@ -99,11 +118,12 @@ async def test_the_tag_check_runs_on_every_tagged_image_and_writes_no_tag_file(s
     floof = record(project, "floof (2).png")
     assert floof["original"] == ["1girl", "fox ears", "mock_wrong", "apron", "mock_unsure"] and floof["hint"] == "A shrine maiden outfit."
     assert floof["check"]["settled"]["remove"] == ["mock_wrong"] and floof["check"]["settled"]["unsure"] == ["mock_unsure"]
-    assert tagcheck.final_tags(floof) == ["1girl", "fox ears", "apron", "mock_unsure"]
+    assert tagcheck.final_tags(floof) == ["1girl", "apron", "fox ears", "mock_unsure"]      # A to Z
     sent = floof["check"]["request"]
     assert sent["messages"][0]["content"] == tagcheck.PROMPT_C and sent["temperature"] == 0.4 and sent["stream"] is True
     assert sent["messages"][1]["content"][1]["text"].endswith("Note from the owner: A shrine maiden outfit.")
     assert sent["chat_template_kwargs"] == {"enable_thinking": True} and floof["check"]["thought"] is True
+    assert sent["top_k"] == 40 and sent["max_tokens"] == 1000 + 4096        # Candy Shop's model settings, with thinking room
     assert "data:image" not in str(sent)
     # A tag the model did not place is kept, and shown.
     yas = tagcheck.view(project.store.image_by_rel("Yas (11).png"), ["1girl", "mermaid", "mock_skip"])
@@ -160,13 +180,13 @@ async def test_hand_edits_come_last_and_can_be_undone(settings, tagged):
     rec = tagcheck.hand_edit(rec, "out", "apron")                 # a wrong tag the model kept
     rec = tagcheck.hand_edit(rec, "back", "mock_wrong")           # a true tag the model removed
     rec = tagcheck.hand_edit(rec, "add", "hair_flower")
-    assert tagcheck.final_tags(rec) == ["1girl", "fox ears", "mock_wrong", "mock_unsure", "hair_flower"]
+    assert tagcheck.final_tags(rec) == ["1girl", "fox ears", "hair_flower", "mock_unsure", "mock_wrong"]
     shown = tagcheck.view({**project.store.image_by_rel("floof (2).png"), "tagcheck": rec}, rec["original"])
     assert {"tag": "apron", "by": "you"} in shown["remove"] and {"tag": "hair_flower", "by": "you"} in shown["add"]
     assert {"tag": "mock_wrong", "how": "back"} in shown["keep"]
     for action, tag in (("back", "apron"), ("out", "mock_wrong"), ("out", "hair flower")):
         rec = tagcheck.hand_edit(rec, action, tag)
-    assert tagcheck.final_tags(rec) == tagcheck.model_tags(rec) and not any(rec["hand"].values())
+    assert tagcheck.final_tags(rec) == tagcheck.in_order(tagcheck.model_tags(rec)) and not any(rec["hand"].values())
     with pytest.raises(tagcheck.TagWorkError):
         tagcheck.hand_edit(rec, "add", " , ")
 
@@ -311,6 +331,9 @@ def test_label_maker_routes(settings, tagged):
         assert app.get(f"/api/tags/{floof['id']}/request?which=notes").status_code == 404
         untagged = next(i for i in page["images"] if i["rel"] == "untagged.png")
         assert app.post(f"/api/tags/{untagged['id']}/hand", json={"action": "add", "tag": "x"}).status_code == 409
+        status = app.get("/api/tags/status").json()
+        assert status["job"]["state"] == "done" and status["tag_job"]["state"] == "idle"
+        assert app.get("/api/trials/status").json()["state"] in ("idle", "done")
         exported = app.get("/api/tags/export")
         assert exported.headers["content-disposition"].startswith('attachment; filename="tag review') and "## floof (2).png" in exported.text
         assert app.get("/api/tags/export?format=json").json()["images"][0]["rel"] == "floof (2).png"

@@ -48,7 +48,7 @@ class Reply:
         """Plain-words reason for a reply with no usable answer in it."""
         if self.thought:
             return ("The model spent its whole reply on thinking and wrote no answer, even with extra room. Raise "
-                    "Thinking room in the recipe's sampling settings, or turn thinking off for this model.")
+                    "Thinking room in Candy Shop (Connect), or turn thinking off for this step.")
         if self.cut_off:
             return "The reply was cut off at the token limit before it finished. Raise the max tokens setting."
         return ""
