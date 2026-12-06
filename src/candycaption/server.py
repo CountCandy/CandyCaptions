@@ -26,7 +26,7 @@ from PIL import Image
 from . import tokens
 from .backends import BACKENDS, effective_caps
 from .client import ModelClient, ModelServerError, normalize_base_url
-from .config import STATIC_DIR, data_dir, load_settings, save_settings
+from .config import STATIC_DIR, data_dir, load_settings, requests_at_once, save_settings
 from .connect import test_connection
 from .dataset import HEALTH_CHECKS, Project
 from .filters import FilterError, compile_filter
@@ -200,6 +200,7 @@ async def put_settings(body: dict = Body(...)):
         if key in settings and key != "caps":
             settings[key] = value
     settings["base_url"] = normalize_base_url(settings["base_url"])
+    settings["requests_at_once"] = requests_at_once(settings)
     if connection_changed:
         settings["caps"] = {}  # what one server supports says nothing about another
     save_settings(settings)

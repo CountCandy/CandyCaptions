@@ -203,6 +203,7 @@ async def test_same_text_for_both_seeds_is_pointed_out(settings, dataset):
 
 async def test_cancel_keeps_what_was_written(settings, dataset):
     project = open_project(dataset)
+    settings["requests_at_once"] = 1          # one at a time against the real fake server, so Cancel lands mid-test
     job, trial_id, events = start(project, settings, {"arms": ["writing-v2"], "images": "all"})
     while job.done < 2:
         await asyncio.sleep(0.01)
@@ -211,6 +212,69 @@ async def test_cancel_keeps_what_was_written(settings, dataset):
     trial = project.store.trial(trial_id)
     assert job.state == "stopped" and trial["state"] == "stopped"
     assert 2 <= len(trial["results"]) < 6 and "kept" in job.message
+
+
+def fake_writer(monkeypatch, delay=0.05):
+    """Stand in for the caption step: record how many requests overlap, and when each starts and ends."""
+    seen = {"now": 0, "most": 0, "log": []}
+
+    async def write(client, model, recipe, url, tags, note, seed, **kwargs):
+        seen["now"] += 1
+        seen["most"] = max(seen["most"], seen["now"])
+        seen["log"].append(("start", bool(note), seed))
+        await asyncio.sleep(delay)
+        seen["now"] -= 1
+        seen["log"].append(("end", bool(note), seed))
+        return {"caption": f"caption {seed}", "thinking": "", "thought": False, "seconds": delay, "words": 2,
+                "error": "", "request": {}, "shown": {"tags": 0, "hint": bool(note)}}
+
+    monkeypatch.setattr(trials, "write_caption", write)
+    return seen
+
+
+async def test_several_captions_are_written_at_once_and_saved_in_a_steady_order(settings, dataset, monkeypatch):
+    project = open_project(dataset)
+    for image in project.store.images():
+        project.store.update_image(image["id"], note="A hint.")
+    seen = fake_writer(monkeypatch)
+    settings["requests_at_once"] = 3
+    job, trial_id, events = start(project, settings, {"arms": ["writing-v2"], "hints": "both", "images": "all"})
+    await job.wait()
+    assert job.state == "done" and job.done == 12 and seen["most"] == 3
+    # Every hints-off caption is finished before the first hints-on caption starts.
+    first_on = next(i for i, (kind, hinted, _) in enumerate(seen["log"]) if kind == "start" and hinted)
+    assert all(not hinted for _, hinted, _ in seen["log"][:first_on])
+    assert sum(1 for kind, hinted, _ in seen["log"][:first_on] if kind == "end") == 6
+    results = project.store.trial(trial_id)["results"]
+    assert [(r["hints"], r["rel"], r["seed"]) for r in results] == [
+        (hinted, rel, seed) for hinted in (False, True) for rel in ("clash.png", "plain.png", "unsure.png") for seed in (1, 2)]
+    # The page was told about each request in flight, not just one.
+    assert max(len(e["in_flight"]) for e in events if e["type"] == "trial_progress") == 3
+    assert job.status()["in_flight"] == [] and project.store.trial(trial_id)["config"]["at_once"] == 3
+
+
+async def test_cancel_lets_the_captions_in_flight_finish_and_starts_no_more(settings, dataset, monkeypatch):
+    project = open_project(dataset)
+    seen = fake_writer(monkeypatch, delay=0.1)
+    settings["requests_at_once"] = 2
+    job, trial_id, _ = start(project, settings, {"arms": ["writing-v2"], "images": "all"})
+    while not job.in_flight:
+        await asyncio.sleep(0.005)
+    job.stop()
+    await job.wait()
+    starts = [entry for entry in seen["log"] if entry[0] == "start"]
+    assert len(starts) == 2 and job.state == "stopped"            # the two in flight, and nothing after Cancel
+    assert len(project.store.trial(trial_id)["results"]) == 2 and "2 of 6" in job.message
+
+
+def test_requests_at_once_is_kept_between_one_and_eight(settings):
+    from candycaption.config import requests_at_once
+
+    assert requests_at_once({}) == 4
+    assert requests_at_once({"requests_at_once": 12}) == 8
+    assert requests_at_once({"requests_at_once": 0}) == 4      # empty or zero means the default
+    assert requests_at_once({"requests_at_once": -3}) == 1
+    assert requests_at_once({"requests_at_once": "two"}) == 4
 
 
 def test_a_test_that_cannot_start_says_why(settings, dataset):
@@ -252,6 +316,8 @@ def test_recipe_and_test_routes(settings, dataset, mock_url):
     server.state.trial_job = None
     with TestClient(server.app) as app:
         assert app.post("/api/dataset/open", json={"path": str(dataset)}).status_code == 200
+        assert app.put("/api/settings", json={"requests_at_once": 20}).json()["settings"]["requests_at_once"] == 8
+        assert app.put("/api/settings", json={"requests_at_once": 2}).json()["settings"]["requests_at_once"] == 2
         listed = app.get("/api/recipes").json()
         assert [r["id"] for r in listed["recipes"]] == ["writing-v2", "old-baseline"]
         assert listed["recipes"][1]["not_ready"] and listed["thinking_control"] == "chat_template_kwargs"

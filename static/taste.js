@@ -11,7 +11,7 @@
     let openTrial = null;       // id of the test whose results are shown
     let shownHints = null;      // 'with' or 'without', when a test ran both
     const picked = { arms: new Set(['writing-v2']), images: 'all', hints: 'without', seeds: '1, 2', limit: 600, label: '' };
-    const live = { text: '', thinking: '', seconds: 0 };
+    const live = new Map();     // the requests in flight, by their place in the test's order
     let lastDone = 0;
 
     const SETTINGS = [
@@ -165,15 +165,15 @@
             r.name, h('span', { class: 'plain' }, r.not_ready ? 'not ready: paste the prompt first' : (r.thinking.caption ? 'thinking on' : 'thinking off'))));
         const busy = running();
         const go = h('button', { disabled: busy || !total, onclick: (e) => act(e.target, async () => {
-            Object.assign(live, { text: '', thinking: '', seconds: 0 });
+            live.clear();
             const started = await api('/api/trials/start', 'POST', { label: picked.label, arms: [...picked.arms], images: picked.images, hints: picked.hints, seeds, limit: picked.limit });
             page = started;
             openTrial = started.trial_id;
             shownHints = null;
             render();
         }) }, busy ? 'Running…' : `Run the test (${total} captions)`);
-        const stop = busy ? h('button', { class: 'quiet', disabled: page.job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/trials/stop', 'POST'); render(); }) },
-            page.job.stopping ? 'Stopping after this caption…' : 'Cancel') : null;
+        const stop = busy ? h('button', { class: 'quiet', disabled: page.job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/trials/stop', 'POST'); refreshLive(); e.target.textContent = 'Stopping after the captions in flight…'; }) },
+            page.job.stopping ? 'Stopping after the captions in flight…' : 'Cancel') : null;
         return h('div', { class: 'card' },
             h('h2', null, candy('Take a Bite', 'run the test')),
             h('div', { class: 'grid2', style: 'margin-top:10px' },
@@ -193,27 +193,46 @@
                         h('input', { type: 'text', value: picked.label, placeholder: 'such as "16 reference images, baseline against v2"', oninput: (e) => { picked.label = e.target.value; } })))),
             h('div', { class: 'row' }, go, stop,
                 h('button', { class: 'quiet', onclick: showRequest }, 'Show the exact request'),
-                h('span', { class: 'hint' }, App.settings.model ? `Model: ${App.settings.model}` : 'No model chosen yet: pick one in the Candy Shop (Connect) tab.')),
+                h('span', { class: 'hint' }, App.settings.model ? `Model: ${App.settings.model} · ${App.settings.requests_at_once || 4} at once` : 'No model chosen yet: pick one in the Candy Shop (Connect) tab.')),
             h('div', { id: 'tasteLive' }, liveView()));
+    }
+
+    // One small box per caption being written. The thinking box keeps its open or closed state between updates.
+    const thinkingOpen = new Map();
+    function flightBox(card) {
+        const think = card.thinking ? h('details', { class: 'taste-think', open: thinkingOpen.has(card.order) ? thinkingOpen.get(card.order) : !card.text,
+            ontoggle: (e) => thinkingOpen.set(card.order, e.target.open) },
+            h('summary', null, 'Thinking', h('span', { class: 'plain' }, 'not part of the caption')), h('pre', null, card.thinking.slice(-1500))) : null;
+        return h('div', { class: 'taste-flight' },
+            h('div', { class: 'hint', title: card.rel }, h('b', null, card.rel)),
+            h('div', { class: 'hint' }, `Seed ${card.seed} · ${card.hints ? 'with' : 'without'} hint · ${card.seconds || 0} s · ${card.arm}`),
+            think,
+            h('p', { class: 'taste-text' }, card.text || (card.thinking ? '' : 'Waiting for the first words…')));
     }
 
     function liveView() {
         const job = page.job || {};
         if (job.state !== 'running') return job.message ? h('p', { class: 'hint', style: 'margin-top:12px' }, job.message) : null;
-        const now = job.now || {};
+        const cards = [...live.values()].sort((a, b) => a.order - b.order);
         return h('div', { class: 'taste-live', role: 'status' },
             h('div', { class: 'spread' },
-                h('b', null, `Caption ${Math.min(job.done + 1, job.total)} of ${job.total}`, job.failed ? `, ${job.failed} failed` : ''),
-                h('span', { class: 'hint' }, now.rel ? `${now.rel} · ${now.arm} · ${now.hints ? 'with' : 'without'} hint · seed ${now.seed} · ${live.seconds || 0} s` : 'Getting ready…')),
+                h('b', null, `${job.done} of ${job.total} captions done`, job.failed ? `, ${job.failed} failed` : ''),
+                h('span', { class: 'hint' }, job.stopping ? 'Stopping: no new caption is started; the ones in flight finish.'
+                    : cards.length ? `${cards.length} being written now (up to ${job.at_once || 1} at once)` : 'Getting ready…')),
             h('div', { class: 'taste-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })),
-            live.thinking ? h('details', { class: 'taste-think', open: !live.text },
-                h('summary', null, 'Thinking', h('span', { class: 'plain' }, 'not part of the caption')), h('pre', null, live.thinking.slice(-1500))) : null,
-            h('p', { class: 'taste-text' }, live.text || (live.thinking ? '' : 'Waiting for the first words…')));
+            h('div', { class: 'taste-flights' }, cards.map(flightBox)));
     }
 
     function refreshLive() {
         const slot = $('#tasteLive');
         if (slot && mode === 'new') slot.replaceChildren(liveView());
+    }
+
+    // The server's list of requests in flight is the truth; the words in each come from the text events.
+    function syncFlights(list) {
+        const now = new Set((list || []).map((card) => card.order));
+        for (const order of [...live.keys()]) if (!now.has(order)) { live.delete(order); thinkingOpen.delete(order); }
+        for (const card of list || []) live.set(card.order, { ...(live.get(card.order) || {}), ...card });
     }
 
     // --- Saved tests and results ----------------------------------------------
@@ -223,8 +242,8 @@
             h('h2', null, candy('Test Batches', 'every test run on this folder')),
             page.trials.length ? h('table', { style: 'margin-top:8px' },
                 h('tr', null, h('th', null, 'Test'), h('th', null, 'Recipes'), h('th', null, 'Images'), h('th', null, 'Hints'), h('th', null, 'Captions'), h('th', null, 'Export'), h('th')),
-                page.trials.map((t) => h('tr', { class: t.id === openTrial ? 'taste-row-on' : '' },
-                    h('td', null, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openTrial = t.id; shownHints = null; render(); } }, t.label),
+                page.trials.map((t) => h('tr', { class: t.id === openTrial ? 'taste-row-on' : '', 'data-trial': t.id },
+                    h('td', null, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openTrial = t.id; shownHints = null; markOpenTest(); refreshResults(); } }, t.label),
                         h('div', { class: 'hint' }, `${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
                     h('td', null, t.arms.join(' · ')),
                     h('td', null, t.images),
@@ -267,7 +286,7 @@
             h('div', { class: 'spread' },
                 h('h2', null, 'Results: ', d.label),
                 d.hint_modes.length > 1 ? h('div', { class: 'row' }, d.hint_modes.map((m) => h('button', {
-                    class: 'quiet small' + (m === shownHints ? ' taste-on' : ''), onclick: () => { shownHints = m; render(); },
+                    class: 'quiet small' + (m === shownHints ? ' taste-on' : ''), onclick: () => { shownHints = m; refreshResults(); },
                 }, m === 'with' ? 'With hints' : 'Without hints'))) : h('span', { class: 'hint' }, d.hints === 'with' ? 'With hints' : 'Without hints')),
             h('p', { class: 'hint', style: 'margin:6px 0' }, `${d.model || 'model not recorded'} · seeds ${d.seeds.join(', ')} · ${d.count} captions · ${d.state}. Nothing here is scored; use Export above to hand the test to your scoring model.`),
             h('table', { style: 'margin:8px 0 4px' },
@@ -279,7 +298,7 @@
             h('div', { class: 'taste-grid taste-head', style: `grid-template-columns:${columns}` }, h('span'), d.arms.map((a) => h('b', null, a.name, h('span', { class: 'plain' }, a.thinking ? 'thinking on' : 'thinking off')))),
             d.images.map((block) => h('div', { class: 'taste-grid', style: `grid-template-columns:${columns}` },
                 h('div', null,
-                    h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel) }),
+                    h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),
                     h('div', { class: 'hint', style: 'word-break:break-all' }, block.rel),
                     h('details', null, h('summary', { class: 'hint' }, 'Tags and hint'),
                         h('p', { class: 'hint' }, h('b', null, 'Tags: '), block.tags || 'none'),
@@ -298,33 +317,62 @@
             button('old', 'Old test bench', 'the field recipes; kept until the new design replaces them'));
     }
 
+    // The results card is kept from one render to the next and only refreshed, so the page never shrinks
+    // while new results load. A page that shrank under the reader is what made it jump to the top.
+    let resultsSlot = null;
     async function render() {
         if (mode === 'old') {
             panel.replaceChildren(switcher(), App.tabs.benchOld.host);
             return;
         }
         if (needsDataset(panel)) return;
-        const results = h('div', { id: 'tasteResults' });
-        panel.replaceChildren(switcher(), recipeCard(), imagesCard(), runCard(), testsCard(), results);
+        resultsSlot = resultsSlot || h('div', { id: 'tasteResults' });
+        panel.replaceChildren(switcher(), recipeCard(), imagesCard(), runCard(), testsCard(), resultsSlot);
         await refreshResults();
     }
 
-    // Redraw only the results, so a running test fills in without disturbing what you are typing above.
+    // A picture's width and height, so the page keeps room for it before it has loaded.
+    function pictureSize(id) {
+        const image = (App.dataset.images || []).find((i) => i.id === id);
+        return image && image.width && image.height ? { width: image.width, height: image.height } : {};
+    }
+
+    // Redraw only the results, so a running test fills in, and a click on a test or on "With hints",
+    // changes only this card. The page stays where it was scrolled: the card keeps its height until the
+    // new pictures are in, so the page never shrinks under the reader.
     async function refreshResults() {
-        const slot = $('#tasteResults');
-        if (!slot || mode !== 'new') return;
+        const slot = resultsSlot;
+        if (!slot || !slot.isConnected || mode !== 'new') return;
         try {
             const view = await resultsCard();
-            if ($('#tasteResults') === slot) slot.replaceChildren(view);
+            if (slot !== resultsSlot) return;
+            const y = window.scrollY;
+            slot.style.minHeight = `${slot.offsetHeight}px`;
+            slot.replaceChildren(view);
+            if (window.scrollY !== y) window.scrollTo(0, y);
+            const loading = $$('img', slot).filter((img) => !img.complete).map((img) => new Promise((done) => {
+                img.addEventListener('load', done, { once: true });
+                img.addEventListener('error', done, { once: true });
+            }));
+            await Promise.race([Promise.all(loading), new Promise((done) => setTimeout(done, 3000))]);
+            if (slot.isConnected) slot.style.minHeight = '';
         } catch (err) { toast(err.message, true); }
     }
     const refreshSoon = debounce(refreshResults, 500);
 
-    on('trial_text', (event) => { Object.assign(live, event); refreshLive(); });
+    function markOpenTest() {
+        $$('tr[data-trial]', panel).forEach((row) => row.classList.toggle('taste-row-on', Number(row.dataset.trial) === openTrial));
+    }
+
+    on('trial_text', (event) => {
+        if (!live.has(event.order)) return;          // a late update for a caption that has already finished
+        live.set(event.order, { ...live.get(event.order), ...event });
+        refreshLive();
+    });
     on('trial_progress', (event) => {
         const was = page.job && page.job.state;
         page.job = event;
-        if (event.now && !event.now.text) Object.assign(live, { text: '', thinking: '', seconds: 0 });
+        syncFlights(event.in_flight);
         if (was === 'running' && event.state !== 'running') {
             playGumdrops();
             if (App.tab === 'bench' && mode === 'new') act(null, async () => { await load(); await render(); });
@@ -339,8 +387,9 @@
         show: () => act(null, async () => {
             if (mode === 'old') { await render(); await App.tabs.benchOld.show(); return; }
             if (App.dataset.open) await load();
+            syncFlights(page.job && page.job.in_flight);
             await render();
         }),
-        reset: () => { openTrial = null; shownHints = null; if (App.tabs.benchOld.reset) App.tabs.benchOld.reset(); },
+        reset: () => { openTrial = null; shownHints = null; resultsSlot = null; if (App.tabs.benchOld.reset) App.tabs.benchOld.reset(); },
     };
 })();
