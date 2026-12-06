@@ -38,7 +38,7 @@
         const draft = JSON.parse(JSON.stringify(r));
         const box = (key, rows, note) => h('div', { class: 'field' },
             h('label', null, note[0], h('span', { class: 'plain' }, note[1])),
-            h('textarea', { rows, value: r[key] || '', disabled: locked, spellcheck: 'false', oninput: (e) => { draft[key] = e.target.value; } }));
+            h('textarea', { rows, value: r[key] || '', disabled: locked, oninput: (e) => { draft[key] = e.target.value; } }));
         const number = ([key, label, needs]) => {
             const ignored = !book.sent.includes(needs);
             return h('div', { class: 'taste-number' + (ignored ? ' grayed' : ''), title: ignored ? 'This model server is not sent this setting. Set it in the server itself.' : '' },

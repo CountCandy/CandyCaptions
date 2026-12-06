@@ -262,7 +262,7 @@
         const flaggedFields = new Set(d.reasons.map((r) => r.field).filter(Boolean));
         const over = d.tokens > d.token_limit;
 
-        const caption = h('textarea', { id: 'reviewCaption', rows: 5, value: d.caption, onchange: (e) => act(null, () => saveText('caption', e.target.value)) });
+        const caption = keepSaved(h('textarea', { id: 'reviewCaption', rows: 5, value: d.caption }), (text) => act(null, () => saveText('caption', text)));
         const counter = h('span', { class: 'counter' + (over ? ' over' : ''), title: `Tags plus description, counted with: ${d.tokenizer.source}` },
             `${d.words} words · ${d.tokens} of ${d.token_limit} tokens${d.tokenizer.exact ? '' : ' (approximate)'}${over ? ' · over the limit' : ''}`);
         caption.addEventListener('input', () => { counter.textContent = `${caption.value.trim().split(/\s+/).filter(Boolean).length} words · saves when you click away`; counter.className = 'counter'; });
@@ -323,7 +323,7 @@
                         (d.auto.removed || []).length ? h('div', null, 'Took out, as not shown in the image: ', d.auto.removed.map((s) => h('span', { class: 'chip neutral', style: 'margin:2px' }, s)), h('span', { class: 'hint' }, ' The earlier caption is in the history below.')) : null,
                         d.auto.error ? h('div', { class: 'hint' }, d.auto.error) : null) : null,
                     h('label', null, 'Tags', h('span', { class: 'plain' }, d.rel.replace(/\.[^.]+$/, '') + '.txt')),
-                    h('textarea', { rows: 3, value: d.tags, onchange: (e) => act(null, () => saveText('tags', e.target.value)) }),
+                    keepSaved(h('textarea', { rows: 3, value: d.tags }), (text) => act(null, () => saveText('tags', text))),
                     tagChanges(d.id, d.tagging, (reply) => refreshFrom(reply)),
                     (d.unmentioned || []).length ? h('p', { class: 'hint', style: 'margin-top:6px', title: 'A rough word match: the caption may cover some of these in other words. To have the model use the tags, tick "I have checked the tags" in the Pantry\'s Label Maker, then Regenerate.' },
                         h('b', null, 'Tagged, but not found in the caption: '), d.unmentioned.map((t) => t.replace(/_/g, ' ')).join(', ')) : null,

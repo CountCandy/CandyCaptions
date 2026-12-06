@@ -85,6 +85,24 @@ function debounce(fn, ms = 500) {
     return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
+// Save a text box when you leave it, and also when something edits it from outside the box.
+// A spelling extension such as LanguageTool can apply its fix after the box has lost focus. The browser
+// sends no `change` for that, so without this the corrected text would show on screen and never be saved.
+// Nothing is saved while you are still typing in the box, so the page never redraws under the cursor.
+function keepSaved(area, save) {
+    let last = area.value;
+    const run = () => {
+        if (area.value === last) return;
+        last = area.value;
+        save(area.value);
+    };
+    const late = debounce(run, 400);
+    area.addEventListener('change', run);
+    area.addEventListener('blur', run);
+    area.addEventListener('input', () => { if (document.activeElement !== area) late(); });
+    return area;
+}
+
 // --- Flags and health badges: each has an icon as well as a color ---
 const FLAGS = {
     uncertain: { candy: 'Mixed Flavors', plain: 'uncertain words', icon: '◐' },
@@ -243,14 +261,13 @@ function tagChanges(id, tagging, after) {
 
 function hintBox(id, value, onsave, attrs = {}) {
     const status = h('span', { class: 'plain' }, 'one line telling the model what is in this image');
-    const area = h('textarea', {
+    const area = keepSaved(h('textarea', {
         rows: 2, value: value || '', placeholder: 'An elf girl sits on a tree stump and plays an ocarina.',
-        onchange: () => act(null, async () => {
-            const saved = (await api(`/api/image/${id}/note`, 'PUT', { text: area.value })).note;
-            status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
-            if (onsave) onsave(saved);
-        }),
-    });
+    }), (text) => act(null, async () => {
+        const saved = (await api(`/api/image/${id}/note`, 'PUT', { text })).note;
+        status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
+        if (onsave) onsave(saved);
+    }));
     return h('div', attrs, h('label', null, 'Hint', status), area);
 }
 
