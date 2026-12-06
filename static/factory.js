@@ -81,7 +81,31 @@
                 s.written ? `${s.flagged} of ${s.written} captions have a flagged sentence: banned words (this dataset's Leave-Out Jars), hedges, or a body part's own left or right. No caption is changed.`
                     : 'They flag each caption as it is written.'),
                 [s.flagged ? h('button', { class: 'quiet small', onclick: () => setShowing('flagged') }, 'Show the flagged ones') : null]),
-            step(7, 'Save to the files', 'build piece 4, next', h('p', { class: 't-help' }, 'Writing each caption to its picture_nl.txt, with the old file kept in the image\'s history, comes in piece 4. Until then the captions stay in the app.')));
+            saveStep());
+    }
+
+    // Step 7 (piece 4): the captions into picture_nl.txt and the reviewed tags into picture.txt, after asking.
+    function saveStep() {
+        const plan = page.save, skipped = plan.skipped;
+        const count = plan.new + plan.replace;
+        const left = Object.entries(skipped).filter(([, names]) => names.length);
+        return step(7, 'Save to the files', 'what your trainer reads', h('div', null,
+            h('p', { class: 't-help' }, 'Each caption goes into its picture_nl.txt, and each reviewed tag list into its picture.txt. The old files are kept in each image\'s history.'),
+            h('div', { class: 'chips', style: 'margin-top:8px' },
+                tag(`${plan.new} new caption files`), plan.replace ? chip('warn', `${plan.replace} replace a caption file`, { title: 'These images already have a picture_nl.txt with other text. The old text is kept in the image\'s history.' }) : null,
+                plan.same ? tag(`${plan.same} already saved`) : null, tag(`${plan.tags} tag lists to save`)),
+            left.length ? h('p', { class: 't-help', style: 'margin-top:8px' }, 'Left alone: ', left.map(([why, names]) => `${names.length} ${why} (${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''})`).join('; '), '.') : null),
+            [h('button', { disabled: busy() || !(count || plan.tags), onclick: (e) => act(e.target, async () => {
+                const parts = [count ? `${plural(count, 'caption file')}` : null, plan.tags ? `${plural(plan.tags, 'tag file')}` : null].filter(Boolean);
+                if (!confirm(`Write ${parts.join(' and ')} into your dataset folder?${plan.replace ? `\n\n${plural(plan.replace, 'caption file')} already ${plan.replace === 1 ? 'holds' : 'hold'} other text; it is kept in the image's history.` : ''}${page.lists_locked ? '\n\nYour tag files are locked against automatic changes; this is your own step, so the reviewed lists are written anyway.' : ''}`)) return;
+                const data = await api('/api/factory/save', 'POST', {});
+                const r = data.result;
+                page = data;
+                toast(`Saved ${plural(r.captions, 'caption file')} and ${plural(r.tags.saved, 'tag file')}.${r.unchanged ? ` ${r.unchanged} already matched.` : ''}`);
+                render();
+            }) }, `Save to the files (${count + plan.tags})`),
+            h('a', { href: '/api/factory/export', title: 'Every image, step by step: tags, tag check, notes, the reviewed list, the caption and its checks' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+            h('a', { href: '/api/factory/export?format=json', title: 'The same, with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)'))]);
     }
 
     function captionStep() {
@@ -197,6 +221,9 @@
         if (r.stale) out.push(chip('warn', 'out of date', { title: `Since it was written, ${r.stale}. Write it again with "Not written, failed or out of date".` }));
         if (r.flags.length) out.push(chip('warn', `${plural(r.flags.length, 'sentence')} flagged`));
         if (r.caption) out.push(tag(`${r.words} words`));
+        if (r.caption && !r.error) out.push(r.file === 'same' ? tag('in the file', { title: r.saved_at ? `Saved ${new Date(r.saved_at * 1000).toLocaleString()}` : 'Its picture_nl.txt already holds this caption.' })
+            : r.file === 'other' ? chip('info', 'file holds other text', { title: 'Its picture_nl.txt holds different text. Saving replaces it, and keeps the old text in history.' })
+                : chip('info', 'not saved yet'));
         return out;
     }
 
@@ -240,7 +267,7 @@
         filterSlot = h('div', null, filterBar());
         drawList();
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, 'Captions', h('span', { class: 't-plain' }, 'kept in the app until piece 4 saves them')), filterSlot),
+            h('div', { class: 'card-head' }, h('h2', null, 'Captions', h('span', { class: 't-plain' }, 'kept in the app until you save them')), filterSlot),
             listSlot);
     }
 

@@ -7,8 +7,9 @@ written only when the owner clicks, after the review.
 
 The caption step is this module: every image, a few at a time, one request each, with its reviewed tags (or its
 tag file, when the tags were not checked or the check is out of date) and its hint. The recipe is the one chosen
-here, or the default for the dataset's kind. A caption is kept in the app, with exactly what was sent; writing
-`picture_nl.txt` is build piece 4. The code checks flag; they never change a caption.
+here, or the default for the dataset's kind. A caption is kept in the app, with exactly what was sent, until the
+owner saves it (build piece 4, `save_files`): then it goes into `picture_nl.txt`, and the reviewed tags into
+`picture.txt`, with the old files kept in each image's history. The code checks flag; they never change a caption.
 
 A caption whose tags or hint changed after it was written is marked out of date, and the owner chooses when to
 write it again. A failed image is marked; nothing is retried by itself. The run can be paused, resumed or
@@ -108,7 +109,10 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
         record = image.get("captionrun") or {}
         caption = record.get("caption") or ""
         flags = checks.check(caption, banned)
+        in_file = project.read_caption(image)
         out.append({
+            "file": "same" if caption and in_file == caption.strip() else "other" if in_file else "none",
+            "saved_at": (record.get("saved") or {}).get("at"),
             "id": image["id"], "rel": image["rel"], "hint": bool((image.get("note") or "").strip()),
             "done": bool(record.get("at")), "caption": caption, "words": record.get("words") or 0,
             "error": record.get("error") or "", "partial": record.get("partial") or "",
@@ -300,3 +304,134 @@ class CaptionRun:
             self.in_flight = {}
             self._go.set()
             self._tell()
+
+
+# -- piece 4: saving to the files, and the step-by-step export ------------------------------
+
+def to_save(project: Project, image: dict[str, Any]) -> str:
+    """Why an image's caption cannot be saved now ("" when it can): not written, failed, cut off or out of date."""
+    record = image.get("captionrun") or {}
+    if not record.get("caption"):
+        return "failed" if record.get("at") else "not written"
+    if record.get("error"):
+        return "cut off"
+    if out_of_date(project, image):
+        return "out of date"
+    return ""
+
+
+def save_plan(project: Project) -> dict[str, Any]:
+    """What "Save to the files" would do now, for the page to show before it asks."""
+    plan = {"new": 0, "replace": 0, "same": 0, "skipped": {"failed": [], "cut off": [], "out of date": []}}
+    for image in project.store.images():
+        if (image.get("health") or {}).get("unreadable") or image.get("missing"):
+            continue
+        why = to_save(project, image)
+        if why in plan["skipped"]:
+            plan["skipped"][why].append(image["rel"])
+        if why:
+            continue
+        now = project.read_caption(image)
+        caption = image["captionrun"]["caption"].strip()
+        plan["same" if now == caption else "replace" if now else "new"] += 1
+    for names in plan["skipped"].values():
+        names.sort(key=natural_key)
+    tags = [r for r in tagcheck.review_rows(project) if r["checked"] and not r.get("stale") and not r.get("in_file")]
+    plan["tags"] = len(tags)
+    return plan
+
+
+def save_files(project: Project, image_ids: list[int] | None = None) -> dict[str, Any]:
+    """Write each saved-ready caption into its picture_nl.txt, and the reviewed tags into the tag files.
+
+    The owner's own step after the run. The old files are kept in each image's history. A caption that failed,
+    was cut off, or is out of date is left alone and named. Returns the counts and the names skipped."""
+    plan = save_plan(project)
+    written = replaced = same = 0
+    for image in project.store.images():
+        if image_ids is not None and image["id"] not in image_ids:
+            continue
+        if (image.get("health") or {}).get("unreadable") or image.get("missing") or to_save(project, image):
+            continue
+        record = image["captionrun"]
+        caption = record["caption"].strip()
+        now = project.read_caption(image)
+        if now == caption:
+            same += 1
+        else:
+            project.write_caption(image, caption, "the caption from Candy Factory (Run) was saved")
+            replaced += 1 if now else 0
+            written += 1
+        project.store.update_image(image["id"], captionrun={**record, "saved": {"at": time.time(), "text": caption}})
+    tags = tagcheck.save_tags(project, image_ids)
+    return {"captions": written, "replaced": replaced, "unchanged": same, "tags": tags, "skipped": plan["skipped"]}
+
+
+def export_json(project: Project, app_settings: dict[str, Any], banned: list[str]) -> dict[str, Any]:
+    """Every image's way through the steps, in order: hint, tags, tag check, tag notes, hand edits, the reviewed
+    list, the caption with what was sent, the code checks, and whether it is in the files."""
+    tags_by_rel = {image["rel"]: image for image in tagcheck.export_json(project, app_settings)["images"]}
+    images = []
+    for row in rows(project, banned):
+        image = project.store.image(row["id"]) or {}
+        record = image.get("captionrun") or {}
+        tag_part = tags_by_rel.get(row["rel"])
+        images.append({
+            "rel": row["rel"], "hint": image.get("note") or "",
+            "tag_file_now": project.read_tags(image),
+            "tags": tag_part and {k: tag_part.get(k) for k in ("prompt", "original_tags", "held_back", "tags_sent", "tag_check",
+                                                                 "tag_notes", "tag_notes_reply", "what_the_tag_notes_changed",
+                                                                 "hand_edits", "final_tags", "out_of_date")},
+            "caption": record.get("at") and {
+                "recipe": (record.get("recipe") or {}).get("name"), "model": record.get("model"), "settings": record.get("settings"),
+                "tags_sent": record.get("tags"), "tags_from": record.get("tags_from"), "hint_sent": record.get("hint"),
+                "thinking_asked": record.get("thinking_asked"), "thinking_seen": record.get("thought"),
+                "seconds": record.get("seconds"), "words": record.get("words"), "text": record.get("caption"),
+                "error": record.get("error"), "request": record.get("request")},
+            "code_checks": row["flags"], "out_of_date": row["stale"],
+            "caption_file": {"same": "holds this caption", "other": "holds other text", "none": "none yet"}[row["file"]],
+        })
+    return {"dataset": str(project.folder), "exported": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "note": "Each image's steps in order. Every model request held one image. The trigger word is never sent. "
+                    "The code checks only flag. Nothing was scored.", "banned_words": banned, "images": images}
+
+
+def export_markdown(project: Project, app_settings: dict[str, Any], banned: list[str]) -> str:
+    """The same, as one page to read top to bottom."""
+    data = export_json(project, app_settings, banned)
+    join = lambda items: ", ".join(items or []) or "(none)"      # noqa: E731
+    lines = ["# CandyCaption: every image, step by step", "", f"- Dataset: {data['dataset']}", f"- Exported: {data['exported']}",
+             f"- {data['note']}", f"- Banned words checked: {join(banned)}", ""]
+    for image in data["images"]:
+        lines += [f"## {image['rel']}", "", f"- Hint: {image['hint'] or '(none)'}", f"- Tag file now: {image['tag_file_now'] or '(none)'}"]
+        tags = image["tags"]
+        if tags:
+            check = tags["tag_check"] or {}
+            lines += [f"- Tag check ({tags['prompt']}), tags sent: {join(tags['tags_sent'])}"]
+            if tags["held_back"]:
+                lines.append(f"- Held back (the trigger word): {join(tags['held_back'])}")
+            lines += ["", "```text", check.get("reply") or "(no reply)", "```", ""]
+            if tags["tag_notes"]:
+                lines += [f"- Tag notes: {tags['tag_notes']}", "", "```text", (tags["tag_notes_reply"] or {}).get("reply") or "(no reply)", "```", ""]
+            hand = tags["hand_edits"] or {}
+            if any(hand.values()):
+                lines.append(f"- By hand: took out {join(hand.get('drop'))}; put back {join(hand.get('keep'))}; added {join(hand.get('add'))}")
+            lines.append(f"- Reviewed tags: {join(tags['final_tags'])}" + (f" (out of date: {tags['out_of_date']})" if tags["out_of_date"] else ""))
+        else:
+            lines.append("- Tag check: not run")
+        caption = image["caption"]
+        if caption:
+            lines += [f"- Caption: {caption['recipe']}, {caption['model']}, thinking asked {'on' if caption['thinking_asked'] else 'off'}, "
+                      f"seen {'yes' if caption['thinking_seen'] else 'no'}, {caption['words']} words, {caption['seconds']} s",
+                      f"- Tags sent ({caption['tags_from']}): {caption['tags_sent'] or '(none)'}", f"- Hint sent: {caption['hint_sent'] or '(none)'}",
+                      "", caption["text"] or f"(no caption: {caption['error']})", ""]
+            if caption["text"] and caption["error"]:
+                lines.append(f"- Warning: {caption['error']}")
+            if image["code_checks"]:
+                lines += [f"- Code checks: {checks.summary(image['code_checks'])}", *[f"  - \"{f['sentence']}\"" for f in image["code_checks"]]]
+            if image["out_of_date"]:
+                lines.append(f"- Out of date: {image['out_of_date']} since it was written")
+        else:
+            lines.append("- Caption: not written yet")
+        lines += [f"- Caption file: {image['caption_file']}", ""]
+    return "\n".join(lines).rstrip() + "\n"

@@ -394,7 +394,7 @@ const TAB_INTROS = {
     style: ['Optional, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
     labels: ['Step 3.', ' Tag the images, let the model check each list, then review them all: write tag notes where it went wrong and send them together. No tag file changes on this tab.'],
     bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
-    run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions. Captions are kept in the app; nothing on this tab writes a file yet.'],
+    run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions. Captions are kept in the app until you save them to the files in step 7.'],
     review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
     recipes: ['The prompts.', ' Each recipe is one version of the prompts and thinking. Write one here, then test it against the others in Taste Test (Test bench).'],
 };

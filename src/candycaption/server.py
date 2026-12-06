@@ -1439,7 +1439,9 @@ def factory_payload() -> dict[str, Any]:
             "stale": sum(1 for r in rows if r["stale"]),
             "to_write": sum(1 for r in rows if not r["caption"] or r["error"] or r["stale"]),
             "flagged": sum(1 for r in written if r["flags"]),
+            "in_files": sum(1 for r in written if r["file"] == "same"),
         },
+        "save": factory.save_plan(proj), "lists_locked": bool(ds.get("tags_locked")),
     }
 
 
@@ -1484,6 +1486,30 @@ async def factory_start(body: dict = Body(default={})):
     job.start(images, factory.caption_recipe(proj.store.settings()))
     state.factory = job
     return await asyncio.to_thread(factory_payload)
+
+
+@app.post("/api/factory/save")
+async def factory_save(body: dict = Body(default={})):
+    """Piece 4: write the captions into the picture_nl.txt files and the reviewed tags into the tag files."""
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    result = await asyncio.to_thread(factory.save_files, project(), ids)
+    return {"result": result, **(await asyncio.to_thread(factory_payload))}
+
+
+@app.get("/api/factory/export")
+async def factory_export(format: str = "md"):
+    """Every image, step by step: tags, tag check, notes, the reviewed list, the caption and its checks."""
+    proj, settings = project(), load_settings()
+    name = f"{proj.folder.name} step by step {time.strftime('%Y-%m-%d %H-%M')}"
+    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", name).strip()
+    if format == "json":
+        text, kind, suffix = json.dumps(factory.export_json(proj, settings, banned_words()), indent=2, ensure_ascii=False), "application/json", "json"
+    else:
+        text, kind, suffix = factory.export_markdown(proj, settings, banned_words()), "text/markdown", "md"
+    return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
 
 
 @app.post("/api/factory/{action}")

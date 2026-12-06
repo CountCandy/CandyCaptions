@@ -207,3 +207,91 @@ def test_candy_factory_routes(settings, folder):
         assert app.post("/api/factory/jump").status_code == 404
     server.state.project = None
     server.state.factory = None
+
+
+# -- piece 4: saving to the files, and the step-by-step export ------------------------------------
+
+async def test_saving_writes_the_captions_and_reviewed_tags_and_keeps_the_old_files(settings, folder):
+    project = open_project(folder)
+    project.store.save_settings({**project.store.settings(), "trigger": "kandy", "caption_recipe": "writing-v2"})
+    (folder / "a (2)_nl.txt").write_text("An old caption.\n", encoding="utf-8")
+    tag_job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+    tag_job.start("check", tag_job.check_todo("new"))
+    await tag_job.wait()
+    await run(project, settings)
+    plan = factory.save_plan(project)
+    assert (plan["new"], plan["replace"], plan["same"]) == (1, 1, 0) and plan["skipped"]["failed"] == ["a (10).png"]
+    assert plan["tags"] == 1                                    # a (1): the check took mock_wrong out
+    result = factory.save_files(project)
+    assert result["captions"] == 2 and result["replaced"] == 1 and result["tags"]["saved"] == 1
+    one = project.store.image_by_rel("a (1).png")
+    assert (folder / "a (1)_nl.txt").read_text(encoding="utf-8").strip() == one["captionrun"]["caption"]
+    assert (folder / "a (1).txt").read_text(encoding="utf-8").strip() == "kandy, 1girl, apron"   # the trigger stays first
+    two = project.store.image_by_rel("a (2).png")
+    assert [h["old"] for h in project.store.history(two["id"]) if h["kind"] == "caption"] == ["An old caption."]
+    assert not (folder / "a (10)_nl.txt").exists()              # the failed one is left alone
+    rows = {r["rel"]: r for r in factory.rows(project, [])}
+    assert rows["a (1).png"]["file"] == "same" and rows["a (1).png"]["saved_at"] and not rows["a (1).png"]["stale"]
+    # Saving again changes nothing; a hand edit to a file shows as other text.
+    assert factory.save_files(project)["captions"] == 0
+    (folder / "a (2)_nl.txt").write_text("Edited by hand.", encoding="utf-8")
+    assert {r["rel"]: r for r in factory.rows(project, [])}["a (2).png"]["file"] == "other"
+
+
+async def test_cut_off_and_out_of_date_captions_are_not_saved(settings, folder):
+    project = open_project(folder)
+    await run(project, settings)
+    one = project.store.image_by_rel("a (1).png")
+    project.store.update_image(one["id"], captionrun={**one["captionrun"], "error": "The caption was cut off at the token limit."})
+    two = project.store.image_by_rel("a (2).png")
+    project.store.update_image(two["id"], note="A new hint.")
+    plan = factory.save_plan(project)
+    assert plan["skipped"]["cut off"] == ["a (1).png"] and plan["skipped"]["out of date"] == ["a (2).png"]
+    assert factory.save_files(project)["captions"] == 0
+    assert not list(folder.glob("*_nl.txt"))
+
+
+async def test_the_step_by_step_export_holds_every_step(settings, folder):
+    project = open_project(folder)
+    project.store.save_settings({**project.store.settings(), "trigger": "kandy"})
+    project.store.update_image(project.store.image_by_rel("a (1).png")["id"], note="An apron.")
+    tag_job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+    tag_job.start("check", tag_job.check_todo("new"))
+    await tag_job.wait()
+    await run(project, settings, recipe=recipes.get_recipe("writing-v2"))
+    data = factory.export_json(project, settings, ["watermark"])
+    first = data["images"][0]
+    assert first["rel"] == "a (1).png" and first["hint"] == "An apron."
+    assert first["tags"]["held_back"] == ["kandy"] and "mock_wrong" not in first["tags"]["final_tags"]
+    assert first["caption"]["tags_from"] == "reviewed" and first["caption"]["request"] and first["caption_file"] == "none yet"
+    text = factory.export_markdown(project, settings, ["watermark"])
+    assert "## a (1).png" in text and "- Held back (the trigger word): kandy" in text and "KEEP:" in text
+    assert "- Caption: not written yet" not in text.split("## a (2).png")[0]
+
+
+def test_save_and_export_routes(settings, folder):
+    import time
+
+    from candycaption import server
+    from candycaption.config import save_settings
+
+    save_settings(settings)
+    server.state.project = None
+    server.state.factory = None
+    with TestClient(server.app) as app:
+        app.post("/api/dataset/open", json={"path": str(folder)})
+        app.put("/api/factory/settings", json={"recipe": "writing-v2"})
+        app.post("/api/factory/start", json={})
+        for _ in range(400):
+            if app.get("/api/factory/status").json()["job"]["state"] != "running":
+                break
+            time.sleep(0.02)
+        page = app.get("/api/factory").json()
+        assert page["save"]["new"] == 2 and page["steps"]["in_files"] == 0
+        saved = app.post("/api/factory/save", json={}).json()
+        assert saved["result"]["captions"] == 2 and saved["steps"]["in_files"] == 2 and saved["save"]["new"] == 0
+        exported = app.get("/api/factory/export")
+        assert exported.headers["content-disposition"].startswith('attachment; filename="set step by step') and "## a (1).png" in exported.text
+        assert app.get("/api/factory/export?format=json").json()["images"][0]["caption_file"] == "holds this caption"
+    server.state.project = None
+    server.state.factory = None
