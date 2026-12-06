@@ -1,5 +1,15 @@
 # CandyCaption - Agent Guidelines
 
+## Where the plan lives
+
+This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) builds the design in the project docs
+"Design doc 4" and "Build plan" (5 Dec 2026). Read those before changing anything.
+
+- One branch and one pull request per piece, into `recomp`. Merge nothing unless the owner says so.
+- The owner is not a programmer. Say which branch, what to click and what to expect, in plain American English.
+- Propose no new step or check without saying what test would show it beats the baseline.
+- The owner scores results with another model. The app's job in testing is a fair comparison and a clean export.
+
 ## Running commands
 
 Always use `uv run`:
@@ -13,23 +23,46 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 ## Rules the code keeps
 
 - The browser never talks to the model server. Every model request goes through `client.py`, holds
-  exactly one image, sets `stream` explicitly, and resends no earlier messages.
+  exactly one image and sets `stream` explicitly.
   The one exception is `style.explain` ("How does it differ?"), which sends four images to compare.
+- A request holds only its own image's tags, hint and messages. Nothing from another image is ever sent.
+  Earlier messages are resent in one place only: the owner's correction of an image's tag check, which
+  continues that image's own tag-check chat (step 3).
+- Every step runs as a batch: one step over every image before the next step starts.
+- One request writes the caption, with the image in front of the model. The caption step returns only the caption,
+  and the app does not rewrite it.
+- Code checks only flag. They never change a caption.
+- Nothing the model decides touches a tag file until the owner has reviewed it.
+- Nothing true is deleted on one model's say-so. A tag the model did not place is kept and shown.
+- No automatic step goes round twice. A step that fails on an image marks the image; it is not retried in a loop.
+- A recipe is data: the prompts, the settings and thinking per step. A test result is tied to the exact
+  recipe it ran with, and the exact request is always available.
 - A sampling setting the backend ignores (`backends.py`) is never sent and is grayed out in the UI.
+  LM Studio's chat endpoint does not list Min P, so it is not sent there; the owner sets it in LM Studio.
+- Tests and recipes write nothing into the dataset folder. The app's own data lives in its data folder.
+- The files the trainer reads keep their names and form: `picture.txt` holds the tags, comma-separated, and
+  `picture_nl.txt` holds the caption. They are the source of truth; the SQLite store only describes them.
+- When a hint or a tag changes after a later step has run, the image is marked out of date. Nothing is redone silently.
+- Every candy name in the UI shows its plain name next to it. Errors say what is wrong in plain words.
+- TagGUI is GPL-3.0: borrow ideas, not code.
+
+## The old design, still in the code
+
+The first version filled in a form of fields and wrote the paragraph from the form. That path keeps working
+until build piece 6 removes it, so the app runs at every point. Until then these rules still hold for it:
+
 - Fields are data: prefills carry their own field list and the JSON schema is built from it.
 - Nudity handling lives only in prefill text (`prefills.py`). No other module mentions it; a test checks this.
-- The `_nl.txt` files are the source of truth. The SQLite store only describes them and lives in the
-  app's data folder, never in the dataset.
-- Review chat is the only place a conversation exists, it covers one image, and it is discarded on close.
-  Promote-to-rule is the only way information moves between images.
-  Two features summarize across a dataset, and both are started and approved by the user: the Flavor Profile
+- Review chat covers one image and is discarded on close. Promote-to-rule is the only way information moves
+  between images.
+- Two features summarize across a dataset, and both are started and approved by the user: the Flavor Profile
   style check, and "Suggest style words" for the caption opening. Neither feeds back into captioning by itself.
 - The autopilot (`autopilot.py`) settles a doubt with `Captioner.revise`: one request, one image, no
   conversation. It never fails a finished caption, and it approves with `reviewed = 2`; `1` is a person's.
 - The caption opening is added by code in `Captioner.compose`. The model never sees or writes it, and
   comparisons between captions (`Project.body`) leave it out.
-- Every candy name in the UI shows its plain name next to it. Errors say what is wrong in plain words.
-- TagGUI is GPL-3.0: borrow ideas, not code.
+
+New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`).
 
 ## Frontend
 
