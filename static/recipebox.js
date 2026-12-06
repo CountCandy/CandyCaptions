@@ -172,6 +172,47 @@
                 }) }, r.builtin ? 'Reset' : 'Delete'))));
     }
 
+    // The Leave-Out Jars, one fold-out section each: the tags each keeps out of the tag files and the words it keeps
+    // out of the captions, in boxes you can add to. Label Maker (Tags) ticks them for each dataset.
+    let jars = [];
+    function jarsCard() {
+        const list = (items) => (items || []).join(', ');
+        return h('div', { class: 'card', style: 'margin-top:24px' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Leave-Out Jars', h('span', { class: 't-plain' }, 'what each leave-out preset cuts'))),
+            h('p', { class: 't-help' }, 'Tick the jars for each dataset in Label Maker (Tags). Changes here reach the tag files the next time the tagger writes them, or when you click "Apply the jars and lists to the tag files" there. The code checks in Taste Test flag the caption words.'),
+            jars.map((jar) => {
+                const draft = { tags: list(jar.tags), phrases: list(jar.phrases) };
+                let save = null;
+                const changed = () => { if (save) save.disabled = false; };
+                const box = (key, rows, attrs = {}) => h('textarea', { rows, value: draft[key], ...attrs, oninput: (e) => { draft[key] = e.target.value; changed(); } });
+                save = h('button', { disabled: true, onclick: (e) => act(e.target, async () => {
+                    const data = await api(`/api/wordlists/jars/${jar.id}`, 'PUT', draft);
+                    jars = data.jars;
+                    App.wordlists = data.wordlists;
+                    toast(`Saved the "${jar.name}" jar.`);
+                    render(jar.id);
+                }) }, 'Save this jar');
+                return h('details', { class: 'jar-edit', 'data-jar': jar.id },
+                    h('summary', null, h('b', null, jar.name), h('span', { class: 't-meta' }, ` · ${(jar.tags || []).length} tags, ${(jar.phrases || []).length} caption words · ticked at first for ${jar.starts}`),
+                        jar.changed ? h('span', null, ' ', chip('info', 'edited')) : null),
+                    h('p', { class: 't-help' }, jar.why),
+                    field('Tags it keeps out of the tag files', box('tags', 5, { spellcheck: 'false' }), { plain: 'commas or one per line',
+                        help: '* stands for anything: "* username" takes out every tag ending in username.' }),
+                    (jar.group_tags || []).length ? h('p', { class: 't-help' }, h('b', null, `It also takes out the "${jar.tag_groups.join('", "')}" tag group: `), list(jar.group_tags),
+                        '. That group is in the word lists below, under tag_map, tag_groups.') : null,
+                    field('Words it keeps out of the captions', box('phrases', 3), { plain: 'commas or one per line',
+                        help: 'The code checks flag these in a caption. They never change one.' }),
+                    h('div', { class: 'card-foot' }, save,
+                        jar.builtin && jar.changed ? h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => {
+                            if (!confirm(`Put the "${jar.name}" jar back as it came? Your changes to it are removed.`)) return;
+                            const data = await api(`/api/wordlists/jars/${jar.id}`, 'PUT', { reset: true });
+                            jars = data.jars;
+                            App.wordlists = data.wordlists;
+                            render(jar.id);
+                        }) }, 'Reset') : null));
+            }));
+    }
+
     // The word lists: the Leave-Out Jars' own tags, which tags are checked against which field, and the words
     // the old run compares. Kept here, below the recipes, as one block of JSON.
     function wordlistCard() {
@@ -186,23 +227,30 @@
                     let parsed;
                     try { parsed = JSON.parse(area.value); } catch (err) { throw new Error(`That is not valid JSON: ${err.message}`); }
                     App.wordlists = (await api('/api/wordlists', 'PUT', { wordlists: parsed })).wordlists;
+                    jars = (await api('/api/wordlists/jars')).jars;
                     toast('Word lists saved.');
+                    render();
                 }) }, 'Save word lists'),
                 h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => {
                     if (!confirm('Put the word lists back as they came? Your changes to them are removed.')) return;
                     App.wordlists = (await api('/api/wordlists', 'PUT', { reset: true })).wordlists;
-                    area.value = JSON.stringify(App.wordlists, null, 2);
+                    jars = (await api('/api/wordlists/jars')).jars;
+                    render();
                     toast('Word lists put back as they came.');
                 }) }, 'Reset')));
     }
 
-    function render() {
-        panel.replaceChildren(h('div', { class: 'cols side-left' }, h('div', null, listCard()), h('div', null, editorCard())), wordlistCard());
+    // `openJar` keeps that jar's section open after a save, so you stay where you were.
+    function render(openJar = null) {
+        const open = new Set([...panel.querySelectorAll('details.jar-edit[open]')].map((d) => d.dataset.jar));
+        if (openJar) open.add(openJar);
+        panel.replaceChildren(h('div', { class: 'cols side-left' }, h('div', null, listCard()), h('div', null, editorCard())), jarsCard(), wordlistCard());
+        panel.querySelectorAll('details.jar-edit').forEach((d) => { if (open.has(d.dataset.jar)) d.open = true; });
     }
 
     App.tabs.recipes = {
         show: () => act(null, async () => {
-            await Promise.all([load(), App.wordlists ? null : App.loadPrefills()]);
+            await Promise.all([load(), App.wordlists ? null : App.loadPrefills(), api('/api/wordlists/jars').then((d) => { jars = d.jars; })]);
             render();
         }),
         // Open one recipe, such as the tag check Label Maker (Tags) uses.

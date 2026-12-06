@@ -332,3 +332,34 @@ def leave_out_phrases(wordlists: dict[str, Any], ds: dict[str, Any]) -> list[str
     phrases = [p for preset in presets_for(wordlists, ds) if preset["active"] for p in preset.get("phrases") or []]
     own = [p.strip() for p in str(ds.get("caption_never") or "").replace("\n", ",").split(",") if p.strip()]
     return list(dict.fromkeys(phrases + own))
+
+
+def _items(value: Any) -> list[str]:
+    """A list from a text box: one item per line or between commas, spaces tidied, repeats dropped."""
+    items = value if isinstance(value, list) else str(value or "").replace("\n", ",").split(",")
+    out = [" ".join(str(item).split()) for item in items]
+    return list(dict.fromkeys(item for item in out if item))
+
+
+def edit_jar(wordlists: dict[str, Any], jar_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    """The word lists with one Leave-Out Jar changed: its tags, its caption words, its name or why. With
+    data["reset"], the jar goes back as it came. Returns the new word lists; nothing is saved here."""
+    out = copy.deepcopy(wordlists)
+    jars = out.setdefault("leave_out", [])
+    jar = next((j for j in jars if j.get("id") == jar_id), None)
+    if jar is None:
+        raise KeyError(jar_id)
+    if data.get("reset"):
+        default = next((j for j in DEFAULT_WORDLISTS["leave_out"] if j["id"] == jar_id), None)
+        if default is None:
+            raise KeyError(jar_id)
+        jars[jars.index(jar)] = copy.deepcopy(default)
+        return out
+    if "tags" in data:
+        jar["tags"] = _items(data["tags"])
+    if "phrases" in data:
+        jar["phrases"] = _items(data["phrases"])
+    for key in ("name", "why"):
+        if key in data and str(data[key] or "").strip():
+            jar[key] = " ".join(str(data[key]).split())
+    return out

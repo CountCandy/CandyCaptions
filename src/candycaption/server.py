@@ -42,7 +42,7 @@ from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from . import recipes, tagcheck, trials
-from .wordlists import DEFAULT_WORDLISTS, leave_out_phrases, load_wordlists, presets_for, save_wordlists
+from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="CandyCaption")
@@ -320,6 +320,38 @@ async def delete_prefill(prefill_id: str):
     prefills = [p for p in prefills if p["id"] != prefill_id]
     save_prefills(prefills)
     return {"prefills": prefills}
+
+
+@app.put("/api/wordlists/jars/{jar_id}")
+async def put_jar(jar_id: str, body: dict = Body(...)):
+    """Change one Leave-Out Jar (its tags, its caption words), or put it back as it came with "reset"."""
+    try:
+        lists = edit_jar(load_wordlists(), jar_id, body)
+    except KeyError:
+        raise fail(404, "That Leave-Out Jar is gone. Reload the page.")
+    save_wordlists(lists)
+    return {"wordlists": load_wordlists(), "jars": jar_view(lists)}
+
+
+def jar_view(lists: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each Leave-Out Jar as Recipe Box shows it: its own tags and words, the tag groups it also takes in, and
+    whether it differs from how it came."""
+    groups = (lists.get("tag_map") or {}).get("tag_groups") or []
+    defaults = {j["id"]: j for j in DEFAULT_WORDLISTS["leave_out"]}
+    out = []
+    for jar in lists.get("leave_out") or []:
+        default = defaults.get(jar.get("id"))
+        out.append({**jar, "builtin": default is not None,
+                    "changed": default is not None and any(jar.get(k) != default.get(k) for k in ("tags", "phrases", "name", "why")),
+                    "group_tags": [p for name in jar.get("tag_groups") or [] for g in groups if g.get("field") == name for p in g.get("patterns") or []],
+                    "starts": "every dataset" if jar.get("on") == "all" else "no dataset" if not jar.get("on") else
+                              ", ".join(str(x) for x in jar.get("on")) + " datasets"})
+    return out
+
+
+@app.get("/api/wordlists/jars")
+async def get_jars():
+    return {"jars": jar_view(load_wordlists())}
 
 
 @app.put("/api/presets")

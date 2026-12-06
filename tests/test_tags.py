@@ -456,3 +456,28 @@ def test_label_maker_routes(settings, tagged):
         assert changed["changed"] == 0 and changed["lists"]["trigger"] == "kandy"
     server.state.project = None
     server.state.tag_work = None
+
+
+def test_a_leave_out_jar_can_be_added_to_and_put_back(settings, tagged):
+    from candycaption import server
+    from candycaption.config import save_settings
+    from candycaption.wordlists import DEFAULT_WORDLISTS, load_wordlists
+
+    save_settings(settings)
+    server.state.project = None
+    with TestClient(server.app) as app:
+        jars = app.get("/api/wordlists/jars").json()["jars"]
+        marks = next(j for j in jars if j["id"] == "marks")
+        assert marks["builtin"] and not marks["changed"] and marks["starts"] == "every dataset"
+        assert next(j for j in jars if j["id"] == "style")["group_tags"]          # it takes in the style tag group
+        saved = app.put("/api/wordlists/jars/marks", json={"tags": "watermark,\n patreon  logo ,\nwatermark", "phrases": "watermark\nsigned"}).json()
+        marks = next(j for j in saved["jars"] if j["id"] == "marks")
+        assert marks["tags"] == ["watermark", "patreon logo"] and marks["phrases"] == ["watermark", "signed"] and marks["changed"]
+        assert "patreon logo" in next(j for j in load_wordlists()["leave_out"] if j["id"] == "marks")["tags"]
+        # The Label Maker's never list takes the new tag in at once.
+        app.post("/api/dataset/open", json={"path": str(tagged)})
+        assert "patreon logo" in tag_rules(server.project().store.settings())[1]
+        back = app.put("/api/wordlists/jars/marks", json={"reset": True}).json()
+        assert next(j for j in back["jars"] if j["id"] == "marks")["tags"] == DEFAULT_WORDLISTS["leave_out"][0]["tags"]
+        assert app.put("/api/wordlists/jars/nope", json={"tags": "x"}).status_code == 404
+    server.state.project = None

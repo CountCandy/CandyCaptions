@@ -630,6 +630,10 @@ tr.taste-row-on td { background: var(--input-bg); }
 .recipe-list .recipe-marks { display: flex; gap: var(--s1); align-items: center; flex-shrink: 0; }
 .recipe-group + .recipe-group { margin-top: var(--s4); }
 .recipe-group > h3 { margin-bottom: var(--s2); }
+.jar-edit { border-top: 1px solid var(--line); padding: var(--s3) 0; }
+.jar-edit:last-child { padding-bottom: 0; }
+.jar-edit > summary { cursor: pointer; }
+.jar-edit[open] > summary { margin-bottom: var(--s2); }
 .recipe-system { min-height: 360px; font-size: var(--text-sm); line-height: 1.5; }
 /* A wide table scrolls inside its card instead of widening the page */
 .table-wrap { overflow-x: auto; }
