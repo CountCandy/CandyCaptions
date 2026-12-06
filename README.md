@@ -83,13 +83,14 @@ what your server supports.
 
 | Tab | Plain name | What you do there |
 | --- | --- | --- |
-| Candy Shop | 1 · Connect | Pick the backend, the Captioner and the optional Taste Tester (verifier), then Test connection. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
-| Recipe Box | 2 · Prefills | Edit the Style, Character and Concept recipes: prompts, rules, fields and their order, option toggles, banned words. |
-| Pantry | 3 · Dataset | Open a folder. In the Browse window you can set the folder it starts in. Health checks (Freshness Check) run at once. The Label Maker writes tag files and has the model check them. Each image has an optional hint line. |
-| Taste Test | 4 · Test bench | Pin 5 to 10 hard images, give them hints and answer-key facts, and compare recipe versions on them before a full run. The newest 8 test batches are kept, each with the model that made it. |
-| Candy Factory | 5 · Run | Start, pause, resume and stop the batch, and watch it live. |
-| Sorting Table | 6 · Review | The doubtful captions with the field in doubt named, by file name or worst first. Fix them by hand or by talking to the model. All caption editing is here, including find and replace. |
-| Flavor Profile | Extra · Style | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
+| Candy Shop | 1 · Connect | Pick the backend and the Captioner, then Test connection. Set **Requests at once** and the **Model settings** (temperature and the rest) every step of the new design uses. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
+| Pantry | 2 · Images | Open a folder. Health checks (Freshness Check) run at once. Each image has an optional hint line. |
+| Flavor Profile | 3 · Style check | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
+| Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. |
+| Taste Test | 5 · Test bench | Run recipes side by side on the same images, tags and seeds, and export each test for scoring. Pin images to the Sampler Box to test on a few. |
+| Candy Factory | 6 · Run | The old batch run: start, pause, resume and stop it, and watch it live. |
+| Sorting Table | 7 · Review | The doubtful captions with the field in doubt named. Fix them by hand or by talking to the model. All caption editing is here, including find and replace. |
+| Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking. "Test in Taste Test" ticks one there. The old field prefills are under "Old prefills" until the old run is replaced. |
 
 Lists are in file-name order everywhere, with numbers read as numbers, so `ta (2)` comes before `ta (16)`.
 Click any picture to see it large.
@@ -197,12 +198,8 @@ descriptions set to be replaced.
 A vision model misreads some images every time: a small figure, an odd pose, an object it does not know.
 In the Pantry list, **Pictures** sets how large each image is shown, up to Extra large, so you can write
 hints down the list without opening each image. A **Hint** is one line you write for such an image, such as "An elf girl sits on a tree stump and plays an
-ocarina." It is given to the model as fact whenever that image is captioned, in the Taste Test and in the
-Candy Factory, and it stays with the image. Fill hints in from the Pantry list before a batch, only for the
-images that need one.
-
-**Tasting Notes** in the Taste Test are the opposite: an answer key the model never sees, used only to
-score test batches.
+ocarina." It is given to the model as fact whenever that image's tags are checked or it is captioned, and it stays
+with the image. Fill hints in from the Pantry list before a batch, only for the images that need one.
 
 ## Update
 
@@ -401,7 +398,10 @@ src/candycaption/
 ├── style.py        Flavor Profile: source-quality pass, style lens, ringer test
 ├── similar.py      Flavor Profile: pairs of images or captions that are too alike
 ├── store.py        the per-dataset SQLite store
-├── testbench.py    test bench runs, fact scoring, promote
+├── recipes.py      the recipes: prompts and thinking, and the model settings
+├── capstep.py      the caption step: one request with the image, its tags and its hint
+├── trials.py       Taste Test: recipe tests run side by side, and their export
+├── tagcheck.py     Label Maker (Tags): the tag check, tag notes, the review and saving it
 ├── filters.py      review filters with AND, OR, NOT
 ├── tokens.py       token counter
 ├── imaging.py      image preparation and hashes

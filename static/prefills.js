@@ -1,7 +1,8 @@
-// Recipe Box (Prefills): everything that differs between kinds of LoRA, all of it editable.
+// The old prefills: the field recipes the old Candy Factory (Run) follows. Recipe Box (Prompts) shows them behind
+// its "Old prefills" switch until build piece 6 removes the old path.
 
 (function () {
-    const panel = $('#panel-prefills');
+    const panel = h('div');
     let selected = null;   // prefill id
     let draft = null;      // working copy of the selected prefill
     let dirty = false;
@@ -89,7 +90,7 @@
     function render() {
         if (!draft) pick(selected || 'style');
         const list = h('div', { class: 'card' },
-            h('h2', null, candy('Recipes', 'prefills')),
+            h('h2', null, candy('Prefills', 'the old field recipes')),
             h('div', { class: 'stack', style: 'margin:10px 0 14px' }, App.prefills.map((p) => h('button', {
                 class: p.id === selected ? '' : 'quiet', style: 'width:100%; text-align:left',
                 onclick: () => { if (dirty && !confirm('Discard the unsaved changes to this recipe?')) return; pick(p.id); render(); },
@@ -182,6 +183,6 @@
         panel.replaceChildren(h('div', { style: 'display:grid; grid-template-columns: 250px 1fr; gap:16px; align-items:start' }, list, editor));
     }
 
-    App.tabs.prefills = { show: () => act(null, async () => { if (!dirty) { await load(); draft = null; } render(); }) };
+    App.tabs.prefillsOld = { host: panel, show: () => act(null, async () => { if (!dirty) { await load(); draft = null; } render(); }) };
     App.loadPrefills = load;
 })();

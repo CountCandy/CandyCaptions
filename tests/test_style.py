@@ -225,7 +225,7 @@ async def test_only_one_long_job_runs_at_a_time(api, styled, tmp_path):
         save_settings(dict(load_settings(), base_url=url))
         await api.post("/api/dataset/open", json={"path": str(styled)})
         assert (await api.post("/api/style/run", json={})).status_code == 200
-        for path, body in (("/api/run/start", {}), ("/api/test/run", {}), ("/api/style/run", {}), ("/api/review/1/regenerate", {})):
+        for path, body in (("/api/run/start", {}), ("/api/trials/start", {"arms": ["writing-v2"]}), ("/api/style/run", {}), ("/api/review/1/regenerate", {})):
             refused = await api.post(path, json=body)
             assert refused.status_code == 409 and "style check is running" in refused.json()["detail"], path
         other = tmp_path / "other"

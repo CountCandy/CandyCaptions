@@ -121,28 +121,6 @@ async def test_regenerate_one_image_with_extra_instructions(api, dataset, mock_u
     assert "Mention the hat." in str(mock_url[1].state.mock["requests"][0]["body"])      # used again on a later run
 
 
-async def test_test_bench_scores_facts_and_writes_nothing(api, dataset):
-    images = (await api.get("/api/dataset")).json()["images"]
-    target = next(i for i in images if i["rel"] == "unsure.png")
-    await api.post("/api/test/pin", json={"id": target["id"], "pinned": True})
-    await api.put("/api/test/facts", json={"id": target["id"], "facts": ["one girl", "red scarf", "three dragons"]})
-    result = (await api.post("/api/test/run", json={"label": "first", "twice": True})).json()
-    assert len(result["run_ids"]) == 2 and not list(dataset.glob("*_nl.txt"))
-    run = (await api.get(f"/api/test/run/{result['run_ids'][0]}")).json()
-    assert run["results"][0]["verdicts"] == ["captured", "captured", "missing"]
-    assert run["summary"]["captured"] == 2 and run["summary"]["flagged"] == 1
-    assert any(r["signal"] == "uncertain" for r in run["results"][0]["reasons"])     # the bench shows review flags too
-
-    preview = (await api.post("/api/test/request", json={"id": target["id"]})).json()
-    assert preview["look"]["endpoint"] == "/v1/chat/completions"
-    assert "<image: base64" in str(preview["look"]["body"]) and "data:image" not in str(preview["look"]["body"])
-
-    # Promote makes the tested version the dataset's run settings, even after the recipe has changed since.
-    await api.put("/api/dataset/settings", json={"trigger": "changed", "sampling": {"temperature": 1.2}})
-    promoted = (await api.post("/api/test/promote", json={"run_id": result["run_ids"][0]})).json()["settings"]
-    assert promoted["trigger"] == "" and promoted["sampling"]["temperature"] == 0.3
-
-
 async def test_prefill_variants_reset_and_sharing(api):
     made = (await api.post("/api/prefills/character/duplicate", json={"name": "Character, chibi"})).json()
     assert made["id"] == "character-chibi"
@@ -265,30 +243,15 @@ async def test_picture_addresses_differ_between_datasets_and_file_versions(api, 
     assert (await api.post("/api/dataset/rescan")).json()["images"][0]["v"] != before
 
 
-async def test_the_answer_key_never_reaches_the_model_but_the_note_does(api, dataset, mock_url):
+async def test_the_hint_is_saved_tidy_and_reaches_the_model(api, dataset, mock_url):
     images = (await api.get("/api/dataset")).json()["images"]
     target = next(i for i in images if i["rel"] == "plain.png")
-    await api.post("/api/test/pin", json={"id": target["id"], "pinned": True})
-    await api.put("/api/test/facts", json={"id": target["id"], "facts": ["SECRET-ANSWER-KEY sits on a stump"]})
     saved = (await api.put(f"/api/image/{target['id']}/note", json={"text": "An elf girl sits on a  tree stump."})).json()
     assert saved["note"] == "An elf girl sits on a tree stump."
-    assert (await api.get("/api/test")).json()["pins"][0]["note"] == saved["note"]
-
-    requests = mock_url[1].state.mock["requests"]
-    requests.clear()
-    await api.post("/api/test/run", json={"label": "notes"})
-    bodies = [str(r["body"]) for r in requests]
-    look = next(b for b in bodies if "caption_fields" in b)
-    compose = next(b for b in bodies if "Notes:" in b and "fact_scores" not in b)
-    scoring = next(b for b in bodies if "fact_scores" in b)
-    # The note is told to both captioning steps as fact.
-    assert "An elf girl sits on a tree stump." in look and "Known facts about this image" in look
-    assert "An elf girl sits on a tree stump." in compose
-    # The answer key is only ever used to score the finished caption.
-    assert "SECRET-ANSWER-KEY" not in look and "SECRET-ANSWER-KEY" not in compose and "SECRET-ANSWER-KEY" in scoring
-
-    preview = (await api.post("/api/test/request", json={"id": target["id"]})).json()
-    assert "An elf girl" in str(preview["look"]["body"]) and "An elf girl" in str(preview["compose"]["body"])
+    shown = (await api.post("/api/trials/request", json={"id": target["id"], "recipe": "writing-v2", "hints": True})).json()
+    assert shown["message"].endswith("Note from the owner: An elf girl sits on a tree stump.")
+    hidden = (await api.post("/api/trials/request", json={"id": target["id"], "recipe": "writing-v2", "hints": False})).json()
+    assert "elf girl" not in hidden["message"]
 
 
 async def test_the_page_always_loads_its_current_scripts(api):
@@ -297,28 +260,19 @@ async def test_the_page_always_loads_its_current_scripts(api):
     assert page.headers["cache-control"] == "no-store"
     assert f'/static/core.js?v={version}"' in page.text and f'/static/style.css?v={version}"' in page.text
     assert page.text.count(f"?v={version}") == 13          # twelve scripts and the stylesheet
-    script = await api.get("/static/bench.js")
+    script = await api.get("/static/labels.js")
     assert script.headers["cache-control"] == "no-cache" and "hintBox" in script.text
+    assert "bench.js" not in page.text                     # the old test bench is gone
     # The style and layout reference loads the same stylesheet and helpers as the app.
     reference = await api.get("/styleguide")
     assert reference.status_code == 200 and f'/static/style.css?v={version}"' in reference.text
     assert f'/static/core.js?v={version}"' in reference.text and 'data-theme="dark"' in reference.text
     # The tabs in design doc 4's order, left to right, with Recipe Box (Prompts) at the far right.
-    order = [page.text.index(f'data-tab="{tab}"') for tab in ("connect", "dataset", "style", "labels", "bench", "run", "review", "prefills")]
+    order = [page.text.index(f'data-tab="{tab}"') for tab in ("connect", "dataset", "style", "labels", "bench", "run", "review", "recipes")]
     assert order == sorted(order)
 
 
-async def test_versions_tried_are_capped_at_eight_name_their_model_and_can_be_cleared(api, dataset):
-    images = (await api.get("/api/dataset")).json()["images"]
-    await api.post("/api/test/pin", json={"id": images[0]["id"], "pinned": True})
-    for n in range(10):
-        data = (await api.post("/api/test/run", json={"label": f"v{n}"})).json()
-    assert [r["label"] for r in data["runs"]] == [f"v{n}" for n in range(9, 1, -1)]          # the newest eight
-    assert data["runs"][0]["model"] == "mock-captioner" and data["runs"][0]["verifier_model"] == "mock-captioner"
-    after = (await api.delete(f"/api/test/run/{data['runs'][0]['id']}")).json()
-    assert len(after["runs"]) == 7 and after["runs"][0]["label"] == "v8"
-    assert (await api.delete("/api/test/runs")).json()["runs"] == []
-
+async def test_a_batch_names_its_models(api, dataset):
     status = await run_batch(api)
     assert status["model"] == "mock-captioner" and status["verifier_model"] == "mock-captioner"
 

@@ -78,7 +78,7 @@ function renderRecipe(container) {
                 h('div', { class: 'field' }, h('label', null, 'Extra instructions for this dataset', h('span', { class: 'plain' }, 'one per line')),
                     h('textarea', { rows: 7, value: settings.extra_instructions, placeholder: 'The character\'s trigger is kyarine.', oninput: (e) => patchDataset({ extra_instructions: e.target.value }) })),
                 h('p', { class: 'hint' }, 'Options switched on: ', onToggles.length ? onToggles.join(' · ') : 'none', '. ',
-                    h('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('prefills'); } }, 'Edit in the Recipe Box'))),
+                    h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.tabs.recipes.openOld(); } }, 'Edit in Recipe Box (Prompts), under Old prefills'))),
             h('div', null,
                 h('div', { class: 'row', style: 'margin-bottom:10px' },
                     h('label', { style: 'margin:0' }, 'Sampling preset'),

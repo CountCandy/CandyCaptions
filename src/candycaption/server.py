@@ -41,7 +41,6 @@ from . import tagger
 from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
-from .testbench import promote, request_preview, run_bench, summarize
 from . import recipes, tagcheck, trials
 from .wordlists import DEFAULT_WORDLISTS, load_wordlists, presets_for, save_wordlists
 
@@ -69,7 +68,6 @@ class State:
     runner: Runner | None = None
     broadcaster = Broadcaster()
     base_url = "http://127.0.0.1:8200"
-    bench_busy = False
     style_job: "flavor.StyleJob | None" = None
     tag_job: "tagger.TagJob | None" = None
     auto_run: "AutoRun | None" = None
@@ -107,7 +105,7 @@ def something_running() -> str | None:
     """Plain words for whatever long job is under way, or None. Only one runs at a time."""
     if state.runner and state.runner.busy:
         return "A batch is running in the Candy Factory."
-    if state.bench_busy or (state.trial_job and state.trial_job.busy):
+    if state.trial_job and state.trial_job.busy:
         return "A taste test is running."
     if state.style_job and state.style_job.busy:
         return "The style check is running in the Flavor Profile tab."
@@ -1225,97 +1223,13 @@ async def replace_apply(body: dict = Body(...)):
     return {"changed": done}
 
 
-# -- test bench ------------------------------------------------------------
-
-def bench_payload() -> dict[str, Any]:
-    proj = project()
-    pins = []
-    for image_id, facts in proj.store.testset().items():
-        image = proj.store.image(image_id)
-        if image and not image["missing"]:
-            pins.append({"id": image_id, "rel": image["rel"], "facts": facts, "note": image.get("note") or ""})
-    pins.sort(key=lambda pin: natural_key(pin["rel"]))
-    return {"pins": pins, "runs": [summarize(r) for r in proj.store.test_runs()], "busy": state.bench_busy}
-
-
-@app.get("/api/test")
-async def bench_get():
-    return bench_payload()
-
+# -- the Sampler Box: images pinned for tests --------------------------------
 
 @app.post("/api/test/pin")
 async def bench_pin(body: dict = Body(...)):
     image_or_404(int(body["id"]))
     project().store.pin(int(body["id"]), bool(body.get("pinned", True)))
-    return bench_payload()
-
-
-@app.put("/api/test/facts")
-async def bench_facts(body: dict = Body(...)):
-    facts = [" ".join(str(f).split()) for f in body.get("facts") or [] if str(f).strip()]
-    project().store.set_facts(int(body["id"]), facts)
-    return bench_payload()
-
-
-@app.post("/api/test/run")
-async def bench_run(body: dict = Body(default={})):
-    proj, settings = project(), load_settings()
-    if (running := something_running()):
-        raise fail(409, f"{running} Wait for it to finish first.")
-    if not settings.get("model"):
-        raise fail(409, "No model is chosen. Pick one in the Candy Shop tab first.")
-    if not proj.store.testset():
-        raise fail(409, "The Sampler Box is empty. Pin a few images first.")
-    label = (body.get("label") or "").strip() or time.strftime("Version %H:%M:%S")
-    state.bench_busy = True
-    client = ModelClient(settings)
-    try:
-        ids = [await run_bench(proj, settings, client, label, state.broadcaster.publish)]
-        if body.get("twice"):
-            ids.append(await run_bench(proj, settings, client, label + " (second run)", state.broadcaster.publish))
-    finally:
-        state.bench_busy = False
-        await client.close()
-    return {"run_ids": ids, **bench_payload()}
-
-
-@app.delete("/api/test/runs")
-async def bench_clear():
-    project().store.delete_test_runs()
-    return bench_payload()
-
-
-@app.delete("/api/test/run/{run_id}")
-async def bench_delete(run_id: int):
-    project().store.delete_test_runs(run_id)
-    return bench_payload()
-
-
-@app.get("/api/test/run/{run_id}")
-async def bench_run_detail(run_id: int):
-    run = project().store.test_run(run_id)
-    if not run:
-        raise fail(404, "That test run is gone.")
-    names = {f["key"]: f["name"] for f in run["snapshot"]["prefill"]["fields"]}
-    for result in run["results"]:
-        for reason in result.get("reasons") or []:
-            reason["field_name"] = names.get(reason.get("field"))
-        result.pop("signals", None)
-    return {**run, "summary": summarize(run)}
-
-
-@app.post("/api/test/request")
-async def bench_request(body: dict = Body(...)):
-    settings = load_settings()
-    return await request_preview(project(), settings, image_or_404(int(body["id"])))
-
-
-@app.post("/api/test/promote")
-async def bench_promote(body: dict = Body(...)):
-    run = project().store.test_run(int(body["run_id"]))
-    if not run:
-        raise fail(404, "That test run is gone.")
-    return {"settings": promote(project(), run)}
+    return {"pinned": sorted(project().store.testset())}
 
 
 # -- recipes and recipe tests (the new design) -----------------------------------

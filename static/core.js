@@ -356,7 +356,7 @@ const TAB_INTROS = {
     bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
     run: ['Step 5.', ' Caption the whole folder. Each caption is saved next to its image the moment it is written, so pausing or stopping loses nothing.'],
     review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
-    prefills: ['For the old field captions.', ' A prefill is the instructions and the list of fields the old Candy Factory (Run) follows. The new design\'s recipes are in Taste Test (Test bench) for now.'],
+    recipes: ['The prompts.', ' Each recipe is one version of the prompts and thinking. Write one here, then test it against the others in Taste Test (Test bench).'],
 };
 
 function showTab(name) {
