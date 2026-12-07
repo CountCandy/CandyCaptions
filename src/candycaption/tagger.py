@@ -23,7 +23,6 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from .client import ModelClient
 from .config import data_dir
 from .dataset import Project
 from .imaging import upright_filled
@@ -182,7 +181,6 @@ class Tagger:
             rows = list(csv.DictReader(handle))
         self.names = [tidy(row["name"]) for row in rows]
         self.categories = [int(row["category"]) for row in rows]
-        self.vocabulary = {name.lower() for name in self.names}
         wanted = ("CPUExecutionProvider",) if device == "cpu" else ("CUDAExecutionProvider", "CPUExecutionProvider")
         providers = [p for p in wanted if p in ort.get_available_providers()]
         if "CUDAExecutionProvider" in providers and hasattr(ort, "preload_dlls"):
@@ -277,16 +275,6 @@ def categories(settings: dict[str, Any]) -> dict[str, int] | None:
         return None
 
 
-def known_tags(settings: dict[str, Any]) -> set[str] | None:
-    """Every tag the tagger knows, read from its tag list without loading the model. None if it is not on disk."""
-    folder, _ = tagger_folder(settings)
-    try:
-        with open(folder / TAGS_FILE, newline="", encoding="utf-8") as handle:
-            return {tidy(row["name"]).lower() for row in csv.DictReader(handle) if int(row["category"]) != RATING}
-    except (OSError, KeyError, ValueError):
-        return None
-
-
 def get_tagger(settings: dict[str, Any]) -> Tagger:
     """Load the tagger, downloading it the first time. Slow the first time, instant after."""
     folder, source = tagger_folder(settings)
@@ -314,35 +302,17 @@ def get_tagger(settings: dict[str, Any]) -> Tagger:
         return _loaded[key]
 
 
-# -- the model's check -----------------------------------------------------
-
-CHECK_SYSTEM = (
-    "You are checking a list of automatic tags against one image. The tags came from an image tagger, which is "
-    "usually right and sometimes wrong.\n"
-    "- Put a tag in \"remove\" only when the image clearly shows it is wrong: the thing is not there, or it is "
-    "plainly a different color, number or kind.\n"
-    "- When a wrong tag has an obvious right one of the same sort (red hair that is clearly orange hair, 1girl "
-    "that is clearly 2girls), put the pair in \"replace\" instead of \"remove\". Write the new tag in the same "
-    "short tag style as the others.\n"
-    "- If you are not sure, keep the tag. A tag for something small, partly hidden or hard to see stays.\n"
-    "- Never judge a tag by taste or wording. Do not add tags for things the list misses; that is not the job.\n"
-    "Reply with one JSON object: {\"remove\": [...], \"replace\": [{\"from\": ..., \"to\": ...}]}. "
-    "Both lists are empty when every tag is acceptable."
-)
-
-
 class TagJob:
     """Tag the images, or only record how sure the tagger is. The model's tag check is Label Maker's own step
     (tagcheck.py)."""
 
     def __init__(self, project: Project, app_settings: dict[str, Any], publish: Callable[[dict[str, Any]], None],
-                 client_factory: Callable[[dict[str, Any]], ModelClient] = ModelClient,
                  tagger_factory: Callable[[dict[str, Any]], Any] = get_tagger):
         self.project, self.app, self.publish = project, app_settings, publish
-        self.client_factory, self.tagger_factory = client_factory, tagger_factory
+        self.tagger_factory = tagger_factory
         self.state, self.message, self.step = "idle", "", ""
         self.steps = self.step_number = self.step_done = self.step_total = 0
-        self.written = self.changed = self.failed = 0
+        self.written = self.failed = 0
         self.note = ""
         self._stop = False
         self._task: asyncio.Task | None = None
@@ -354,7 +324,7 @@ class TagJob:
     def status(self) -> dict[str, Any]:
         return {"state": self.state, "message": self.message, "step": self.step, "steps": self.steps,
                 "step_number": self.step_number, "step_done": self.step_done, "step_total": self.step_total,
-                "written": self.written, "changed": self.changed, "failed": self.failed, "note": self.note}
+                "written": self.written, "failed": self.failed, "note": self.note}
 
     def _tell(self) -> None:
         self.publish({"type": "tag_progress", **self.status()})

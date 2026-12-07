@@ -4,7 +4,7 @@ warning, and the tagger's threshold lists."""
 import pytest
 from fastapi.testclient import TestClient
 
-from candycaption import recipes, tagcheck, thresholds, trials
+from candycaption import recipes, thresholds, trials
 from candycaption.dataset import Project
 from candycaption.tagger import CHARACTER, GENERAL
 

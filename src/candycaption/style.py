@@ -237,7 +237,7 @@ def targets(project: Project) -> list[dict[str, Any]]:
 
 
 def note_of(image: dict[str, Any]) -> str | None:
-    return (image.get("style") or {}).get("note") or ((image.get("fields") or {}).get("style") if image.get("fields") else None)
+    return (image.get("style") or {}).get("note")
 
 
 def set_choice(project: Project, key: str, ids: list[int] | None) -> None:

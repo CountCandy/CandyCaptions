@@ -128,7 +128,6 @@
                 h('button', {
                     disabled: busy() || !data.can_run, title: data.can_run ? '' : `Needs at least ${data.min_set} images, or some target images`,
                     onclick: (e) => act(e.target, async () => {
-                        await flushDatasetSettings();
                         data.job = await api('/api/style/run', 'POST', { redo: redo.checked });
                         render();
                     }),

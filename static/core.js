@@ -132,21 +132,6 @@ function markFlags(caption, flags) {
     return out;
 }
 
-// This dataset's settings: change some now, and save them a moment later (or at once with flushDatasetSettings).
-let datasetSaveTimer = null;
-async function flushDatasetSettings() {
-    clearTimeout(datasetSaveTimer);
-    datasetSaveTimer = null;
-    if (App.dataset.open) await api('/api/dataset/settings', 'PUT', App.dataset.settings);
-}
-function patchDataset(patch) {
-    const settings = App.dataset.settings;
-    for (const [key, value] of Object.entries(patch)) {
-        if (key === 'sampling') Object.assign(settings.sampling, value); else settings[key] = value;
-    }
-    clearTimeout(datasetSaveTimer);
-    datasetSaveTimer = setTimeout(() => flushDatasetSettings().catch((err) => toast(err.message, true)), 350);
-}
 
 // The word lists: the Leave-Out Jars' tags and the tag groups. Edited at the bottom of Recipe Box (Prompts).
 App.loadWordlists = async function () {
@@ -228,14 +213,6 @@ function healthChip(check, detail, withPlain = false) {
         HEALTH_ICONS[check] || '!', ' ', info.candy, withPlain ? h('span', { class: 'plain' }, info.name.toLowerCase()) : null);
 }
 
-function formatDuration(seconds) {
-    if (seconds == null || !isFinite(seconds) || seconds < 0) return '–';
-    if (seconds < 60) return `${Math.round(seconds)}s`;
-    const mins = Math.round(seconds / 60);
-    if (mins < 60) return `${mins} min`;
-    const hours = Math.floor(mins / 60), rem = mins % 60;
-    return rem ? `${hours}h ${rem}m` : `${hours}h`;
-}
 
 // A browser reuses a picture it has already loaded for the same address, whatever the server says.
 // Image numbers start again in every dataset, so each address also carries the dataset and the
@@ -251,52 +228,7 @@ function thumbUrl(id, size = 'thumb') {
     return `/api/image/${id}?size=${size}${version}`;
 }
 
-// Word-level diff of two captions, as a fragment with <ins> and <del>.
-function wordDiff(before, after) {
-    const a = before.split(/\s+/).filter(Boolean), b = after.split(/\s+/).filter(Boolean);
-    const m = a.length, n = b.length;
-    const table = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
-    for (let i = m - 1; i >= 0; i--) {
-        for (let j = n - 1; j >= 0; j--) {
-            table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
-        }
-    }
-    const out = document.createDocumentFragment();
-    let i = 0, j = 0;
-    const push = (tag, word) => { out.append(tag ? h(tag, null, word) : word, ' '); };
-    while (i < m && j < n) {
-        if (a[i] === b[j]) { push(null, a[i]); i++; j++; }
-        else if (table[i + 1][j] >= table[i][j + 1]) push('del', a[i++]);
-        else push('ins', b[j++]);
-    }
-    while (i < m) push('del', a[i++]);
-    while (j < n) push('ins', b[j++]);
-    return out;
-}
 
-// Text with the wavered words wrapped in <mark>. Each item names a word and which occurrence
-// of it (nth, counted from 0) the model wavered on, so only that one is marked.
-function markWavered(text, items) {
-    const spots = [];
-    for (const item of items) {
-        const re = new RegExp(`(?<![\\w-])${item.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gi');
-        let match, seen = 0;
-        while ((match = re.exec(text)) !== null) {
-            if (item.nth == null || seen === item.nth) spots.push([match.index, match.index + match[0].length, item]);
-            seen++;
-        }
-    }
-    spots.sort((a, b) => a[0] - b[0]);
-    const out = [];
-    let at = 0;
-    for (const [start, end, item] of spots) {
-        if (start < at) continue;
-        out.push(text.slice(at, start), h('mark', { title: `Nearly wrote: ${item.alts.map((a) => `${a.word} (${Math.round(a.p * 100)}%)`).join(', ')}` }, text.slice(start, end)));
-        at = end;
-    }
-    out.push(text.slice(at));
-    return out;
-}
 
 function overlay(content, { center = false, onclose } = {}) {
     const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); if (onclose) onclose(); };
@@ -358,7 +290,7 @@ const TAB_INTROS = {
     dataset: ['Step 2.', ' Open your folder of images. Fix what the Freshness Check finds, and give a hint to any image the model is likely to misread.'],
     style: ['Optional, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
     labels: ['Step 3.', ' Tag the images, let the model check each list, then review them all: write tag notes where it went wrong and send them together. No tag file changes on this tab.'],
-    bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
+    bench: ['Step 4.', ' Test caption recipes or the tag check side by side on the same images, or see the tagger at other thresholds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
     run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions. Captions are kept in the app until you save them to the files in step 7.'],
     review: ['Step 6, optional.', ' Every caption as a plain paragraph, the ones worth a look first: flagged, failed, cut off or out of date. An edit goes straight into the caption file.'],
     recipes: ['The prompts.', ' Each recipe is one version of the prompts and thinking. Write one here, then test it against the others in Taste Test (Test bench).'],

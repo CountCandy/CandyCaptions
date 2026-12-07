@@ -114,3 +114,51 @@ def test_a_store_saved_by_the_first_design_still_opens(dataset):
     assert settings["trigger"] == "kandy" and settings["prefill_id"] == "character"
     assert not {"sampling", "preset", "parallel", "auto", "caption_opening"} & set(settings)
     project.scan()
+
+
+def test_a_database_made_by_the_first_design_still_opens(dataset):
+    """A store made before piece 7 has the first design's columns and tables. It opens, pins and rescans as before;
+    a new store is made without them."""
+    import sqlite3
+
+    from candycaption.store import project_id
+
+    path = data_dir() / "projects" / f"{project_id(dataset)}.sqlite"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE images (id INTEGER PRIMARY KEY, rel TEXT UNIQUE, width INTEGER, height INTEGER, size INTEGER, mtime REAL,
+            sha TEXT, phash TEXT, health TEXT, status TEXT DEFAULT 'pending', error TEXT, fields TEXT, caption TEXT,
+            snapshot_id INTEGER, run_id INTEGER, signals TEXT, score REAL DEFAULT 0, reviewed INTEGER DEFAULT 0, seconds REAL,
+            check_seconds REAL, raw TEXT, missing INTEGER DEFAULT 0);
+        CREATE TABLE snapshots (id INTEGER PRIMARY KEY, created REAL, data TEXT);
+        CREATE TABLE testset (image_id INTEGER PRIMARY KEY, facts TEXT);
+        CREATE TABLE test_runs (id INTEGER PRIMARY KEY, created REAL, label TEXT, snapshot TEXT, results TEXT);
+        INSERT INTO images (id, rel, fields, signals, status) VALUES (1, 'plain.png', '{"subjects": "a girl"}', '[]', 'done');
+        INSERT INTO testset (image_id, facts) VALUES (1, '["a red square"]');
+    """)
+    db.commit()
+    db.close()
+    project = Project(dataset)
+    project.scan()
+    image = project.store.image_by_rel("plain.png")
+    assert image["id"] == 1 and project.store.testset() == [1] and image["tagcheck"] is None
+    project.store.pin(2, True)
+    assert sorted(project.store.testset()) == [1, 2]
+    project.write_caption(image, "A red square.", "test")
+    # A new store has none of the old columns.
+    fresh = sqlite3.connect(data_dir() / "projects" / "fresh.sqlite")
+    from candycaption.store import SCHEMA
+
+    fresh.executescript(SCHEMA)
+    columns = {row[1] for row in fresh.execute("PRAGMA table_info(images)")}
+    assert not {"fields", "signals", "score", "status", "caption"} & columns
+
+
+def test_flavor_profile_reads_an_old_database(dataset):
+    """The first design kept a style field per image. Flavor Profile reads only its own style notes now."""
+    from candycaption import style
+
+    assert style.note_of({"fields": '{"style": "old field text"}', "style": None}) is None
+    assert style.note_of({"style": {"note": "flat colors"}}) == "flat colors"

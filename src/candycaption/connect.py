@@ -74,15 +74,15 @@ async def test_connection(settings: dict[str, Any], probe_image_url: str | None 
             if isinstance(exc, ModelServerError) and exc.kind == "connect":
                 raise
             caps["json_schema"] = False
-            note(False, "JSON schema output is not enforced here. Replies are still validated, so a bad one is retried.")
+            note(False, "JSON schema output is not enforced here. Flavor Profile reads its style notes as plain text instead.")
 
         # 3. Only when chat has no probabilities: look for them on /v1/responses.
         if not caps["chat_logprobs"]:
             await _probe_responses(client, model, messages, sampling, caps, note)
 
         if not caps["chat_logprobs"] and not caps["responses_logprobs"]:
-            note(None, "Without token probabilities, Mixed Flavors (uncertain words) is off and Taste Check "
-                       "(field checks) uses plain yes or no.")
+            note(None, "Without token probabilities, Flavor Profile (Style check) reads a plain yes or no from the "
+                       "Taste Tester instead of measuring how sure it is.")
         caps["tested"] = True
         return {"ok": True, "models": models, "caps": caps, "lines": lines}
     except ModelServerError as exc:
@@ -180,8 +180,8 @@ async def _probe_responses(client: ModelClient, model: str, messages: list, samp
         if isinstance(exc, ModelServerError) and exc.kind == "connect":
             raise
         setcaps(responses_schema=False)
-        note(False, "JSON schema output does not work on /v1/responses, so field replies stay on chat completions "
-                    "and Mixed Flavors (uncertain words) is off.")
+        note(False, "JSON schema output does not work on /v1/responses, so Flavor Profile's style notes stay on "
+                    "chat completions.")
     if caps.get("thinking_control") == "reasoning_effort":
         # The switch was proven on chat completions. See whether this endpoint takes it as well.
         try:
@@ -195,7 +195,7 @@ async def _probe_responses(client: ModelClient, model: str, messages: list, samp
                 raise
             setcaps(responses_reasoning=False)
             note(None, "/v1/responses does not take the thinking switch. Requests that think go through chat completions "
-                       "instead, so Mixed Flavors (uncertain words) is off for an image while Thinking is ticked.")
+                       "instead.")
     try:
         setcaps(responses_extra_sampling=True)
         await client.complete(model, [{"role": "user", "content": "Say ok."}],

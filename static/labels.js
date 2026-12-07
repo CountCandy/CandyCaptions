@@ -55,7 +55,7 @@
         const untagged = c.images - c.tagged;
         const lists = page.lists;
         const select = h('select', { disabled: running, onchange: (e) => { tagScope = e.target.value; } },
-            [['missing', `Images with no tag file (${untagged})`], ['all', `Every image again (${c.images})`], ['scores', 'Only record how sure the tagger is']]
+            [['missing', c.replaced ? `Images with no tag file, or replaced since (${untagged + c.replaced})` : `Images with no tag file (${untagged})`], ['all', `Every image again (${c.images})`], ['scores', 'Only record how sure the tagger is']]
                 .map(([value, label]) => h('option', { value, selected: tagScope === value }, label)));
         const bar = (key, fallback) => h('div', { class: 'with-unit' },
             h('input', { type: 'number', class: 'narrow', min: 0.05, max: 0.99, step: 0.05, value: App.settings[key], disabled: running,

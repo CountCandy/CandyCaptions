@@ -2,8 +2,9 @@
 
 The tag files and ``_nl.txt`` files in the dataset folder stay the source of truth. The
 store only describes them: each image's hint, tag check, caption from the run, and edit history,
-and the tests run in Taste Test. Columns the first design used (fields, signals, score, snapshots)
-are left in place so older stores still open; nothing reads them.
+and the tests run in Taste Test. A store made by the first design also has its columns and tables
+(fields, signals, score, snapshots, test runs); they are left alone so it still opens, and nothing reads them.
+New stores are made without them.
 """
 
 from __future__ import annotations
@@ -51,28 +52,24 @@ DEFAULT_DATASET: dict[str, Any] = {
 # Dataset settings the first design saved (prefills, sampling presets, the old run, the autopilot, the caption
 # opening). A store saved before build piece 6 still holds them; they are dropped when the settings are read.
 OLD_KEYS = {"extra_instructions", "preset", "sampling", "parallel", "overwrite", "field_checks", "tags_trusted",
-            "caption_opening", "auto"}
+            "caption_opening", "auto", "caption_never"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY, rel TEXT UNIQUE, width INTEGER, height INTEGER,
     size INTEGER, mtime REAL, sha TEXT, phash TEXT, health TEXT,
-    status TEXT DEFAULT 'pending', error TEXT, fields TEXT, caption TEXT,
-    snapshot_id INTEGER, run_id INTEGER, signals TEXT, score REAL DEFAULT 0,
-    reviewed INTEGER DEFAULT 0, seconds REAL, check_seconds REAL, raw TEXT, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT,
+    reviewed INTEGER DEFAULT 0, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT,
     tagcheck TEXT, captionrun TEXT
 );
-CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, image_id INTEGER, kind TEXT, old TEXT, reason TEXT, created REAL
 );
-CREATE TABLE IF NOT EXISTS testset (image_id INTEGER PRIMARY KEY, facts TEXT);
-CREATE TABLE IF NOT EXISTS test_runs (id INTEGER PRIMARY KEY, created REAL, label TEXT, snapshot TEXT, results TEXT);
+CREATE TABLE IF NOT EXISTS testset (image_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY, created REAL, label TEXT, state TEXT, config TEXT, results TEXT);
 """
 
-JSON_COLUMNS = {"fields", "signals", "health", "style", "tagging", "tagcheck", "captionrun"}
+JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun"}
 
 
 def natural_key(name: str) -> list:
@@ -194,12 +191,13 @@ class Store:
 
     # -- Taste Test: the Sampler Box and the tests -----------------------------------
 
-    def testset(self) -> dict[int, list[str]]:
-        return {r["image_id"]: json.loads(r["facts"] or "[]") for r in self._all("SELECT * FROM testset")}
+    def testset(self) -> list[int]:
+        """The images pinned to the Sampler Box."""
+        return [r["image_id"] for r in self._all("SELECT image_id FROM testset")]
 
     def pin(self, image_id: int, pinned: bool) -> None:
         if pinned:
-            self._run("INSERT OR IGNORE INTO testset(image_id,facts) VALUES(?,?)", (image_id, "[]"))
+            self._run("INSERT OR IGNORE INTO testset(image_id) VALUES(?)", (image_id,))
         else:
             self._run("DELETE FROM testset WHERE image_id=?", (image_id,))
 

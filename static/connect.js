@@ -52,9 +52,9 @@
             h('div', { class: 'grid2' },
                 h('div', { class: 'field' }, h('label', null, candy('Captioner', 'the model that describes each image')), modelSelect('model', 'choose a model…')),
                 h('div', { class: 'field' }, h('label', null, candy('Taste Tester', 'second model for the Flavor Profile style check')), modelSelect('verifier_model', 'same as the captioner'))),
-            h('p', { class: 'hint', style: 'margin:-4px 0 12px' }, 'The Taste Tester re-checks doubtful fields with short yes or no questions. A second model gives a real second opinion; left on "same as the captioner", the captioner checks its own work.'),
+            h('p', { class: 'hint', style: 'margin:-4px 0 12px' }, 'In Flavor Profile (Style check), the Taste Tester answers whether each image matches the set\'s style, with a short yes or no. A second model gives a real second opinion; left on "same as the captioner", the captioner judges its own set.'),
             h('div', { class: 'field' },
-                h('label', { for: 'requestsAtOnce', title: 'Used by the new steps: the tag check and tag notes in Label Maker (Tags), and Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
+                h('label', { for: 'requestsAtOnce', title: 'Used by every batch: the tag check and tag notes in Label Maker (Tags), the tests in Taste Test (Test bench), and the captions in Candy Factory (Run).' },
                     'Requests at once', h('span', { class: 'plain' }, 'images sent to the server at the same time')),
                 h('div', { class: 'row' },
                     h('input', { id: 'requestsAtOnce', type: 'number', min: 1, max: 8, step: 1, value: s.requests_at_once || 4, style: 'width:96px',
@@ -79,7 +79,7 @@
 
         const honors = h('div', { class: 'card' },
             h('h2', null, candy('What\'s in Stock', 'the settings this server honors')),
-            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'A setting the backend ignores is grayed out here and in the sampling controls, and is never sent.'),
+            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'A setting the backend ignores is grayed out here and in Model settings, and is never sent.'),
             h('div', { class: 'chips' }, SAMPLING.map((name) => {
                 const yes = name === 'thinking' ? !!caps.thinking_control : (profile.sampling || []).includes(name);
                 return h('span', { class: 'chip ' + (yes ? 'good' : 'neutral grayed'), title: yes ? 'sent' : 'not sent to this backend' }, yes ? '✓' : '–', ' ', name);
@@ -87,8 +87,8 @@
             h('p', { style: 'margin-top:12px' }, 'Token probabilities: ',
                 probs ? h('span', { class: 'chip good' }, '✓ ', probs) : h('span', { class: 'chip neutral' }, '– ', caps.tested ? 'not available' : 'not tested yet')),
             h('p', { class: 'hint', style: 'margin-top:6px' }, probs
-                ? 'Mixed Flavors (uncertain words) and measured Taste Check (field check) scores are on.'
-                : 'Without them, Mixed Flavors (uncertain words) is off and Taste Check (field checks) falls back to plain yes or no.'));
+                ? 'Flavor Profile (Style check) measures from them how sure the Taste Tester is of each yes or no.'
+                : 'Without them, Flavor Profile (Style check) reads a plain yes or no from the Taste Tester.'));
 
         // The model settings every new step uses. Recipes hold only the prompts and thinking.
         const ms = s.model_settings || {};
@@ -114,7 +114,7 @@
             return field(label, unit ? h('div', { class: 'with-unit' }, input, h('span', null, unit)) : input);
         };
         const modelCard = h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, 'Model settings', h('span', { class: 't-plain' }, 'for every step of the new design'))),
+            h('div', { class: 'card-head' }, h('h2', null, 'Model settings', h('span', { class: 't-plain' }, 'for every step'))),
             h('p', { class: 't-help' }, 'Used by every model step: the tag check, Taste Test, Candy Factory and Sweet Talk. Each run keeps a copy of the values it used.'),
             h('div', { class: 'fields', style: '--cols: 4' }, MODEL_FIELDS.map(modelField)),
             !sent.includes('min_p') && ms.min_p != null ? notice('info', `${profile.name || 'This server'} is not sent Min P.`,

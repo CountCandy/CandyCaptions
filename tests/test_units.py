@@ -1,4 +1,3 @@
-import json
 import math
 
 import pytest
@@ -42,18 +41,6 @@ def test_a_bare_server_address_gets_v1(given, expected):
     assert normalize_base_url(given) == expected
 
 
-def test_saved_word_lists_follow_the_spelling_change():
-    from candycaption.config import save_json
-    from candycaption.wordlists import load_wordlists
-
-    lists = json.loads(json.dumps(DEFAULT_WORDLISTS))
-    lists["categories"]["colours"] = lists["categories"].pop("colors")
-    lists["tag_map"]["colour_aliases"] = lists["tag_map"].pop("color_aliases")
-    save_json("wordlists.json", lists)
-    loaded = load_wordlists()
-    assert "colors" in loaded["categories"] and "color_aliases" in loaded["tag_map"]
-
-
 def test_thinking_is_switched_only_where_asked_and_gets_its_own_room():
     from candycaption.backends import thinking_plan
 
@@ -69,17 +56,20 @@ def test_thinking_is_switched_only_where_asked_and_gets_its_own_room():
     assert thinking_plan({"thinking_control": None}, {"thinking": False}, True) == ({}, 0)
 
 
-def test_saved_word_lists_gain_the_new_parts(data_dir):
-    import copy
+def test_word_lists_saved_by_the_first_design_keep_only_the_jars_and_their_groups(data_dir):
     from candycaption.config import save_json
     from candycaption.wordlists import load_wordlists
 
-    old = copy.deepcopy(DEFAULT_WORDLISTS)
-    old.pop("leave_out")
-    old["tag_map"].pop("tag_groups")
+    # The first design's word lists: the review signals' categories and tag map, with the tag groups inside it.
+    old = {"categories": {"colours": [["red"]]}, "tag_map": {"attributes": {}, "tag_groups": [
+        {"field": "style", "patterns": ["sketch"]}, {"field": "clothing", "patterns": ["*_dress"]}]},
+        "leave_out": [{"id": "style", "name": "Style and medium", "tag_groups": ["style"], "tags": [], "phrases": []}]}
     save_json("wordlists.json", old)
+    assert load_wordlists() == {"leave_out": old["leave_out"], "tag_groups": [{"field": "style", "patterns": ["sketch"]}]}
+    # Lists saved before the jars came over get them.
+    save_json("wordlists.json", {"categories": {}, "tag_map": {}})
     loaded = load_wordlists()
-    assert loaded["leave_out"] and loaded["tag_map"]["tag_groups"]
+    assert loaded["leave_out"] == DEFAULT_WORDLISTS["leave_out"] and loaded["tag_groups"] == DEFAULT_WORDLISTS["tag_groups"]
 
 
 def test_the_first_designs_code_is_gone():

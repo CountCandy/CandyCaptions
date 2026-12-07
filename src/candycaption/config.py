@@ -88,10 +88,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+# App settings the first design saved (its scoring and doubt scores). They are dropped when the settings are read,
+# so they leave the file the next time it is saved.
+OLD_KEYS = {"check_threshold", "score_weights", "uncertain_min_alt", "settings_version"}
+
+
 def load_settings() -> dict[str, Any]:
     settings = copy.deepcopy(DEFAULT_SETTINGS)
     saved = load_json("settings.json", {})
     for key, value in saved.items():
+        if key in OLD_KEYS:
+            continue
         if isinstance(value, dict) and isinstance(settings.get(key), dict) and key != "caps":
             settings[key].update(value)
         else:

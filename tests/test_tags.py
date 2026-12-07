@@ -428,7 +428,7 @@ def test_label_maker_routes(settings, tagged):
     with TestClient(server.app) as app:
         assert app.post("/api/dataset/open", json={"path": str(tagged)}).status_code == 200
         page = app.get("/api/tags").json()
-        assert page["counts"] == {"images": 4, "tagged": 3, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0,
+        assert page["counts"] == {"images": 4, "tagged": 3, "replaced": 0, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0,
                                   "to_save": 0}
         assert page["thinking"] == {"check": True, "notes": True} and [j["id"] for j in page["jars"]][:2] == ["marks", "labels"]
         assert app.put("/api/tags/settings", json={"check": False}).json()["thinking"] == {"check": False, "notes": True}

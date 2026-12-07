@@ -36,15 +36,15 @@ a `.venv` folder inside it; the first time takes a minute.
 
 ## Download the models
 
-The design targets a 96 GB card, which fits a captioner and a separate verifier at 8-bit with room for
+The design targets a 96 GB card, which fits a captioner and a separate Taste Tester at 8-bit with room for
 parallel requests. On a smaller card, use one model for both jobs or pick a smaller quantization.
 
 | Role | Model | LM Studio key |
 | --- | --- | --- |
 | Captioner | Gemma 4 31B, the family MOSS-Image's own captions came from | `google/gemma-4-31b` |
-| Verifier (optional) | Qwen3.5-27B, a different family so it does not share Gemma's blind spots | `qwen/qwen3.5-27b` |
+| Taste Tester (optional) | Qwen3.5-27B, a different family so it does not share Gemma's blind spots | `qwen/qwen3.5-27b` |
 
-Check on the model's LM Studio page that the verifier you pick accepts images. Field checks send it one.
+The Taste Tester only answers Flavor Profile's style questions. Check on the model's LM Studio page that it accepts images; each question sends it one.
 
 1. Install LM Studio and open it once. That also installs its command-line tool, `lms`.
 2. Download the models. Either search for them in LM Studio's Discover tab and pick the 8-bit (Q8) file,
@@ -59,7 +59,7 @@ Check on the model's LM Studio page that the verifier you pick accepts images. F
 
    ```
    lms load google/gemma-4-31b --identifier captioner --gpu max --context-length 16384
-   lms load qwen/qwen3.5-27b --identifier verifier --gpu max --context-length 16384
+   lms load qwen/qwen3.5-27b --identifier taste-tester --gpu max --context-length 16384
    ```
 
    You can also load them in the app. `lms ls` lists what is on disk and `lms ps` what is loaded.
@@ -84,14 +84,14 @@ what your server supports.
 
 | Tab | Plain name | What you do there |
 | --- | --- | --- |
-| Candy Shop | 1 · Connect | Pick the backend and the Captioner (and, for Flavor Profile, a Taste Tester), then Test connection. Set **Requests at once** and the **Model settings** (temperature and the rest) every step of the new design uses. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
-| Pantry | 2 · Images | Open a folder. Health checks (Freshness Check) run at once. Write the dataset's known facts, and a hint for any image the model is likely to misread. |
+| Candy Shop | 1 · Connect | Pick the backend and the Captioner (and, for Flavor Profile, a Taste Tester), then Test connection. Set **Requests at once** and the **Model settings** (temperature and the rest) every step uses. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
+| Pantry | 2 · Images | Open a folder. Health checks (Freshness Check) run at once. Write the **dataset hint** (what is true of every image; it is also in Label Maker and Candy Factory), and a hint for any image the model is likely to misread. |
 | Flavor Profile | 3 · Style check | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
 | Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. |
-| Taste Test | 5 · Test bench | Run recipes side by side on the same images, tags and seeds, and export each test for scoring. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
+| Taste Test | 5 · Test bench | Three kinds of test, each exported for scoring. **Captions:** caption recipes side by side on the same images, tags and seeds. **Tag check:** tag-check prompts with their thinking side by side, your tag notes replayed in every arm (the thinking test is both on against both off). **Tagger thresholds:** each image's tags at 35 to 75% (characters 50 to 80%), from one tagger run. Arms that differ in more than one thing are named. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
 | Candy Factory | 6 · Run | The whole folder, step after step: where the hints, tags, tag check and your review stand; the tag check started from here; then the captions, one request per image with the reviewed tags and hint, with pause, resume and cancel. Captions are kept in the app and flagged by the code checks until **Save to the files** writes them to `_nl.txt`, with the reviewed tags to the tag files and the old files in history. **Export** gives every image step by step. |
 | Sorting Table | 7 · Review | Optional. Every caption as a plain paragraph, the ones worth a look first: flagged by the code checks, failed, cut off, out of date, then no hint. Edit a caption (straight into its `_nl.txt`, the old text in history), mark it as looked at, add a hint, write it again in Candy Factory, or use **Sweet Talk** (the review chat): say what is wrong, and the model answers with the caption changed only there, the changed sentences marked. Nothing is saved until you click "Use this caption". |
-| Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The word lists (the Leave-Out Jars' tags and the tag map) are at the bottom. |
+| Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The Leave-Out Jars, each with the tags and caption words it keeps out, and the word lists are at the bottom. |
 
 Lists are in file-name order everywhere, with numbers read as numbers, so `ta (2)` comes before `ta (16)`.
 Click any picture to see it large.
@@ -105,7 +105,7 @@ getting right, and they also help the model write the caption. Everything about 
 1. **The tagger** reads each image and writes its tag file. It is a small classifier (WD EVA02 Large v3 by
    default) that runs inside CandyCaption, not on your model server. It is downloaded once, about 1.3 GB, into
    the app's `data` folder the first time you tag. How sure it must be is set under **Settings** on that card.
-2. **The tag check:** the model looks at each image with its tag list, its hint and the dataset's known facts,
+2. **The tag check:** the model looks at each image with its tag list, its hint and the dataset hint,
    and answers with four lines: KEEP, REMOVE, ADD and UNSURE. The prompt is picked from Recipe Box (Prompts);
    Prompt C is the default. Code settles each reply: a tag the model did not place is kept and shown, and a reply
    that is not the four lines keeps every tag and marks the image. **Nothing the model decides touches a tag file.**
@@ -134,14 +134,14 @@ The tagger uses the graphics card (about 2 GB of video memory). If the card cann
 CPU by itself and says so; Candy Shop has the setting to keep it on the CPU, and a local tagger folder for
 offline use.
 
-### Hints and known facts
+### Hints and the dataset hint
 
 A vision model misreads some images every time: a small figure, an odd pose, an object it does not know.
 A **hint** is one line you write in Pantry (Images) for such an image, such as "An elf girl sits on a tree stump
 and plays an ocarina." It is given to the model as true with that image's tag check and caption. Hints were the
-biggest single gain in every test. **Known facts**, also in Pantry, are a hint for the whole dataset: what is true
-of every image, such as who the character is. They help most for a character or concept dataset. Changing a hint
-or the known facts marks that image's tag check and caption out of date; nothing is redone by itself.
+biggest single gain in every test. The **dataset hint** is a hint for every image: what is true of all of them,
+such as who the character is. It is in Pantry, Label Maker (Tags) and Candy Factory (Run), one setting shown in
+three places. It helps most for a character or concept dataset. Changing a hint or the dataset hint marks that image's tag check and caption out of date; nothing is redone by itself.
 
 ## Update
 
@@ -205,7 +205,7 @@ Flavor Profile tab, which shows the model four images at once so it can compare 
 
 1. **The caption step** (Candy Factory, step 5) is one request: the image (turned upright, transparency
    filled, scaled to the "image long side"), the caption recipe's system prompt, and a message with the
-   image's reviewed tags (never the trigger word), the dataset's known facts and the image's hint. The model
+   image's reviewed tags (never the trigger word), the dataset hint and the image's hint. The model
    returns only the caption, and the app keeps it exactly as written.
 2. **The code checks** flag sentences with banned words (the ticked Leave-Out Jars), hedges such as "appears
    to" or "seems", or a body part's own left or right. Text in quotation marks is skipped. They never change a
@@ -283,7 +283,7 @@ src/candycaption/
 ├── server.py       FastAPI app the browser talks to
 ├── events.py       live progress for every open page
 ├── cli.py          command-line mode
-├── wordlists.py    the Leave-Out Jars and the word lists
+├── wordlists.py    the Leave-Out Jars and the tag groups they take in
 ├── client.py       OpenAI-compatible client (chat completions and /v1/responses)
 ├── backends.py     what each backend honors
 ├── connect.py      Test connection
@@ -294,8 +294,10 @@ src/candycaption/
 ├── store.py        the per-dataset SQLite store
 ├── recipes.py      the recipes: prompts, kinds, defaults, and the model settings
 ├── prompts/        the built-in prompt text
-├── capstep.py      the caption step: one request with the image, its tags, the known facts and its hint
-├── trials.py       Taste Test: recipe tests run side by side, and their export
+├── capstep.py      the caption step: one request with the image, its tags, the dataset hint and its hint
+├── trials.py       Taste Test: tests run side by side, the one-change warning, and their export
+├── tagtests.py     Taste Test: tag-check tests, with your tag notes replayed in every arm
+├── thresholds.py   Taste Test: the tagger's lists at other thresholds, from its recorded confidences
 ├── factory.py      Candy Factory (Run): the caption step over the whole folder
 ├── sorting.py      Sorting Table (Review): the captions worth a look first, and the owner's edits
 ├── sweettalk.py    Sweet Talk (the review chat): one caption, changed only where the owner says
@@ -337,8 +339,7 @@ for your eye, not a verdict. A set needs at least 8 images.
 
 ## Not built yet
 
-A style-embedding model (CSD) as a third opinion for subtle differences, saved and replayed tag notes for
-tests, the tagger-threshold lists, and the warnings for arms that differ in more than one setting (build piece 7).
+A style-embedding model (CSD) as a third opinion for subtle differences.
 
 ## License
 

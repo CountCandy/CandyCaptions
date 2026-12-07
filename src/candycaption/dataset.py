@@ -88,7 +88,6 @@ class Project:
                 return
             self.store.add_history(image["id"], "caption", old, reason)
         path.write_text(text.strip() + "\n", encoding="utf-8")
-        self.store.update_image(image["id"], caption=text.strip())
 
     def write_tags(self, image: dict[str, Any], text: str, reason: str) -> None:
         path = self.tags_path(image)
@@ -142,9 +141,7 @@ class Project:
                 info["health"]["replaced_at"] = time.time()
                 # Tags the Label Maker wrote described the old picture too; mark them so it tags this one again.
                 stale = {"stale": True} if (existing.get("tagging") or {}).get("by") else None
-                self.store.update_image(image_id, status="pending", error=None, fields=None, caption=None, signals=None,
-                                        score=0, reviewed=0, note=None, raw=None, snapshot_id=None, run_id=None, style=None, tagging=stale,
-                                        tagcheck=None, captionrun=None)
+                self.store.update_image(image_id, reviewed=0, note=None, style=None, tagging=stale, tagcheck=None, captionrun=None)
                 self.store.pin(image_id, False)
             self.store.update_image(image_id, size=stat.st_size, mtime=stat.st_mtime, **info)
         self.store.mark_missing(present)

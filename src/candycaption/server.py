@@ -227,7 +227,7 @@ async def tokenizer_status():
     return await asyncio.to_thread(tokens.status, load_settings())
 
 
-# -- prefills, presets, word lists -----------------------------------------
+# -- word lists: the Leave-Out Jars and their tag groups ----------------------
 
 @app.put("/api/wordlists/jars/{jar_id}")
 async def put_jar(jar_id: str, body: dict = Body(...)):
@@ -243,7 +243,7 @@ async def put_jar(jar_id: str, body: dict = Body(...)):
 def jar_view(lists: dict[str, Any]) -> list[dict[str, Any]]:
     """Each Leave-Out Jar as Recipe Box shows it: its own tags and words, the tag groups it also takes in, and
     whether it differs from how it came."""
-    groups = (lists.get("tag_map") or {}).get("tag_groups") or []
+    groups = lists.get("tag_groups") or []
     defaults = {j["id"]: j for j in DEFAULT_WORDLISTS["leave_out"]}
     out = []
     for jar in lists.get("leave_out") or []:
@@ -272,8 +272,9 @@ async def put_wordlists(body: dict = Body(...)):
         save_wordlists(copy.deepcopy(DEFAULT_WORDLISTS))
     else:
         lists = body.get("wordlists")
-        if not isinstance(lists, dict) or "categories" not in lists or "tag_map" not in lists:
-            raise fail(422, "Word lists need a \"categories\" part and a \"tag_map\" part.")
+        if not isinstance(lists, dict) or not isinstance(lists.get("leave_out"), list) or not isinstance(lists.get("tag_groups"), list):
+            raise fail(422, "Word lists need a \"leave_out\" list (the jars) and a \"tag_groups\" list.")
+        lists = {"leave_out": lists["leave_out"], "tag_groups": lists["tag_groups"]}
         save_wordlists(lists)
     return {"wordlists": load_wordlists()}
 
@@ -285,7 +286,7 @@ def dataset_payload() -> dict[str, Any]:
         return {"open": False, "recent": load_settings().get("recent", [])}
     proj, settings = state.project, load_settings()
     images, summary = [], {key: 0 for key in HEALTH_CHECKS}
-    pins = proj.store.testset()
+    pins = set(proj.store.testset())
     all_images = proj.store.images()
     proj.refresh_expectations(all_images)
     for image in all_images:
@@ -296,19 +297,15 @@ def dataset_payload() -> dict[str, Any]:
             "id": image["id"], "rel": image["rel"], "width": image["width"], "height": image["height"],
             # Changes whenever the file does; the page puts it in every picture address.
             "v": f"{int(image['mtime'] or 0)}-{image['size'] or 0}",
-            "status": image["status"], "has_caption": proj.has_caption(image), "has_tags": proj.tags_path(image).exists(),
+            "has_caption": proj.has_caption(image), "has_tags": proj.tags_path(image).exists(),
             "health": badges, "note": image.get("note") or "", "pinned": image["id"] in pins,
         })
     return {
         "open": True, "id": proj.id, "folder": str(proj.folder), "settings": proj.store.settings(), "images": images,
         "health_summary": summary, "health_checks": {k: {"name": v[0], "candy": v[1], "why": v[2]} for k, v in HEALTH_CHECKS.items()},
-        "tokenizer": tokens.status(settings), "token_limit": settings.get("token_limit", 512),
+        "tokenizer": tokens.status(settings),
         "captioned": sum(1 for i in images if i["has_caption"]), "recent": settings.get("recent", []),
-        "tagged": sum(1 for i in images if i["has_tags"]),
-        "tags_unscored": sum(1 for i in all_images if proj.tags_path(i).exists() and not (i.get("tagging") or {}).get("scores")),
-        "tags_locked": bool(proj.store.settings().get("tags_locked")),
-        "tags_stale": sum(1 for i in all_images if (i.get("tagging") or {}).get("stale")),
-        "tagger": tagger.status(settings),
+        # Pantry reloads when the tagger finishes, because each image's tag count changes.
         "tag_job": state.tag_job.status() if state.tag_job else None,
     }
 
@@ -1032,6 +1029,9 @@ def tags_payload() -> dict[str, Any]:
                     for r in recipes.load_recipes() if r["step"] == "tags"],
         "recipe": recipes.tag_recipe(ds)["id"],
         "counts": {"images": len(rows), "tagged": sum(1 for r in rows if r["tags_now"]),
+                   # Pictures replaced under the same name since they were tagged: "missing" tags them again.
+                   "replaced": sum(1 for i in proj.store.images() if (i.get("tagging") or {}).get("stale")
+                                   and not (i.get("health") or {}).get("unreadable")),
                    "checked": sum(1 for r in rows if r["checked"]),
                    "to_check": sum(1 for r in rows if r["tags_now"] and (not r["checked"] or r.get("stale"))),
                    "notes_waiting": sum(1 for r in rows if r["checked"] and r["notes_state"] in ("unsent", "changed")),

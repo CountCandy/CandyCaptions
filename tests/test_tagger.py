@@ -52,7 +52,7 @@ def toy_tagger(tmp_path):
 
 def test_the_tagger_reads_the_picture_and_orders_its_tags(toy_tagger, tmp_path):
     tagger = Tagger(toy_tagger, "toy")
-    assert tagger.size == 8 and tagger.device == "CPU" and "orange hair" in tagger.vocabulary
+    assert tagger.size == 8 and tagger.device == "CPU" and "orange hair" in tagger.names
 
     Image.new("RGB", (300, 200), (250, 10, 10)).save(tmp_path / "red.png")
     red = tagger.tag(tmp_path / "red.png")
@@ -111,8 +111,8 @@ async def run_tagger(api, **body):
 
 
 async def test_tagging_fills_in_missing_tag_files_and_leaves_yours_alone(api):
-    data = (await api.get("/api/dataset")).json()
-    assert data["tagged"] == 2 and data["tagger"]["ready"] and data["tagger"]["local"]
+    data = (await api.get("/api/tags")).json()
+    assert data["counts"]["tagged"] == 2 and data["tagger"]["ready"] and data["tagger"]["local"]
 
     job = await run_tagger(api, scope="missing", check=False)
     assert job["state"] == "done" and job["written"] == 2 and "2 tag files written" in job["message"]
@@ -185,11 +185,11 @@ async def test_a_replaced_picture_is_tagged_again(api):
     assert red["tagging"]["by"]
     # A different picture saved under the same name: its tags describe the old one, so "missing" does it again.
     Image.new("RGB", (400, 400), (10, 10, 250)).save(folder / "a red.png")
-    data = (await api.post("/api/dataset/rescan")).json()
-    assert data["tags_stale"] == 1 and store.image(red["id"])["tagging"] == {"stale": True}
+    await api.post("/api/dataset/rescan")
+    assert (await api.get("/api/tags")).json()["counts"]["replaced"] == 1 and store.image(red["id"])["tagging"] == {"stale": True}
     job = await run_tagger(api, scope="missing")
     assert job["written"] == 1 and (folder / "a red.txt").read_text(encoding="utf-8") == "1girl, blue sky\n"
-    assert (await api.get("/api/dataset")).json()["tags_stale"] == 0
+    assert (await api.get("/api/tags")).json()["counts"]["replaced"] == 0
 
 # -- the caption opening, suggested style words, and checked tags ------------
 

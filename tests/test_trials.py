@@ -24,7 +24,7 @@ def open_project(folder):
 
 def test_writing_prompt_is_the_decided_text():
     v2 = recipes.get_recipe("writing-v2")
-    assert not v2["locked"] and v2["thinking"]["caption"] is True and v2["step"] == "caption" and v2["kind"] == ""
+    assert "locked" not in v2 and v2["thinking"]["caption"] is True and v2["step"] == "caption" and v2["kind"] == ""
     assert v2["system"].startswith("You write captions for images that will be used to train an image model.")
     # The gaze rule is what makes this v2.
     assert "Do not assume the subject is looking at the viewer." in v2["system"]
@@ -85,7 +85,7 @@ def test_writing_prompt_v2_can_be_edited_and_reset(data_dir):
 
 def test_a_copy_keeps_its_own_changes():
     copy = recipes.duplicate_recipe("writing-v2", "v2 without thinking")
-    assert copy["id"] == "v2-without-thinking" and not copy["locked"] and not copy.get("default")
+    assert copy["id"] == "v2-without-thinking" and "locked" not in copy and not copy.get("default")
     changed = recipes.save_recipe(copy["id"], {"thinking": {"caption": False}, "sampling": {"temperature": "0.2"}})
     assert changed["thinking"]["caption"] is False and "sampling" not in changed      # settings live in Candy Shop now
     assert changed["system"] == recipes.get_recipe("writing-v2")["system"]

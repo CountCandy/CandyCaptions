@@ -28,9 +28,10 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   The one exception is `style.explain` ("How does it differ?"), which sends four images to compare.
 - A request holds only its own image's tags, hint and messages. Nothing from another image is ever sent.
   Earlier messages are resent in two places only, each within one image's own chat: the owner's tag notes, which
-  continue that image's tag-check chat (step 3), and Sweet Talk (the review chat), which the page keeps while it is open.
-- The dataset's known facts (a hint for the whole set) go with every tag check and caption, through each recipe's
-  facts line. Changing them marks the tag checks and captions made before out of date.
+  continue that image's tag-check chat (step 3, and each arm of a tag-check test in Taste Test), and Sweet Talk
+  (the review chat), which the page keeps while it is open.
+- The dataset hint (stored as `known_facts`: true of every image) goes with every tag check and caption, through
+  each recipe's facts line. Changing it marks the tag checks and captions made before out of date.
 - Every step runs as a batch: one step over every image before the next step starts.
 - One request writes the caption, with the image in front of the model. The caption step returns only the caption,
   and the app does not rewrite it.
@@ -55,9 +56,12 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 ## Where the code lives
 
 The first design (a form of fields, prefills, the autopilot, doubt scores and the old run) was removed in build
-piece 6. Each step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`,
-`checks.py`, `factory.py`, `sorting.py` and `sweettalk.py`. The tagger is `tagger.py`, Flavor Profile is
-`style.py` and `similar.py`, and live progress is `events.py`.
+piece 6, and its leftovers (word categories, store columns, settings, styles) in the sweep after piece 7. Each
+step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`, `checks.py`,
+`factory.py`, `sorting.py` and `sweettalk.py`. Taste Test's tag-check tests are `tagtests.py` and its threshold
+lists `thresholds.py`. The tagger is `tagger.py`, Flavor Profile is `style.py` and `similar.py`, and live progress
+is `events.py`. A store, settings file or word list saved by the first design still opens: its old parts are
+dropped when read (`store.OLD_KEYS`, `config.OLD_KEYS`, `wordlists.load_wordlists`).
 
 Flavor Profile is the one feature that summarizes across a dataset. The owner starts it and approves what it finds,
 and it feeds nothing into the tags or captions by itself.

@@ -35,8 +35,9 @@ FILE = "recipes.json"
 STEPS = ("caption",)        # the model steps a caption recipe can switch thinking for
 KINDS = {"style": "Style", "character": "Character", "concept": "Concept", "": "Any kind"}
 SAMPLING_KEYS = ("temperature", "top_k", "top_p", "min_p", "repeat_penalty")
-# What recipes held before the model settings moved to Candy Shop (Connect). Dropped when a recipe is read.
-MOVED_KEYS = ("sampling", "max_tokens", "max_tokens_thinking", "long_side")
+# What recipes held before the model settings moved to Candy Shop (Connect), and the old "locked" mark (every recipe
+# can be edited now). Dropped when a recipe is read.
+MOVED_KEYS = ("sampling", "max_tokens", "max_tokens_thinking", "long_side", "locked")
 # What an edit to a built-in recipe keeps. Its name and id stay as they came.
 EDITABLE = ("kind", "system", "request", "tags_line", "facts_line", "note_line", "thinking")
 # The line that carries the dataset's known facts (owner, 6 December). Recipes saved before it existed get it.
@@ -51,7 +52,7 @@ def _prompt(name: str) -> str:
 
 
 def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str, thinking: bool = True) -> dict[str, Any]:
-    return {"id": recipe_id, "name": name, "step": "caption", "kind": kind, "builtin": True, "locked": False, "about": about,
+    return {"id": recipe_id, "name": name, "step": "caption", "kind": kind, "builtin": True, "about": about,
             "system": _prompt(prompt_file), "request": "Write the caption for this image.",
             "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE, "note_line": "Note from the owner: {note}",
             "thinking": {"caption": thinking}}
@@ -59,23 +60,23 @@ def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str,
 
 def builtin_recipes() -> list[dict[str, Any]]:
     return [
-        {"id": "prompt-c", "name": "Prompt C (tag check)", "step": "tags", "kind": "", "builtin": True, "locked": False,
+        {"id": "prompt-c", "name": "Prompt C (tag check)", "step": "tags", "kind": "", "builtin": True,
          "about": "The decided tag check (design doc 4, section 10.1): four lines, KEEP, REMOVE, ADD and UNSURE. "
                   "Label Maker (Tags) reads those four lines, so a changed prompt still has to ask for them.",
          "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE,
          "note_line": "Note from the owner: {note}", "thinking": {}},
         _caption("style", "Style", "style",
-                 "Writing prompt v2 for a style LoRA: the style item is left out, and a rule from the old Style prefill "
+                 "Writing prompt v2 for a style LoRA: the style item is left out, and one rule "
                  "keeps the caption from naming the style, the medium or the rendering. Not tested yet.", "style.txt"),
         _caption("character", "Character", "character",
-                 "Writing prompt v2 for a character LoRA: the old Character prefill's rule leaves out the character's "
+                 "Writing prompt v2 for a character LoRA: one rule leaves out the character's "
                  "fixed traits (face, hair, eye color, body), and the character is not named. Not tested yet.", "character.txt"),
         _caption("concept", "Concept", "concept",
-                 "Writing prompt v2 for a concept LoRA: the old Concept prefill's rule leaves the concept itself out. "
+                 "Writing prompt v2 for a concept LoRA: one rule leaves the concept itself out. "
                  "Write your concept on the line near the top first. Not tested yet.", "concept.txt"),
         _caption("writing-v2", "Writing prompt v2", "",
                  "The decided caption prompt (design doc 4, section 10.2), for any kind of dataset.", "writing_v2.txt"),
-        {"id": "old-baseline", "name": "Old baseline (prompt writer)", "step": "caption", "kind": "", "builtin": True, "locked": False,
+        {"id": "old-baseline", "name": "Old baseline (prompt writer)", "step": "caption", "kind": "", "builtin": True,
          "about": "The bar to beat: one request with your prompt writer as the system prompt. "
                   "Paste your prompt writer into the system prompt box once.",
          "system": "",
@@ -182,7 +183,7 @@ def load_recipes() -> list[dict[str, Any]]:
         recipe.setdefault("step", "caption")
         recipe.setdefault("kind", "")
         recipe.setdefault("facts_line", FACTS_LINE)
-        out.append(dict(recipe, builtin=False, locked=False))
+        out.append(dict(recipe, builtin=False))
     picked = {key: default_id(key, out) for key in BUILTIN_DEFAULTS}
     for recipe in out:
         key = "tags" if recipe["step"] == "tags" else recipe["kind"]
@@ -240,7 +241,7 @@ def duplicate_recipe(recipe_id: str, name: str = "") -> dict[str, Any]:
     new_id, n = _slug(name), 2
     while new_id in taken:
         new_id, n = f"{_slug(name)}-{n}", n + 1
-    new = clean({"name": name}, {**source, "id": new_id, "builtin": False, "locked": False,
+    new = clean({"name": name}, {**source, "id": new_id, "builtin": False,
                                   "about": f"Copied from \"{source['name']}\"."})
     for key in ("edited", "default"):
         new.pop(key, None)

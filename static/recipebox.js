@@ -200,7 +200,7 @@
                     field('Tags it keeps out of the tag files', box('tags', 5, { spellcheck: 'false' }), { plain: 'commas or one per line',
                         help: '* stands for anything: "* username" takes out every tag ending in username.' }),
                     (jar.group_tags || []).length ? h('p', { class: 't-help' }, h('b', null, `It also takes out the "${jar.tag_groups.join('", "')}" tag group: `), list(jar.group_tags),
-                        '. That group is in the word lists below, under tag_map, tag_groups.') : null,
+                        '. That group is in the word lists below, under tag_groups.') : null,
                     field('Words it keeps out of the captions', box('phrases', 3), { plain: 'commas or one per line',
                         help: 'The code checks flag these in a caption. They never change one.' }),
                     h('div', { class: 'card-foot' }, save,
@@ -214,14 +214,13 @@
             }));
     }
 
-    // The word lists: the Leave-Out Jars' own tags, which tags are checked against which field, and the words
-    // the old run compares. Kept here, below the recipes, as one block of JSON.
+    // The word lists: the Leave-Out Jars and the tag groups a jar can take in. Kept here, below the recipes, as one block of JSON.
     function wordlistCard() {
         const area = h('textarea', { class: 'mono', rows: 16, spellcheck: 'false', 'aria-label': 'Word lists, as JSON' }, JSON.stringify(App.wordlists, null, 2));
         return h('details', { class: 'card', style: 'margin-top:24px' },
-            h('summary', null, 'Word lists: the Leave-Out Jars\' tags and the tag map'),
+            h('summary', null, 'Word lists: the Leave-Out Jars and their tag groups'),
             h('p', { class: 't-help', style: 'margin:12px 0 8px' },
-                '"leave_out" holds each Leave-Out Jar, edited above. "tag_map", "tag_groups" holds the tag groups a jar can take in, such as "style". The rest of "tag_map" and "categories" were for the first design and are no longer read.'),
+                '"leave_out" holds each Leave-Out Jar, edited above. "tag_groups" holds the tag groups a jar can take in by name, such as "style".'),
             area,
             h('div', { class: 'card-foot' },
                 h('button', { onclick: (e) => act(e.target, async () => {
