@@ -599,7 +599,7 @@ async def bench_pin(body: dict = Body(...)):
     return {"pinned": sorted(project().store.testset())}
 
 
-# -- recipes and recipe tests (the new design) -----------------------------------
+# -- recipes and Taste Test (Test bench) ----------------------------------------
 
 @app.exception_handler(recipes.RecipeError)
 async def recipe_error(_: Request, exc: recipes.RecipeError):
@@ -749,7 +749,7 @@ def banned_words() -> list[str]:
     return leave_out_phrases(load_wordlists(), project().store.settings())
 
 
-# -- Candy Factory (Run): the batch run, step after step (the new design, piece 5) ---------------
+# -- Candy Factory (Run): the batch run, step after step -------------------------------------------
 
 @app.exception_handler(factory.FactoryError)
 async def factory_error(_: Request, exc: factory.FactoryError):
@@ -888,7 +888,7 @@ async def factory_request(image_id: int):
                                        "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
 
 
-# -- Sorting Table (Review): the captions, the ones worth a look first (the new design, piece 6) -------
+# -- Sorting Table (Review): the captions, the ones worth a look first -------------------------
 
 @app.exception_handler(sorting.SortingError)
 async def sorting_error(_: Request, exc: sorting.SortingError):
@@ -982,7 +982,7 @@ async def trials_export(trial_id: int, format: str = "md"):
                     headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
 
 
-# -- Taste Test (Test bench): the tagger's threshold lists (piece 7) ----------------------------------
+# -- Taste Test (Test bench): the tagger's threshold lists ------------------------------------------
 
 @app.get("/api/thresholds")
 async def thresholds_get(images: str = "all"):
@@ -1003,7 +1003,7 @@ async def thresholds_export(images: str = "all", format: str = "md"):
                     headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
 
 
-# -- Label Maker (Tags): the tag check, tag notes and the batch review (the new design, piece 2) ----
+# -- Label Maker (Tags): the tag check, tag notes and the batch review ----
 
 @app.exception_handler(tagcheck.TagWorkError)
 async def tag_work_error(_: Request, exc: tagcheck.TagWorkError):

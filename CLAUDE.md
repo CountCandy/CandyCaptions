@@ -2,12 +2,11 @@
 
 ## Where the plan lives
 
-This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) holds the app described in the project doc
-"Design doc 5" (7 Dec 2026). Read it, and the latest handoff note, before changing anything. "Design doc 4" is
-the research record behind it: the hand tests, the prompts as tested and the answer keys.
+`main` holds the app described in the project doc "Design doc 5" (7 Dec 2026). Read it, and the latest handoff
+note, before changing anything. "Design doc 4" is the research record behind it: the hand tests, the prompts as
+tested and the answer keys. The build (pull requests #5 to #9) was merged into `main` on 7 December.
 
-- All work goes on one branch, `recomp-taste-recipes` (pull request #9), as the owner asked on 6 December.
-  Merge nothing unless the owner says so.
+- New work goes on a branch off `main`, with one pull request. Merge nothing unless the owner says so.
 - The owner is not a programmer. Say which branch, what to click and what to expect, in plain American English.
 - Propose no new step or check without saying what test would show it beats the baseline.
 - The owner scores results with another model. The app's job in testing is a fair comparison and a clean export.

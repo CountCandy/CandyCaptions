@@ -163,6 +163,7 @@ time you open a folder after some updates, its images are measured again, which 
   update never touches them. Your datasets are outside the app folder altogether.
 - If `git pull` says your local changes would be overwritten, you have edited a file that is part of the
   app. `git stash` sets your edits aside, `git pull` then works, and `git stash pop` puts them back.
+- If you were trying a test branch, run `git switch main` first, then `git pull` and `uv sync`.
 - `git log -1` shows which version you are on. To go back to an earlier one, `git checkout <commit>`
   then `uv sync`; `git switch main`, `git pull` and `uv sync` return you to the latest.
 
