@@ -26,7 +26,7 @@ from PIL import Image
 from . import tokens
 from .backends import BACKENDS, effective_caps
 from .client import ModelClient, ModelServerError, normalize_base_url
-from .config import STATIC_DIR, data_dir, load_settings, save_settings
+from .config import STATIC_DIR, data_dir, load_settings, requests_at_once, save_settings
 from .connect import test_connection
 from .dataset import HEALTH_CHECKS, Project
 from .filters import FilterError, compile_filter
@@ -42,6 +42,7 @@ from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from .testbench import promote, request_preview, run_bench, summarize
+from . import recipes, trials
 from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ class State:
     style_job: "flavor.StyleJob | None" = None
     tag_job: "tagger.TagJob | None" = None
     auto_run: "AutoRun | None" = None
+    trial_job: "trials.TrialJob | None" = None
 
 
 state = State()
@@ -104,7 +106,7 @@ def something_running() -> str | None:
     """Plain words for whatever long job is under way, or None. Only one runs at a time."""
     if state.runner and state.runner.busy:
         return "A batch is running in the Candy Factory."
-    if state.bench_busy:
+    if state.bench_busy or (state.trial_job and state.trial_job.busy):
         return "A taste test is running."
     if state.style_job and state.style_job.busy:
         return "The style check is running in the Flavor Profile tab."
@@ -198,6 +200,7 @@ async def put_settings(body: dict = Body(...)):
         if key in settings and key != "caps":
             settings[key] = value
     settings["base_url"] = normalize_base_url(settings["base_url"])
+    settings["requests_at_once"] = requests_at_once(settings)
     if connection_changed:
         settings["caps"] = {}  # what one server supports says nothing about another
     save_settings(settings)
@@ -1295,3 +1298,131 @@ async def bench_promote(body: dict = Body(...)):
     if not run:
         raise fail(404, "That test run is gone.")
     return {"settings": promote(project(), run)}
+
+
+# -- recipes and recipe tests (the new design) -----------------------------------
+
+@app.exception_handler(recipes.RecipeError)
+async def recipe_error(_: Request, exc: recipes.RecipeError):
+    return JSONResponse({"detail": str(exc)}, status_code=422)
+
+
+@app.exception_handler(trials.TrialError)
+async def trial_error(_: Request, exc: trials.TrialError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+def recipes_payload() -> dict[str, Any]:
+    settings = load_settings()
+    caps = effective_caps(settings)
+    sent = set(BACKENDS.get(settings.get("backend"), BACKENDS["other"])["sampling"])
+    return {"recipes": [dict(r, not_ready=recipes.ready(r)) for r in recipes.load_recipes()],
+            # Which settings this server is sent, and whether the app can switch thinking for each request.
+            "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend")}
+
+
+@app.get("/api/recipes")
+async def recipes_get():
+    return recipes_payload()
+
+
+@app.put("/api/recipes/{recipe_id}")
+async def recipes_put(recipe_id: str, body: dict = Body(...)):
+    recipes.save_recipe(recipe_id, body)
+    return recipes_payload()
+
+
+@app.post("/api/recipes/{recipe_id}/duplicate")
+async def recipes_duplicate(recipe_id: str, body: dict = Body(default={})):
+    new = recipes.duplicate_recipe(recipe_id, str(body.get("name") or ""))
+    return {"id": new["id"], **recipes_payload()}
+
+
+@app.delete("/api/recipes/{recipe_id}")
+async def recipes_delete(recipe_id: str):
+    recipes.delete_recipe(recipe_id)
+    return recipes_payload()
+
+
+def trials_payload() -> dict[str, Any]:
+    proj = project()
+    pinned = set(proj.store.testset())
+    images = []
+    for image in proj.store.images():
+        if (image.get("health") or {}).get("unreadable"):
+            continue
+        images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
+                       "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image)))})
+    images.sort(key=lambda image: natural_key(image["rel"]))
+    listed = []
+    for trial in proj.store.trials():
+        config = trial["config"]
+        listed.append({"id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
+                       "count": trial["count"], "model": config.get("model"), "hints": config["hints"],
+                       "seeds": config["seeds"], "arms": [arm["name"] for arm in config["arms"]],
+                       "images": len(config["image_ids"])})
+    job = state.trial_job
+    return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"}}
+
+
+@app.get("/api/trials")
+async def trials_get():
+    return trials_payload()
+
+
+@app.post("/api/trials/start")
+async def trials_start(body: dict = Body(default={})):
+    proj, settings = project(), load_settings()
+    if (running := something_running()):
+        raise fail(409, f"{running} Wait for it to finish first.")
+    config = trials.plan(proj, body)
+    label = " ".join(str(body.get("label") or "").split()) or time.strftime("Test %Y-%m-%d %H:%M")
+    state.trial_job = trials.TrialJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    trial_id = state.trial_job.start(label, config)
+    return {"trial_id": trial_id, **trials_payload()}
+
+
+@app.post("/api/trials/stop")
+async def trials_stop():
+    if state.trial_job and state.trial_job.busy:
+        state.trial_job.stop()
+    return trials_payload()
+
+
+@app.post("/api/trials/request")
+async def trials_request(body: dict = Body(...)):
+    image = image_or_404(int(body["id"]))
+    recipe = recipes.get_recipe(str(body.get("recipe") or ""))
+    return await trials.preview(project(), load_settings(), image, recipe, bool(body.get("hints")), int(body.get("seed") or 1))
+
+
+def trial_or_404(trial_id: int) -> dict[str, Any]:
+    trial = project().store.trial(trial_id)
+    if not trial:
+        raise fail(404, "That test is gone.")
+    return trial
+
+
+@app.get("/api/trials/{trial_id}")
+async def trials_detail(trial_id: int):
+    return trials.detail(trial_or_404(trial_id))
+
+
+@app.delete("/api/trials/{trial_id}")
+async def trials_delete(trial_id: int):
+    if state.trial_job and state.trial_job.busy and state.trial_job.trial_id == trial_id:
+        raise fail(409, "This test is still running. Cancel it first.")
+    project().store.delete_trial(trial_id)
+    return trials_payload()
+
+
+@app.get("/api/trials/{trial_id}/export")
+async def trials_export(trial_id: int, format: str = "md"):
+    trial = trial_or_404(trial_id)
+    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", trial["label"]).strip() or f"test {trial_id}"
+    if format == "json":
+        text, kind, suffix = json.dumps(trials.export_json(trial), indent=2, ensure_ascii=False), "application/json", "json"
+    else:
+        text, kind, suffix = trials.export_markdown(trial), "text/markdown", "md"
+    return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})

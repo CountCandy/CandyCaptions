@@ -53,6 +53,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # What the connected server was seen to support. Filled by Test connection.
     "caps": {},
     "request_timeout": 300,
+    # How many requests the new design's steps keep in flight at once (1 to 8). It should match the model
+    # server's own limit (LM Studio: Max Concurrent Predictions, default 4), or the extra ones only queue there.
+    "requests_at_once": 4,
     "tokenizer_path": "",
     "tokenizer_repo": "Qwen/Qwen3.5-27B",
     "token_limit": 512,
@@ -90,3 +93,11 @@ def load_settings() -> dict[str, Any]:
 
 def save_settings(settings: dict[str, Any]) -> None:
     save_json("settings.json", settings)
+
+
+def requests_at_once(settings: dict[str, Any]) -> int:
+    """The Candy Shop's "Requests at once", kept between 1 and 8."""
+    try:
+        return max(1, min(8, int(settings.get("requests_at_once") or 4)))
+    except (TypeError, ValueError):
+        return 4

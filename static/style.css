@@ -411,3 +411,31 @@ button:focus-visible, .tab:focus-visible, .chip.clickable:focus-visible { outlin
 [data-theme="candy"] .card { border-top-color: rgba(238, 111, 176, 0.30); }
 [data-theme="candy"] .tab.active { box-shadow: 0 4px 18px rgba(208, 77, 143, 0.35); }
 [data-theme="candy"] button:not(.quiet):not(.danger):not(.tab):not(.pin):not(.theme-toggle):not(.sound-toggle):not(:disabled) { box-shadow: 0 3px 14px rgba(208, 77, 143, 0.28); }
+
+/* Taste Test, new design: recipe tests */
+button.taste-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.taste-warn { color: var(--warn); margin: 6px 0; }
+.taste-numbers { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin: 8px 0; }
+.taste-number label { font-size: 13px; margin-bottom: 3px; }
+.taste-number input { width: 100%; }
+.taste-number.grayed { opacity: 0.5; }
+.thumb.taste-out { opacity: 0.35; }
+.taste-live { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--field-border); border-radius: 10px; background: var(--field-bg); }
+.taste-bar { height: 6px; border-radius: 3px; background: var(--input-bg); margin: 8px 0; overflow: hidden; }
+.taste-bar i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
+.taste-text { min-height: 3em; line-height: 1.5; white-space: pre-wrap; }
+.taste-flights { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+.taste-flight { padding: 8px 10px; border-top: 1px solid var(--field-border); min-width: 0; }
+.taste-flight .taste-text { min-height: 1.5em; max-height: 9em; overflow: auto; font-size: 14px; }
+.taste-flight .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.taste-think { margin: 6px 0; }
+.taste-think summary { cursor: pointer; color: var(--text-secondary); font-size: 13.5px; }
+.taste-think summary .plain { display: inline; margin-left: 6px; }
+.taste-think pre { white-space: pre-wrap; font-size: 12.5px; color: var(--text-muted); max-height: 220px; overflow: auto; margin: 6px 0 0; font-family: inherit; }
+.taste-grid { display: grid; gap: 14px; padding: 12px 0; border-top: 1px solid var(--field-border); align-items: start; }
+.taste-grid img { width: 100%; height: auto; border-radius: 8px; display: block; }
+.taste-head { border-top: none; padding-bottom: 4px; }
+.taste-result { padding: 8px 10px; border: 1px solid var(--field-border); border-radius: 8px; margin-bottom: 8px; background: var(--field-bg); }
+.taste-result p { margin: 6px 0 2px; line-height: 1.5; }
+.taste-result.failed { border-color: var(--error-border); }
+tr.taste-row-on td { background: var(--input-bg); }

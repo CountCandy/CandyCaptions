@@ -1,7 +1,8 @@
 // Taste Test (Test bench): prove a recipe on a few pinned images before a full run.
 
 (function () {
-    const panel = $('#panel-bench');
+    // The old bench draws into its own box; taste.js puts that box on the Taste Test tab when asked.
+    const panel = h('div');
     let bench = { pins: [], runs: [] };
     let selA = null, selB = null;
     let tasting = null;   // progress of the test run in flight, or the last one finished
@@ -115,10 +116,8 @@
                         }),
                     }, '↑ Move these Tasting Notes into the Hint') : null,
                     h('label', { style: 'margin-top:8px' }, candy('Tasting Notes', 'answer key, one fact per line. Used only to score captions; the model never sees it')),
-                    h('textarea', {
-                        rows: 3, placeholder: 'two people\nred scarf\nnight', value: pin.facts.join('\n'),
-                        onchange: (e) => act(null, async () => { bench = await api('/api/test/facts', 'PUT', { id: pin.id, facts: e.target.value.split('\n') }); }),
-                    }))))));
+                    keepSaved(h('textarea', { rows: 3, placeholder: 'two people\nred scarf\nnight', value: pin.facts.join('\n') }),
+                        (text) => act(null, async () => { bench = await api('/api/test/facts', 'PUT', { id: pin.id, facts: text.split('\n') }); })))))));
 
         const runCard = h('div', { class: 'card' },
             h('h2', null, candy('Take a Bite', 'run the test')),
@@ -236,7 +235,8 @@
     });
     window.addEventListener('resize', debounce(() => { if (App.tab === 'bench') showProgress(); }, 150));
 
-    App.tabs.bench = {
+    App.tabs.benchOld = {
+        host: panel,
         show: () => act(null, async () => {
             if (App.dataset.open) {
                 bench = await api('/api/test');

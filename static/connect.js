@@ -53,6 +53,13 @@
                 h('div', { class: 'field' }, h('label', null, candy('Captioner', 'the model that describes each image')), modelSelect('model', 'choose a model…')),
                 h('div', { class: 'field' }, h('label', null, candy('Taste Tester', 'verifier model for field checks')), modelSelect('verifier_model', 'same as the captioner'))),
             h('p', { class: 'hint', style: 'margin:-4px 0 12px' }, 'The Taste Tester re-checks doubtful fields with short yes or no questions. A second model gives a real second opinion; left on "same as the captioner", the captioner checks its own work.'),
+            h('div', { class: 'field' },
+                h('label', { for: 'requestsAtOnce', title: 'Used by the new steps, starting with Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
+                    'Requests at once', h('span', { class: 'plain' }, 'images sent to the server at the same time')),
+                h('div', { class: 'row' },
+                    h('input', { id: 'requestsAtOnce', type: 'number', min: 1, max: 8, step: 1, value: s.requests_at_once || 4, style: 'width:96px',
+                        onchange: (e) => act(null, () => save({ requests_at_once: Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 4)) }).then(render)) }),
+                    h('span', { class: 'hint' }, '1 to 8. Match LM Studio\'s Max Concurrent Predictions (default 4); more only wait in its queue.'))),
             h('div', { class: 'row' },
                 h('button', { class: 'quiet', onclick: (e) => loadModels(e.target) }, 'Load model list'),
                 h('button', {

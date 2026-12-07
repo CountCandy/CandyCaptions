@@ -85,6 +85,24 @@ function debounce(fn, ms = 500) {
     return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
+// Save a text box when you leave it, and also when something edits it from outside the box.
+// A spelling extension such as LanguageTool can apply its fix after the box has lost focus. The browser
+// sends no `change` for that, so without this the corrected text would show on screen and never be saved.
+// Nothing is saved while you are still typing in the box, so the page never redraws under the cursor.
+function keepSaved(area, save) {
+    let last = area.value;
+    const run = () => {
+        if (area.value === last) return;
+        last = area.value;
+        save(area.value);
+    };
+    const late = debounce(run, 400);
+    area.addEventListener('change', run);
+    area.addEventListener('blur', run);
+    area.addEventListener('input', () => { if (document.activeElement !== area) late(); });
+    return area;
+}
+
 // --- Flags and health badges: each has an icon as well as a color ---
 const FLAGS = {
     uncertain: { candy: 'Mixed Flavors', plain: 'uncertain words', icon: '◐' },
@@ -243,14 +261,13 @@ function tagChanges(id, tagging, after) {
 
 function hintBox(id, value, onsave, attrs = {}) {
     const status = h('span', { class: 'plain' }, 'one line telling the model what is in this image');
-    const area = h('textarea', {
+    const area = keepSaved(h('textarea', {
         rows: 2, value: value || '', placeholder: 'An elf girl sits on a tree stump and plays an ocarina.',
-        onchange: () => act(null, async () => {
-            const saved = (await api(`/api/image/${id}/note`, 'PUT', { text: area.value })).note;
-            status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
-            if (onsave) onsave(saved);
-        }),
-    });
+    }), (text) => act(null, async () => {
+        const saved = (await api(`/api/image/${id}/note`, 'PUT', { text })).note;
+        status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
+        if (onsave) onsave(saved);
+    }));
     return h('div', attrs, h('label', null, 'Hint', status), area);
 }
 
@@ -260,7 +277,7 @@ const TAB_INTROS = {
     connect: ['Step 1.', ' Point the app at your model server and pick the models. Images only ever go to the server you name here.'],
     prefills: ['Step 2.', ' A recipe is the instructions and the list of fields the model follows. The built-in ones work as they are; change one when captions keep going wrong in the same way.'],
     dataset: ['Step 3.', ' Open your folder of images. Fix what the Freshness Check finds, and give a hint to any image the model is likely to misread.'],
-    bench: ['Step 4.', ' Try the recipe on a few pinned images before spending time on the whole folder. Nothing on this tab is written to your dataset.'],
+    bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
     run: ['Step 5.', ' Caption the whole folder. Each caption is saved next to its image the moment it is written, so pausing or stopping loses nothing.'],
     review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
     style: ['Extra, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],

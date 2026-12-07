@@ -252,6 +252,22 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
                 sentence = "This image shows a tasteful masterpiece. " + sentence
             return 200, sentence, {}
 
+        if "write the caption for this image" in lower or "please describe this image in full detail" in lower:
+            # The new caption step: one paragraph, different for each seed, that shows what the request held.
+            if "mock_loop" in lower:
+                return 200, "The same sentence comes around again. " * 60, {}
+            tags_line = re.search(r"(?:^Tags|following tags): (.*)$", text, re.M)
+            count = len([t for t in tags_line.group(1).split(",") if t.strip()]) if tags_line else 0
+            hint = re.search(r"^Note from the owner: (.*)$", text, re.M)
+            words = ["quiet", "bright", "plain", "busy"]
+            sentence = f"A {words[int(body.get('seed') or 0) % len(words)]} drawing of two squares on a flat background."
+            sentence += f" The request listed {count} tags." if count else " The request listed no tags."
+            if hint:
+                sentence += f" The owner's hint says: {hint.group(1).strip()}"
+            if "mock_same" in lower:
+                sentence = "A drawing that reads the same whatever the seed."
+            return 200, sentence, {}
+
         if image:
             return 200, "Red and blue squares on white.", {}
         return 200, "ok", {}
