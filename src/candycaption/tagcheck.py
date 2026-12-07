@@ -12,6 +12,10 @@ so the box always holds every change you want (owner, 6 December).
 Code then settles each reply: every original tag must land somewhere, and a tag the model did not place, or
 both kept and removed, stays (nothing true is deleted on one model's say-so). What you undo or add by hand is
 applied last. Nothing here writes a tag file: the reviewed list is kept in the app until the export.
+
+The trigger word is never sent. It is a made-up word the model cannot check, and the model kept removing it
+(owner, 6 December), so it is held back from every request and always stays in the reviewed list. You can still
+take it out by hand.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from typing import Any, Awaitable, Callable
 from .capstep import Stuck, looping
 from .client import ModelClient, ModelServerError, image_part, redact, text_part
 from .config import model_settings, requests_at_once
-from .recipes import sampling_for
+from .recipes import _prompt, sampling_for, tag_recipe, user_text
 from .dataset import Project
 from .imaging import prepare_data_url
 from .store import natural_key
@@ -34,21 +38,9 @@ from .tagger import split_tags, tag_rules
 
 logger = logging.getLogger(__name__)
 
-# Prompt C, exactly as in design doc 4, section 10.1.
-PROMPT_C = """You check the tags of one image before a caption is written. The tags come from an automatic tagger, and some are wrong or missing. You are given the image, the tag list, and, when there is one, a note from the owner. The note is true.
-
-Reply with exactly four lines and nothing else:
-KEEP: the tags that are right, comma-separated, in their original wording
-REMOVE: the tags that are wrong, comma-separated
-ADD: new tags for things the owner states that the list is missing, comma-separated, written in the same style as the list
-UNSURE: the tags in KEEP that you are not sure of, comma-separated
-
-Rules:
-- Remove a tag only when the image or the owner clearly shows it is wrong. If you are unsure, keep it and also list it under UNSURE.
-- Never remove a tag for something the owner states.
-- Add only what the owner states, not things you think you see.
-- If the owner replies with answers or corrections, they are true, like the note. Apply every one of them, change nothing else, and reply with the four lines again.
-- Write "none" on a line that has nothing."""
+# Prompt C, exactly as in design doc 4, section 10.1. It is the built-in tag-check recipe in Recipe Box (Prompts),
+# where it can be edited or copied; Label Maker (Tags) picks which tag-check recipe a dataset uses.
+PROMPT_C = _prompt("tag_check_c.txt")
 
 FIELDS = ("KEEP", "REMOVE", "ADD", "UNSURE")
 # The model settings (temperature and the rest) come from Candy Shop (Connect), as for the caption step.
@@ -78,6 +70,27 @@ def first_tags(project: Project) -> list[str]:
     return tag_rules(project.store.settings())[0]
 
 
+def known_facts(project: Project) -> str:
+    """The dataset's known facts, as one line. Sent with every tag check and every caption."""
+    return tidy_hint(project.store.settings().get("known_facts") or "")
+
+
+def held_tags(project: Project) -> list[str]:
+    """The tags the model is never shown: the dataset's trigger word (or words)."""
+    return split_tags(project.store.settings().get("trigger") or "")
+
+
+def for_model(tags: list[str], held: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """The tags as the model is sent them: the held tags taken out."""
+    keys = {same(t) for t in held}
+    return [t for t in tags if same(t) not in keys]
+
+
+def _held(record: dict[str, Any], held: list[str] | tuple[str, ...] = ()) -> set[str]:
+    """What is held back for this record: what was held when it was checked, and the trigger word now."""
+    return {same(t) for t in list(record.get("held") or []) + list(held)}
+
+
 def _join(tags: list[str]) -> str:
     return ", ".join(tags)
 
@@ -88,20 +101,25 @@ def tidy_hint(note: str) -> str:
 
 # -- what the model is sent ----------------------------------------------------
 
-def user_message(tags: list[str], hint: str) -> str:
-    """The message sent with the image: the tags, then the hint when there is one."""
-    text = f"Tags: {_join(tags)}"
-    if tidy_hint(hint):
-        text += f"\n\nNote from the owner: {tidy_hint(hint)}"
-    return text
+def recipe_part(recipe: dict[str, Any] | None) -> dict[str, Any]:
+    """The parts of a tag-check recipe a check keeps with it, so its tag notes continue the same chat."""
+    recipe = recipe or {"id": "prompt-c", "name": "Prompt C (tag check)", "system": PROMPT_C, "request": "",
+                        "tags_line": "Tags: {tags}", "facts_line": "", "note_line": "Note from the owner: {note}"}
+    return {key: recipe.get(key) or "" for key in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line")}
+
+
+def user_message(tags: list[str], hint: str, recipe: dict[str, Any] | None = None, facts: str = "") -> str:
+    """The message sent with the image: the tags, then the dataset's known facts and the hint, when there are any."""
+    return user_text(recipe_part(recipe), _join(tags), tidy_hint(hint), facts)
 
 
 def chat(image_url: str, tags: list[str], hint: str, reply: str | None = None, notes: str | None = None,
-         http_url: str | None = None) -> list[dict[str, Any]]:
+         http_url: str | None = None, recipe: dict[str, Any] | None = None, facts: str = "") -> list[dict[str, Any]]:
     """The tag-check chat for one image. With `notes`, it goes on after the model's first reply."""
+    part = recipe_part(recipe)
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": PROMPT_C},
-        {"role": "user", "content": [image_part(image_url, http_url), text_part(user_message(tags, hint))]},
+        {"role": "system", "content": part["system"]},
+        {"role": "user", "content": [image_part(image_url, http_url), text_part(user_message(tags, hint, part, facts))]},
     ]
     if notes is not None:
         messages += [{"role": "assistant", "content": reply or ""}, {"role": "user", "content": notes.strip()}]
@@ -190,21 +208,24 @@ def in_force(record: dict[str, Any]) -> dict[str, Any] | None:
     return record.get("check")
 
 
-def model_tags(record: dict[str, Any]) -> list[str]:
-    """The tag list as the model left it, before your hand edits."""
+def model_tags(record: dict[str, Any], held: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """The tag list as the model left it, before your hand edits. Held tags (the trigger word) always stay."""
     answer = in_force(record)
     settled = (answer or {}).get("settled") or {}
     if not settled:
         return list(record.get("original") or [])
-    return list(settled.get("keep") or []) + list(settled.get("add") or [])
+    keys = _held(record, held)
+    kept = list(settled.get("keep") or [])
+    have = {same(t) for t in kept}
+    return [t for t in record.get("original") or [] if same(t) in keys and same(t) not in have] + kept + list(settled.get("add") or [])
 
 
-def final_tags(record: dict[str, Any], first: list[str] | tuple[str, ...] = ()) -> list[str]:
+def final_tags(record: dict[str, Any], first: list[str] | tuple[str, ...] = (), held: list[str] | tuple[str, ...] = ()) -> list[str]:
     """The reviewed tag list, in reading order: the model's answer, then what you undid or added by hand."""
     hand = record.get("hand") or {}
     drop = {same(t) for t in hand.get("drop") or []}
     back = {same(t) for t in hand.get("keep") or []}
-    kept = {same(t) for t in model_tags(record)}
+    kept = {same(t) for t in model_tags(record, held)}
     out, seen = [], set()
     for tag in record.get("original") or []:
         key = same(tag)
@@ -219,7 +240,7 @@ def final_tags(record: dict[str, Any], first: list[str] | tuple[str, ...] = ()) 
     return in_order(out, first)
 
 
-def hand_edit(record: dict[str, Any], action: str, tag: str) -> dict[str, Any]:
+def hand_edit(record: dict[str, Any], action: str, tag: str, held: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
     """Apply one hand edit. "out" takes a tag out of the list, "back" puts it back, "add" types one in."""
     tag = " ".join(tag.replace(",", " ").split())
     if not tag:
@@ -228,7 +249,7 @@ def hand_edit(record: dict[str, Any], action: str, tag: str) -> dict[str, Any]:
     hand = {k: list((record.get("hand") or {}).get(k) or []) for k in ("keep", "drop", "add")}
     without = lambda items: [t for t in items if same(t) != key]      # noqa: E731
     original = {same(t) for t in record.get("original") or []}
-    by_model = {same(t) for t in model_tags(record)}
+    by_model = {same(t) for t in model_tags(record, held)}
     if action == "out":
         if any(same(t) == key for t in hand["add"]):
             hand["add"] = without(hand["add"])
@@ -249,8 +270,9 @@ def hand_edit(record: dict[str, Any], action: str, tag: str) -> dict[str, Any]:
     return {**record, "hand": hand}
 
 
-def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str) -> str:
-    """Why this image's check no longer matches its tag file or hint, or "" when it still does."""
+def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str, facts_now: str | None = None) -> str:
+    """Why this image's check no longer matches its tag file, hint or the dataset's known facts, or "" when it
+    still does. A check made before known facts existed counts as made with none."""
     reasons = []
     now = [same(t) for t in tags_now]
     # The tag file still holds what was checked, or the reviewed list you saved into it.
@@ -258,6 +280,8 @@ def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str) -> s
         reasons.append("the tag file changed")
     if tidy_hint(hint_now) != tidy_hint(record.get("hint") or ""):
         reasons.append("the hint changed")
+    if facts_now is not None and tidy_hint(facts_now) != tidy_hint(record.get("facts") or ""):
+        reasons.append("the dataset hint changed")
     return " and ".join(reasons)
 
 
@@ -272,7 +296,8 @@ def notes_state(record: dict[str, Any]) -> str:
     return "sent" if notes == sent else "changed"
 
 
-def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[str, ...] = (),
+         held: list[str] | tuple[str, ...] = (), facts: str | None = None) -> dict[str, Any]:
     """One image laid out for the review: the four fields as they stand, what changed and why. Every list is in
     reading order (the first tags, then A to Z)."""
     record = image.get("tagcheck") or {}
@@ -285,15 +310,16 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
     hand = record.get("hand") or {}
     answer = in_force(record) or {}
     settled = answer.get("settled") or {}
-    final = final_tags(record, first)
+    final = final_tags(record, first, held)
     final_keys = {same(t) for t in final}
-    by_model = {same(t) for t in model_tags(record)}
+    by_model = {same(t) for t in model_tags(record, held)}
+    held_keys = _held(record, held)
     check_settled = check.get("settled") or {}
     check_kept = {same(t) for t in (check_settled.get("keep") or []) + (check_settled.get("add") or [])} if check_settled else {same(t) for t in original}
     hand_back = {same(t) for t in hand.get("keep") or []}
     hand_drop = {same(t) for t in hand.get("drop") or []}
     unsure = {same(t) for t in settled.get("unsure") or []}
-    unplaced = {same(t) for t in settled.get("unplaced") or []}
+    unplaced = {same(t) for t in settled.get("unplaced") or []} - held_keys
 
     def who(key: str, now_kept: bool) -> str:
         if (now_kept and key in hand_back) or (not now_kept and key in hand_drop) or key in {same(t) for t in hand.get("add") or []}:
@@ -307,10 +333,11 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         key = same(tag)
         if key not in final_keys:
             continue
-        how = "back" if key in hand_back and key not in by_model else "unplaced" if key in unplaced else "unsure" if key in unsure else "plain"
+        how = ("held" if key in held_keys and key not in hand_back else
+               "back" if key in hand_back and key not in by_model else "unplaced" if key in unplaced else "unsure" if key in unsure else "plain")
         keep_row.append({"tag": tag, "how": how})
     add_row = [{"tag": t, "by": who(same(t), True)} for t in final if same(t) not in {same(o) for o in original}]
-    remove_row = [{"tag": t, "by": who(same(t), False)} for t in in_order(original, first) if same(t) not in final_keys]
+    remove_row = [{"tag": t, "by": "you" if same(t) in held_keys else who(same(t), False)} for t in in_order(original, first) if same(t) not in final_keys]
     notes_round = record.get("notes_round")
     changed_by_notes = None
     if notes_round and round_ok(notes_round) and check_settled:
@@ -329,14 +356,17 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
 
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row,
             "remove": remove_row, "unsure": in_order(list(settled.get("unsure") or []), first),
-            "unplaced": in_order(list(settled.get("unplaced") or []), first),
+            # The trigger word is held back, not left unplaced: it is never sent, so the model cannot place it.
+            "unplaced": in_order([t for t in settled.get("unplaced") or [] if same(t) not in held_keys], first),
             "problems": list(settled.get("notes") or []), "check": meta(check), "notes_round": meta(notes_round),
+            "held": in_order([t for t in original if same(t) in held_keys], first),
+            "recipe": (record.get("recipe") or {}).get("name") or "Prompt C (tag check)",
             "changed_by_notes": changed_by_notes, "hand": {k: list(hand.get(k) or []) for k in ("keep", "drop", "add")},
             "in_file": [same(x) for x in final] == [same(x) for x in tags_now],
             "saved_at": (record.get("saved") or {}).get("at"),
             "failed": bool(check.get("error")) or not check_settled.get("whole", False),
             "notes_failed": bool(notes_round) and not round_ok(notes_round),
-            "stale": out_of_date(record, tags_now, image.get("note") or "")}
+            "stale": out_of_date(record, tags_now, image.get("note") or "", facts)}
 
 
 # -- one request -------------------------------------------------------------------------
@@ -344,10 +374,13 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
 async def ask(client: ModelClient, model: str, messages: list[dict[str, Any]], thinking: bool, *,
               settings: dict[str, Any] | None = None,
               on_text: Callable[[str], Awaitable[None]] | None = None,
-              on_think: Callable[[str], Awaitable[None]] | None = None, limit: float = LIMIT) -> dict[str, Any]:
-    """Send one tag request. Never raises for one image's trouble, except when the server itself is gone."""
+              on_think: Callable[[str], Awaitable[None]] | None = None, limit: float = LIMIT,
+              cut_off: str = "The reply was cut off at the token limit before the four lines were finished.",
+              seed: int | None = None) -> dict[str, Any]:
+    """Send one tag request. Never raises for one image's trouble, except when the server itself is gone.
+    A seed is sent only by tag-check tests in Taste Test (Test bench); the tag check itself sends none."""
     settings = model_settings({"model_settings": settings or {}})
-    route, body = client.build(model, messages, sampling=sampling_for(settings, thinking, None),
+    route, body = client.build(model, messages, sampling=sampling_for(settings, thinking, seed),
                                max_tokens=int(settings["max_tokens"]), stream=True, think=True)
     out: dict[str, Any] = {"at": time.time(), "model": model, "thinking": thinking, "thought": False, "seconds": 0.0,
                            "reply": "", "reasoning": "", "error": "", "request": redact(body)}
@@ -381,7 +414,7 @@ async def ask(client: ModelClient, model: str, messages: list[dict[str, Any]], t
         if not out["reply"]:
             out["error"] = reply.why_empty() or "The model gave no answer."
         elif reply.cut_off:
-            out["error"] = "The reply was cut off at the token limit before the four lines were finished."
+            out["error"] = cut_off
     except Stuck as exc:
         out.update(error=str(exc), reasoning=seen["think"].strip(), thought=bool(seen["think"]), reply=seen["text"].strip())
     except TimeoutError:
@@ -460,7 +493,7 @@ class TagWorkJob:
             if not tags:
                 continue
             record = image.get("tagcheck") or {}
-            if scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or ""):
+            if scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or "", known_facts(project)):
                 todo.append(image)
         return todo
 
@@ -492,6 +525,9 @@ class TagWorkJob:
         project, store = self.project, self.project.store
         background = store.settings().get("background", "#ffffff")
         _, never = tag_rules(store.settings())
+        held = held_tags(project)
+        recipe = recipe_part(tag_recipe(store.settings()))
+        facts = known_facts(project)
         model = self.app.get("model") or ""
         thinking = bool(self.app.get("tag_thinking_check" if self.kind == "check" else "tag_thinking_notes", True))
         settings = model_settings(self.app)
@@ -520,23 +556,29 @@ class TagWorkJob:
                 if self.kind == "check":
                     tags = split_tags(project.read_tags(image))
                     hint = image.get("note") or ""
-                    sent = await ask(client, model, chat(url, tags, hint, http_url=http_url), thinking, settings=settings,
+                    # The trigger word is held back: the model is sent the rest, and the trigger stays.
+                    holding = [t for t in tags if same(t) in {same(h) for h in held}]
+                    shown = for_model(tags, holding)
+                    sent = await ask(client, model, chat(url, shown, hint, http_url=http_url, recipe=recipe, facts=facts), thinking, settings=settings,
                                      on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t))
-                    result = answer(tags, sent, never)
+                    result = answer(shown, sent, never)
                     fresh = store.image(image_id) or image
                     earlier = fresh.get("tagcheck") or {}
                     # A new check replaces the old one. Your tag notes are kept, ready to send again; hand edits were
                     # made against the old answer, so they go.
-                    record = {"original": tags, "hint": tidy_hint(hint), "check": result, "notes": earlier.get("notes") or "",
-                              "notes_round": None, "hand": {"keep": [], "drop": [], "add": []}}
+                    record = {"original": tags, "held": holding, "recipe": recipe, "hint": tidy_hint(hint), "facts": facts, "check": result,
+                              "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []}}
                 else:
                     record = dict(image.get("tagcheck") or {})
                     check = record["check"]
                     notes = (record.get("notes") or "").strip()
-                    sent = await ask(client, model, chat(url, record["original"], record.get("hint") or "", check.get("reply") or "",
-                                                         notes, http_url=http_url), thinking, settings=settings,
+                    # The notes continue the check's own chat: the same prompt and the same list it was sent.
+                    shown = for_model(record["original"], record.get("held") or [])
+                    sent = await ask(client, model, chat(url, shown, record.get("hint") or "", check.get("reply") or "",
+                                                         notes, http_url=http_url, recipe=record.get("recipe"), facts=record.get("facts") or ""),
+                                     thinking, settings=settings,
                                      on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t))
-                    result = answer(record["original"], {**sent, "notes": notes}, never)
+                    result = answer(shown, {**sent, "notes": notes}, never)
                     fresh = (store.image(image_id) or image).get("tagcheck") or record
                     # Your notes and hand edits as they are now, in case you changed them while this was in flight.
                     record = {**fresh, "notes_round": result}
@@ -587,7 +629,7 @@ def save_tags(project: Project, image_ids: list[int] | None = None) -> dict[str,
     file is kept in the image's history. An image whose check is out of date is left alone: its review was made
     against another tag file or hint. Returns {"saved", "unchanged", "out_of_date"} (file names for the last).
     """
-    first = first_tags(project)
+    first, held = first_tags(project), held_tags(project)
     saved = unchanged = 0
     stale: list[str] = []
     for image in project.store.images():
@@ -595,10 +637,10 @@ def save_tags(project: Project, image_ids: list[int] | None = None) -> dict[str,
         if not record.get("check") or (image_ids is not None and image["id"] not in image_ids):
             continue
         tags_now = split_tags(project.read_tags(image))
-        if out_of_date(record, tags_now, image.get("note") or ""):
+        if out_of_date(record, tags_now, image.get("note") or "", known_facts(project)):
             stale.append(image["rel"])
             continue
-        final = final_tags(record, first)
+        final = final_tags(record, first, held)
         if [same(t) for t in final] == [same(t) for t in tags_now] and _join(final) == _join(tags_now):
             unchanged += 1
             continue
@@ -608,21 +650,76 @@ def save_tags(project: Project, image_ids: list[int] | None = None) -> dict[str,
     return {"saved": saved, "unchanged": unchanged, "out_of_date": stale}
 
 
+# -- changing the trigger word ----------------------------------------------------------------
+
+def change_trigger(project: Project, new: str, files: bool) -> dict[str, Any]:
+    """Set the dataset's trigger word. With `files`, swap the old trigger for the new one in every tag file (the new
+    one goes first when "Put the trigger word first" is on), and in every tag review, so no check goes out of date.
+    A first trigger word is put in front of every tag file, when "Put the trigger word first" is on.
+    A locked dataset's tag files are left alone. The old files stay in each image's history.
+    Returns {"changed": tag files rewritten, "locked": True when the lock kept them as they were}."""
+    store = project.store
+    settings = store.settings()
+    old_tags, new_tags = split_tags(settings.get("trigger") or ""), split_tags(new)
+    settings["trigger"] = ", ".join(new_tags)
+    store.save_settings(settings)
+    if not files or [same(t) for t in old_tags] == [same(t) for t in new_tags]:
+        return {"changed": 0, "locked": False}
+    if settings.get("tags_locked"):
+        return {"changed": 0, "locked": True}
+    old_keys, new_keys = {same(t) for t in old_tags}, {same(t) for t in new_tags}
+    front = settings.get("tags_trigger_first", True)
+
+    def swap(tags: list[str], always: bool) -> list[str]:
+        """The list with the old trigger taken out and the new one put in, first or where the old one was."""
+        at = next((n for n, t in enumerate(tags) if same(t) in old_keys), None)
+        rest = [t for t in tags if same(t) not in old_keys and same(t) not in new_keys]
+        if at is None and not (always and front):
+            return [t for t in tags if same(t) not in old_keys]
+        if front or at is None:
+            return new_tags + rest
+        at = len([t for t in tags[:at] if same(t) not in old_keys and same(t) not in new_keys])
+        return rest[:at] + new_tags + rest[at:]
+
+    changed = 0
+    for image in store.images():
+        if not project.tags_path(image).exists():
+            continue
+        tags = split_tags(project.read_tags(image))
+        # A file with the old trigger gets the new one. With no old trigger, every file gets it in front.
+        if not (any(same(t) in old_keys for t in tags) if old_keys else (front and new_tags)):
+            continue
+        new_list = swap(tags, True)
+        if new_list != tags:
+            project.write_tags(image, _join(new_list), "the trigger word was changed in Label Maker (Tags)")
+            changed += 1
+        record = image.get("tagcheck") or {}
+        if record.get("check"):
+            record = dict(record)
+            record["original"] = swap(list(record.get("original") or []), True)
+            record["held"] = [t for t in record["original"] if same(t) in new_keys]
+            if record.get("saved"):
+                record["saved"] = {**record["saved"], "tags": swap(list(record["saved"].get("tags") or []), True)}
+            record["hand"] = {k: swap(list((record.get("hand") or {}).get(k) or []), False) for k in ("keep", "drop", "add")}
+            store.update_image(image["id"], tagcheck=record)
+    return {"changed": changed, "locked": False}
+
+
 # -- the export ------------------------------------------------------------------------------
 
 def review_rows(project: Project) -> list[dict[str, Any]]:
-    rows, first = [], first_tags(project)
+    rows, first, held, facts = [], first_tags(project), held_tags(project), known_facts(project)
     for image in project.store.images():
         if (image.get("health") or {}).get("unreadable"):
             continue
-        rows.append(view(image, split_tags(project.read_tags(image)), first))
+        rows.append(view(image, split_tags(project.read_tags(image)), first, held, facts))
     rows.sort(key=lambda row: natural_key(row["rel"]))
     return rows
 
 
 def export_json(project: Project, app_settings: dict[str, Any]) -> dict[str, Any]:
     """Every image's tag check and tag notes, for a model or a script to read."""
-    images = []
+    images, prompts = [], {}
     for row in review_rows(project):
         if not row["checked"]:
             continue
@@ -637,15 +734,20 @@ def export_json(project: Project, app_settings: dict[str, Any]) -> dict[str, Any
                     "settled": {k: (sent.get("settled") or {}).get(k) for k in ("keep", "remove", "add", "unsure", "unplaced", "notes")},
                     "error": sent.get("error"), "request": sent.get("request")}
 
-        images.append({"rel": row["rel"], "hint": record.get("hint"), "original_tags": row["original"],
+        part = recipe_part(record.get("recipe"))
+        prompts.setdefault(part["name"], part["system"])
+        images.append({"rel": row["rel"], "hint": record.get("hint"), "known_facts": record.get("facts") or "",
+                       "prompt": part["name"], "original_tags": row["original"],
+                       "held_back": row["held"], "tags_sent": for_model(row["original"], record.get("held") or []),
                        "tag_check": one(record.get("check")), "tag_notes": (record.get("notes_round") or {}).get("notes"),
                        "tag_notes_reply": one(record.get("notes_round")), "what_the_tag_notes_changed": row["changed_by_notes"],
                        "hand_edits": row["hand"], "final_tags": row["final"], "out_of_date": row["stale"]})
-    return {"dataset": str(project.folder), "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "prompt": PROMPT_C,
+    return {"dataset": str(project.folder), "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "prompts": prompts,
             "settings": {**model_settings(app_settings), "thinking_for_the_tag_check": app_settings.get("tag_thinking_check", True),
                          "thinking_for_tag_notes": app_settings.get("tag_thinking_notes", True)},
             "note": "Each image's tag check is one request with one image. Tag notes continue that image's own chat. "
-                    "\"settled\" is what the app made of each reply; hand edits are applied after it. Nothing was scored.",
+                    "\"settled\" is what the app made of each reply; hand edits are applied after it. The trigger word is "
+                    "never sent (\"held_back\") and always kept. Nothing was scored.",
             "images": images}
 
 
@@ -658,9 +760,15 @@ def export_markdown(project: Project, app_settings: dict[str, Any]) -> str:
              "- Model settings when exported (Candy Shop): " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in model_settings(app_settings).items() if v is not None),
              "- Each request below holds the settings it was really sent with.",
              "- Each image's tag check is one request with one image; tag notes continue that image's own chat. Nothing here was scored.",
-             "", "## Prompt C", "", "```text", PROMPT_C, "```", ""]
+             "- The trigger word is never sent to the model, and it always stays in the final tags.", ""]
+    for name, system in data["prompts"].items():
+        lines += [f"## Prompt: {name}", "", "```text", system, "```", ""]
     for image in data["images"]:
-        lines += [f"## {image['rel']}", "", f"- Hint: {image['hint'] or '(none)'}", f"- Tags sent: {_join(image['original_tags']) or '(none)'}"]
+        lines += [f"## {image['rel']}", "", f"- Prompt: {image['prompt']}", f"- Hint: {image['hint'] or '(none)'}",
+                  f"- Dataset hint sent: {image['known_facts'] or '(none)'}",
+                  f"- Tags sent: {_join(image['tags_sent']) or '(none)'}"]
+        if image["held_back"]:
+            lines.append(f"- Held back (the trigger word): {_join(image['held_back'])}")
         if image["out_of_date"]:
             lines.append(f"- Out of date: {image['out_of_date']} since the check")
         for title, sent in (("Tag check", image["tag_check"]), ("Reply to the tag notes", image["tag_notes_reply"])):

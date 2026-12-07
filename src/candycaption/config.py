@@ -53,12 +53,12 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "long_side": 1536,             # the picture is scaled so its longer side is this many pixels
 }
 
-# Score weights are a starting point (design doc, open question "Score weights").
 DEFAULT_SETTINGS: dict[str, Any] = {
     "backend": "lmstudio",
     "base_url": "http://localhost:1234/v1",
     "api_key": "",
     "model": "",
+    # The Taste Tester: a second model for the Flavor Profile style check's yes-or-no questions. Empty: the model above.
     "verifier_model": "",
     # What the connected server was seen to support. Filled by Test connection.
     "caps": {},
@@ -71,38 +71,47 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "model_settings": dict(MODEL_DEFAULTS),
     "tag_thinking_check": True,
     "tag_thinking_notes": True,
+    # Sweet Talk (the review chat): thinking starts off, as the tag chat did better without it in run 7.
+    "sweet_talk_thinking": False,
     "tokenizer_path": "",
     "tokenizer_repo": "Qwen/Qwen3.5-27B",
-    "token_limit": 512,
+    # The trainer's caption limit in tokens: the owner's trainer takes 1024 (goals, 2 December). BluFlow's own default is 512.
+    "token_limit": 1024,
     # Label Maker (auto-tagger): a local folder wins over the download.
     "tagger_path": "",
     "tagger_repo": "SmilingWolf/wd-eva02-large-tagger-v3",
     "tagger_general": 0.35,
-    "tagger_character": 0.85,
+    "tagger_character": 0.80,      # the decided method (design doc 4): 80% for character tags
     "tagger_device": "auto",      # auto: the graphics card when it works, otherwise the CPU. cpu: always the CPU.
-    "score_weights": {"uncertain": 0.3, "checks": 0.4, "tags": 0.2, "template": 0.1},
-    "settings_version": 2,
-    "uncertain_min_alt": 0.25,
-    "check_threshold": 0.6,
     "recent": [],
     # Where the folder picker opens, so it does not start from the drive list every time.
     "start_folder": "",
 }
 
 
+# App settings the first design saved (its scoring and doubt scores). They are dropped when the settings are read,
+# so they leave the file the next time it is saved.
+OLD_KEYS = {"check_threshold", "score_weights", "uncertain_min_alt", "settings_version"}
+# Defaults that changed on 7 December. The settings file stores every value, so a value still at the old default is
+# moved to the new one, once; a value the owner chose is left alone. "defaults_moved" records that it was done.
+MOVED_DEFAULTS = {"tagger_character": (0.85, 0.80), "token_limit": (512, 1024)}
+
+
 def load_settings() -> dict[str, Any]:
     settings = copy.deepcopy(DEFAULT_SETTINGS)
     saved = load_json("settings.json", {})
     for key, value in saved.items():
+        if key in OLD_KEYS:
+            continue
         if isinstance(value, dict) and isinstance(settings.get(key), dict) and key != "caps":
             settings[key].update(value)
         else:
             settings[key] = value
-    if saved and saved.get("settings_version", 1) < 2:
-        # The first default flagged a word when an alternative reached 15%, which flagged too much.
-        if settings.get("uncertain_min_alt") == 0.15:
-            settings["uncertain_min_alt"] = 0.25
-        settings["settings_version"] = 2
+    if saved and not saved.get("defaults_moved"):
+        for key, (old, new) in MOVED_DEFAULTS.items():
+            if key in saved and saved[key] == old:
+                settings[key] = new
+    settings["defaults_moved"] = True
     return settings
 
 

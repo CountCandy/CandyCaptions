@@ -252,6 +252,99 @@ async def test_saving_writes_the_reviewed_tags_into_the_tag_files(settings, tagg
     assert "wind lift" in (tagged / "floof (2).txt").read_text(encoding="utf-8")
 
 
+async def test_the_trigger_word_is_never_sent_and_always_kept(settings, tagged):
+    project = open_project(tagged)
+    # "mock_wrong" is a tag the fake model always removes, so as a trigger word it shows whether the model saw it.
+    project.store.save_settings({**project.store.settings(), "trigger": "mock_wrong"})
+    await run(project, settings, "check")
+    floof = record(project, "floof (2).png")
+    sent = floof["check"]["request"]["messages"][1]["content"][1]["text"]
+    assert sent == "Tags: 1girl, fox ears, apron, mock_unsure" and floof["held"] == ["mock_wrong"]
+    assert floof["check"]["settled"]["remove"] == [] and floof["check"]["settled"]["unplaced"] == []
+    held = tagcheck.held_tags(project)
+    assert tagcheck.final_tags(floof, tagcheck.first_tags(project), held) == ["mock_wrong", "1girl", "apron", "fox ears", "mock_unsure"]
+    row = next(r for r in tagcheck.review_rows(project) if r["rel"] == "floof (2).png")
+    assert row["held"] == ["mock_wrong"] and {"tag": "mock_wrong", "how": "held"} in row["keep"] and row["remove"] == []
+    # You can still take it out by hand, and put it back.
+    out = tagcheck.hand_edit(floof, "out", "mock_wrong", held)
+    assert "mock_wrong" not in tagcheck.final_tags(out, (), held)
+    assert "mock_wrong" in tagcheck.final_tags(tagcheck.hand_edit(out, "back", "mock_wrong", held), (), held)
+    # Tag notes continue the same chat: the trigger is held back there too.
+    project.store.update_image(project.store.image_by_rel("floof (2).png")["id"], tagcheck={**floof, "notes": "add slit pupils"})
+    await run(project, settings, "notes")
+    notes = record(project, "floof (2).png")["notes_round"]["request"]["messages"]
+    assert "mock_wrong" not in str(notes)
+    # The caption step is not sent it either.
+    image = project.store.image_by_rel("floof (2).png")
+    assert "mock_wrong" not in trials.image_tags(project, image, "files")[0]
+    assert "mock_wrong" not in trials.image_tags(project, image, "reviewed")[0]
+
+
+async def test_a_trigger_checked_before_it_was_held_back_is_still_kept(settings, tagged):
+    project = open_project(tagged)
+    await run(project, settings, "check")                     # no trigger yet: mock_wrong is sent and removed
+    project.store.save_settings({**project.store.settings(), "trigger": "mock_wrong"})
+    floof = record(project, "floof (2).png")
+    assert "mock_wrong" in tagcheck.final_tags(floof, (), tagcheck.held_tags(project))
+
+
+def test_the_trigger_word_is_never_listed_as_not_placed():
+    # Checked before the trigger was held back (or before it was changed), the trigger was sent and the model left
+    # it out of all four fields. It is the trigger word now, so it is shown as held, not as "not placed".
+    original = ["kandy", "1girl", "horns"]
+    check = {"reply": "", "error": "", "fields": {}, "settled": tagcheck.settle(original, {"KEEP": ["1girl"], "REMOVE": [], "ADD": [], "UNSURE": []})}
+    assert check["settled"]["unplaced"] == ["kandy", "horns"]
+    image = {"id": 1, "rel": "a.png", "note": "", "tagcheck": {"original": original, "held": [], "check": check}}
+    row = tagcheck.view(image, original, (), ["kandy"])
+    assert row["unplaced"] == ["horns"]
+    assert {"tag": "kandy", "how": "held"} in row["keep"] and {"tag": "horns", "how": "unplaced"} in row["keep"]
+
+
+async def test_changing_the_trigger_word_changes_the_files_and_keeps_the_reviews(settings, tagged):
+    project = open_project(tagged)
+    project.store.save_settings({**project.store.settings(), "trigger": "kandy"})
+    (tagged / "test.txt").write_text("kandy, 1girl, horns", encoding="utf-8")
+    await run(project, settings, "check")
+    result = tagcheck.change_trigger(project, "Kountkandy", files=True)
+    assert result == {"changed": 1, "locked": False} and project.store.settings()["trigger"] == "Kountkandy"
+    assert (tagged / "test.txt").read_text(encoding="utf-8").strip() == "Kountkandy, 1girl, horns"
+    assert (tagged / "floof (2).txt").read_text(encoding="utf-8").startswith("1girl")   # it had no trigger: left alone
+    row = next(r for r in tagcheck.review_rows(project) if r["rel"] == "test.png")
+    assert row["stale"] == "" and row["final"][0] == "Kountkandy" and "kandy" not in row["final"]
+    # Only the word: the files stay as they are.
+    assert tagcheck.change_trigger(project, "other", files=False)["changed"] == 0
+    assert (tagged / "test.txt").read_text(encoding="utf-8").startswith("Kountkandy")
+    # A first trigger word goes in front of every tag file, and of every review.
+    project.store.save_settings({**project.store.settings(), "trigger": ""})
+    (tagged / "test.txt").write_text("1girl, horns", encoding="utf-8")
+    await run(project, settings, "check", scope="all")
+    assert tagcheck.change_trigger(project, "kandy", files=True)["changed"] == 3
+    assert (tagged / "Yas (11).txt").read_text(encoding="utf-8").startswith("kandy, 1girl")
+    assert all(not r["stale"] for r in tagcheck.review_rows(project) if r["checked"])
+    project.store.save_settings({**project.store.settings(), "trigger": "Kountkandy", "tags_locked": True})
+    assert tagcheck.change_trigger(project, "third", files=True) == {"changed": 0, "locked": True}
+
+
+async def test_the_chosen_tag_recipe_is_sent_and_kept_with_the_check(settings, tagged):
+    from candycaption import recipes
+
+    project = open_project(tagged)
+    mine = recipes.duplicate_recipe("prompt-c", "C with a request")
+    recipes.save_recipe(mine["id"], {"request": "Check these tags.", "tags_line": "Tag list: {tags}"})
+    project.store.save_settings({**project.store.settings(), "tag_recipe": mine["id"]})
+    await run(project, settings, "check")
+    floof = record(project, "floof (2).png")
+    assert floof["recipe"]["id"] == mine["id"]
+    text = floof["check"]["request"]["messages"][1]["content"][1]["text"]
+    assert text.startswith("Check these tags.\n\nTag list: 1girl")
+    # Changing the recipe later does not change the chat the tag notes continue.
+    recipes.save_recipe(mine["id"], {"tags_line": "Other: {tags}"})
+    project.store.update_image(project.store.image_by_rel("floof (2).png")["id"], tagcheck={**floof, "notes": "add slit pupils"})
+    await run(project, settings, "notes")
+    assert "Tag list: 1girl" in str(record(project, "floof (2).png")["notes_round"]["request"]["messages"][1])
+    assert "## Prompt: C with a request" in tagcheck.export_markdown(project, settings)
+
+
 async def test_cancel_finishes_the_tag_checks_in_flight(settings, tagged, monkeypatch):
     project = open_project(tagged)
     started = []
@@ -335,7 +428,7 @@ def test_label_maker_routes(settings, tagged):
     with TestClient(server.app) as app:
         assert app.post("/api/dataset/open", json={"path": str(tagged)}).status_code == 200
         page = app.get("/api/tags").json()
-        assert page["counts"] == {"images": 4, "tagged": 3, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0,
+        assert page["counts"] == {"images": 4, "tagged": 3, "replaced": 0, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0,
                                   "to_save": 0}
         assert page["thinking"] == {"check": True, "notes": True} and [j["id"] for j in page["jars"]][:2] == ["marks", "labels"]
         assert app.put("/api/tags/settings", json={"check": False}).json()["thinking"] == {"check": False, "notes": True}
@@ -369,5 +462,34 @@ def test_label_maker_routes(settings, tagged):
         exported = app.get("/api/tags/export")
         assert exported.headers["content-disposition"].startswith('attachment; filename="tag review') and "## floof (2).png" in exported.text
         assert app.get("/api/tags/export?format=json").json()["images"][0]["rel"] == "floof (2).png"
+        page = app.get("/api/tags").json()
+        assert page["recipe"] == "prompt-c" and [r["id"] for r in page["recipes"]] == ["prompt-c"]
+        changed = app.put("/api/tags/trigger", json={"trigger": "kandy", "files": False}).json()
+        assert changed["changed"] == 0 and changed["lists"]["trigger"] == "kandy"
     server.state.project = None
     server.state.tag_work = None
+
+
+def test_a_leave_out_jar_can_be_added_to_and_put_back(settings, tagged):
+    from candycaption import server
+    from candycaption.config import save_settings
+    from candycaption.wordlists import DEFAULT_WORDLISTS, load_wordlists
+
+    save_settings(settings)
+    server.state.project = None
+    with TestClient(server.app) as app:
+        jars = app.get("/api/wordlists/jars").json()["jars"]
+        marks = next(j for j in jars if j["id"] == "marks")
+        assert marks["builtin"] and not marks["changed"] and marks["starts"] == "every dataset"
+        assert next(j for j in jars if j["id"] == "style")["group_tags"]          # it takes in the style tag group
+        saved = app.put("/api/wordlists/jars/marks", json={"tags": "watermark,\n patreon  logo ,\nwatermark", "phrases": "watermark\nsigned"}).json()
+        marks = next(j for j in saved["jars"] if j["id"] == "marks")
+        assert marks["tags"] == ["watermark", "patreon logo"] and marks["phrases"] == ["watermark", "signed"] and marks["changed"]
+        assert "patreon logo" in next(j for j in load_wordlists()["leave_out"] if j["id"] == "marks")["tags"]
+        # The Label Maker's never list takes the new tag in at once.
+        app.post("/api/dataset/open", json={"path": str(tagged)})
+        assert "patreon logo" in tag_rules(server.project().store.settings())[1]
+        back = app.put("/api/wordlists/jars/marks", json={"reset": True}).json()
+        assert next(j for j in back["jars"] if j["id"] == "marks")["tags"] == DEFAULT_WORDLISTS["leave_out"][0]["tags"]
+        assert app.put("/api/wordlists/jars/nope", json={"tags": "x"}).status_code == 404
+    server.state.project = None

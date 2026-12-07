@@ -88,7 +88,7 @@ def test_pixels_notice_a_different_palette(styled):
 @pytest.fixture
 async def api(settings, styled):
     save_settings(settings)
-    server.state.project = server.state.runner = server.state.style_job = None
+    server.state.project = server.state.style_job = server.state.factory = None
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://app") as client:
         yield client
     if server.state.project:
@@ -225,7 +225,8 @@ async def test_only_one_long_job_runs_at_a_time(api, styled, tmp_path):
         save_settings(dict(load_settings(), base_url=url))
         await api.post("/api/dataset/open", json={"path": str(styled)})
         assert (await api.post("/api/style/run", json={})).status_code == 200
-        for path, body in (("/api/run/start", {}), ("/api/test/run", {}), ("/api/style/run", {}), ("/api/review/1/regenerate", {})):
+        for path, body in (("/api/factory/start", {}), ("/api/trials/start", {"arms": ["writing-v2"]}), ("/api/style/run", {}),
+                           ("/api/tags/check", {}), ("/api/tagger/run", {})):
             refused = await api.post(path, json=body)
             assert refused.status_code == 409 and "style check is running" in refused.json()["detail"], path
         other = tmp_path / "other"
@@ -233,8 +234,9 @@ async def test_only_one_long_job_runs_at_a_time(api, styled, tmp_path):
         assert (await api.post("/api/dataset/open", json={"path": str(other)})).status_code == 409
         assert (await api.put("/api/style/targets", json={"ids": [1]})).status_code == 409
         await server.state.style_job.wait()
-        assert (await api.post("/api/run/start", json={})).status_code == 200      # free again once it finishes
-        await server.state.runner.wait()
+        await api.put("/api/factory/settings", json={"recipe": "writing-v2"})
+        assert (await api.post("/api/factory/start", json={})).status_code == 200      # free again once it finishes
+        await server.state.factory.wait()
     finally:
         slow.should_exit = True
 

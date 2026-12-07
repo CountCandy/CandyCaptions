@@ -24,11 +24,11 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import signals as sig
 from .client import ModelClient, ModelServerError, image_part, text_part
 from .dataset import Project
 from .imaging import measure, prepare_data_url
-from .pipeline import build_snapshot
+from .config import model_settings
+from .recipes import sampling_for
 
 MIN_SET = 8          # below this there is no "rest of the set" to compare with
 
@@ -133,6 +133,36 @@ def stands_out(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 # -- the model's part ------------------------------------------------------
 
+def build_snapshot(project: Project, app_settings: dict[str, Any]) -> dict[str, Any]:
+    """What a style check runs with: the models and settings from Candy Shop (Connect), and the dataset's
+    background color for transparent images. Kept with the style card it makes."""
+    return {
+        "model": app_settings.get("model"),
+        "verifier_model": app_settings.get("verifier_model") or app_settings.get("model"),
+        "sampling": sampling_for(model_settings(app_settings), False, None),
+        "background": project.store.settings().get("background", "#ffffff"),
+    }
+
+
+def yes_probability(text: str, tokens: list[dict[str, Any]] | None) -> tuple[float, bool]:
+    """(probability of yes, measured from the token probabilities). Falls back to a plain yes or no reading."""
+    for tok in tokens or []:
+        if not tok.get("token", "").strip():
+            continue
+        yes = no = 0.0
+        for alt in tok.get("top") or [tok]:
+            word = alt["token"].strip().lower().strip(".,!\"'")
+            p = math.exp(alt["logprob"])
+            if word in ("yes", "y", "true"):
+                yes += p
+            elif word in ("no", "n", "false"):
+                no += p
+        if yes + no > 0:
+            return yes / (yes + no), True
+        break
+    return (1.0 if text.strip().lower().startswith(("yes", "true")) else 0.0), False
+
+
 def _sampling(snapshot: dict[str, Any]) -> dict[str, Any]:
     return dict(snapshot["sampling"], temperature=0.0)
 
@@ -172,7 +202,7 @@ async def style_match(client: ModelClient, snapshot: dict[str, Any], image_url: 
                 {"role": "user", "content": [image_part(image_url), text_part(question)]}]
     reply = await client.complete(snapshot["verifier_model"], messages, sampling=_sampling(snapshot), max_tokens=4,
                                   want_logprobs=True, top_logprobs=10)
-    return sig.yes_probability(reply.text, reply.tokens)
+    return yes_probability(reply.text, reply.tokens)
 
 
 async def explain(client: ModelClient, snapshot: dict[str, Any], urls: list[str]) -> str:
@@ -207,7 +237,7 @@ def targets(project: Project) -> list[dict[str, Any]]:
 
 
 def note_of(image: dict[str, Any]) -> str | None:
-    return (image.get("style") or {}).get("note") or ((image.get("fields") or {}).get("style") if image.get("fields") else None)
+    return (image.get("style") or {}).get("note")
 
 
 def set_choice(project: Project, key: str, ids: list[int] | None) -> None:

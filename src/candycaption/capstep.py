@@ -46,33 +46,33 @@ def word_count(text: str) -> int:
 
 def build_request(client: ModelClient, model: str, recipe: dict[str, Any], image_url: str, tags: str = "",
                   note: str = "", seed: int | None = None, http_url: str | None = None,
-                  settings: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
+                  settings: dict[str, Any] | None = None, facts: str = "") -> tuple[str, dict[str, Any]]:
     """(route, body): the request exactly as it will be sent. `settings` are the Candy Shop's model settings."""
     settings = {**MODEL_DEFAULTS, **(settings or {})}
-    return client.build(model, caption_messages(recipe, image_url, tags, note, http_url),
+    return client.build(model, caption_messages(recipe, image_url, tags, note, http_url, facts),
                         sampling=sampling_for(settings, bool((recipe.get("thinking") or {}).get("caption")), seed),
                         max_tokens=int(settings["max_tokens"]), stream=True, think=True)
 
 
-def shown(recipe: dict[str, Any], tags: str, note: str) -> dict[str, Any]:
+def shown(recipe: dict[str, Any], tags: str, note: str, facts: str = "") -> dict[str, Any]:
     """A plain record of what the model was given besides the image."""
     listed = split_tags(tags) if recipe.get("tags_line") else []
     hint = note.strip() if recipe.get("note_line") else ""
-    return {"tags": len(listed), "hint": bool(hint)}
+    return {"tags": len(listed), "hint": bool(hint), "facts": bool(facts.strip() and recipe.get("facts_line"))}
 
 
 async def write_caption(client: ModelClient, model: str, recipe: dict[str, Any], image_url: str, tags: str = "",
                         note: str = "", seed: int | None = None, *, http_url: str | None = None,
                         on_text: Callable[[str], Awaitable[None]] | None = None,
                         on_think: Callable[[str], Awaitable[None]] | None = None,
-                        limit: float = DEFAULT_LIMIT, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+                        limit: float = DEFAULT_LIMIT, settings: dict[str, Any] | None = None, facts: str = "") -> dict[str, Any]:
     """Write one caption. Never raises for one image's failure, except when the server itself is gone.
 
     Returns {"caption", "thinking", "thought", "seconds", "words", "error", "request", "shown"}.
     """
-    route, body = build_request(client, model, recipe, image_url, tags, note, seed, http_url, settings)
+    route, body = build_request(client, model, recipe, image_url, tags, note, seed, http_url, settings, facts)
     out: dict[str, Any] = {"caption": "", "thinking": "", "thought": False, "seconds": 0.0, "words": 0, "error": "",
-                           "request": redact(body), "shown": shown(recipe, tags, note)}
+                           "request": redact(body), "shown": shown(recipe, tags, note, facts)}
     seen = {"text": "", "think": "", "checked": 0}
 
     async def text_arrived(text: str) -> None:

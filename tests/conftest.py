@@ -79,12 +79,3 @@ def dataset(tmp_path):
     make_image(folder / "unsure.png", (60, 200, 60), tags="1girl, mock_unsure")
     make_image(folder / "clash.png", (60, 60, 200), tags="2girls, red_hair, mock_contradict")
     return folder
-
-
-@pytest.fixture(autouse=True)
-def autopilot_off(monkeypatch):
-    """Most tests describe the pipeline one stage at a time, so the autopilot's stages start switched off.
-    A test that is about the autopilot turns them on through the dataset's own settings, as a user would."""
-    from candycaption import autopilot
-
-    monkeypatch.setattr(autopilot, "DEFAULT_AUTO", {key: (value if key == "approve_bar" else False) for key, value in autopilot.DEFAULT_AUTO.items()})

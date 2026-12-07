@@ -62,22 +62,24 @@
 
     function openBar() {
         const d = App.dataset;
-        const input = h('input', { type: 'text', class: 'grow', placeholder: 'C:\\datasets\\my_lora\\images', value: d.open ? d.folder : '', onkeydown: (e) => { if (e.key === 'Enter') openFolder(input.value); } });
+        const input = h('input', { type: 'text', placeholder: 'C:\\datasets\\my_lora\\images', value: d.open ? d.folder : '', 'aria-label': 'Dataset folder',
+            onkeydown: (e) => { if (e.key === 'Enter') openFolder(input.value); } });
         return h('div', { class: 'card' },
-            h('h2', null, candy('The Jar', 'dataset folder: images, with their tag files next to them')),
-            h('div', { class: 'row', style: 'margin-top:10px' }, input,
-                h('button', { class: 'quiet', onclick: () => browse(input) }, 'Browse…'),
-                h('button', { onclick: (e) => openFolder(input.value, e.target) }, d.open ? 'Open' : 'Open folder')),
-            (d.recent || []).length ? h('div', { class: 'chips', style: 'margin-top:10px' }, h('span', { class: 'hint' }, 'Recent:'),
-                d.recent.map((path) => h('span', { class: 'chip neutral clickable', title: path, onclick: () => openFolder(path) }, path.split(/[\\/]/).filter(Boolean).slice(-3).join('/')))) : null,
+            h('div', { class: 'card-head' }, h('h2', null, 'The Jar', h('span', { class: 't-plain' }, 'the dataset folder: images, with their tag files next to them'))),
+            h('div', { class: 'pantry-open' }, input,
+                h('button', { onclick: (e) => openFolder(input.value, e.target) }, d.open ? 'Open' : 'Open folder'),
+                h('button', { class: 'quiet', onclick: () => browse(input) }, 'Browse…')),
+            (d.recent || []).length ? h('div', { class: 'chips', style: 'margin-top:12px' }, h('span', { class: 't-meta' }, 'Recent:'),
+                d.recent.map((path) => tag(path.split(/[\\/]/).filter(Boolean).slice(-3).join('/'), { title: path, onclick: () => openFolder(path) }))) : null,
             d.open ? null : h('div', { class: 'empty' }, 'The jar is empty. Point me at a folder of images.'));
     }
 
     function healthCard() {
         const d = App.dataset, s = d.settings;
         const total = Object.values(d.health_summary).reduce((a, b) => a + b, 0);
+        const saveFolder = (patch) => act(null, async () => { await api('/api/dataset/settings', 'PUT', patch); await reload(); });
         const fixButton = (kind, label) => d.health_summary[kind] ? h('button', {
-            class: 'quiet small', onclick: (e) => act(e.target, async () => {
+            class: 'quiet', onclick: (e) => act(e.target, async () => {
                 const what = kind === 'sideways' ? 'Save upright copies' : `Fill transparency with ${s.background} and save upright copies`;
                 if (!confirm(`${what} of ${d.health_summary[kind]} image(s), in place? The originals are kept in CandyCaption's backup folder.`)) return;
                 const result = await api('/api/dataset/fix', 'POST', { kind });
@@ -85,34 +87,38 @@
                 await reload();
             }),
         }, label) : null;
+        const fixes = [fixButton('sideways', 'Save every sideways image upright'), fixButton('transparency', 'Fill every transparency')].filter(Boolean);
 
         return h('div', { class: 'card' },
-            h('div', { class: 'spread' },
-                h('h2', null, candy('Freshness Check', 'dataset health checks')),
+            h('div', { class: 'card-head' },
+                h('h2', null, 'Freshness Check', h('span', { class: 't-plain' }, 'dataset health checks')),
                 h('button', { class: 'quiet small', onclick: (e) => act(e.target, async () => { App.dataset = await api('/api/dataset/rescan', 'POST'); refreshHeader(); render(); }) }, 'Check again')),
-            h('p', { class: 'hint', style: 'margin:4px 0 12px' }, `${d.images.length} images, ${d.captioned} with a description. `,
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, `${d.images.length} images, ${d.captioned} with a caption. `,
                 total ? 'Click a badge to see only those images.' : 'Everything looks fresh.'),
-            h('div', { class: 'chips' },
+            total ? h('div', { class: 'chips' },
                 Object.entries(d.health_summary).filter(([, count]) => count).map(([check, count]) => {
-                    const chip = healthChip(check, d.health_checks[check].why, true);
-                    chip.append(` · ${count}`);
-                    chip.classList.add('clickable');
-                    if (filter === check) chip.classList.add('selected');
-                    chip.onclick = () => { filter = filter === check ? null : check; shown = 240; render(); };
-                    return chip;
-                })),
-            filter ? h('p', { class: 'notice', style: 'margin-top:12px' }, h('b', null, d.health_checks[filter].name, ': '), d.health_checks[filter].why) : null,
-            h('div', { class: 'row', style: 'margin-top:12px' },
-                fixButton('sideways', 'Save all sideways images upright'),
-                fixButton('transparency', 'Fill all transparency')),
-            h('div', { class: 'row', style: 'margin-top:14px' },
-                h('label', { class: 'check', style: 'margin:0' },
-                    h('input', { type: 'checkbox', checked: s.recursive, onchange: (e) => act(null, async () => { await api('/api/dataset/settings', 'PUT', { recursive: e.target.checked }); await reload(); }) }), 'Include subfolders'),
-                h('label', { style: 'margin:0 0 0 14px' }, 'Size floor (megapixels)'),
-                h('input', { type: 'number', step: 0.05, min: 0, max: 4, value: s.min_area_mp, style: 'width:90px', onchange: (e) => act(null, async () => { await api('/api/dataset/settings', 'PUT', { min_area_mp: Number(e.target.value) }); await reload(); }) }),
-                h('label', { style: 'margin:0 0 0 14px', title: 'Used to fill see-through areas, both for the captioner and for the one-click fix' }, 'Background color'),
-                h('input', { type: 'color', value: s.background, onchange: (e) => act(null, async () => { await api('/api/dataset/settings', 'PUT', { background: e.target.value }); await reload(); }) })),
-            h('p', { class: 'hint', style: 'margin-top:8px' }, 'Token counts use: ', d.tokenizer.source, d.tokenizer.exact ? '.' : '. Set a tokenizer in the Candy Shop tab for exact counts.'));
+                    const one = healthChip(check, d.health_checks[check].why, true);
+                    one.append(` · ${count}`);
+                    one.classList.add('clickable');
+                    one.setAttribute('role', 'button');
+                    one.tabIndex = 0;
+                    if (filter === check) one.classList.add('selected');
+                    one.onclick = () => { filter = filter === check ? null : check; shown = 240; render(); };
+                    one.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); one.onclick(); } };
+                    return one;
+                })) : null,
+            filter ? notice('info', `${d.health_checks[filter].name}:`, d.health_checks[filter].why) : null,
+            fixes.length ? h('div', { class: 'row', style: 'margin-top:12px' }, fixes) : null,
+            h('div', { class: 'card-section' },
+                h('h3', null, 'Folder settings'),
+                h('div', { class: 'fields', style: '--cols: 3' },
+                    field('Size floor', h('div', { class: 'with-unit' },
+                        h('input', { type: 'number', class: 'narrow', step: 0.05, min: 0, max: 4, value: s.min_area_mp, onchange: (e) => saveFolder({ min_area_mp: Number(e.target.value) }) }),
+                        h('span', null, 'megapixels')), { help: 'Smaller images are flagged.' }),
+                    field('Background color', h('input', { type: 'color', value: s.background, onchange: (e) => saveFolder({ background: e.target.value }) }),
+                        { help: 'Fills see-through areas, for the model and for the fix.' }),
+                    field('Subfolders', toggle('Include them', { checked: !!s.recursive, onchange: (e) => saveFolder({ recursive: e.target.checked }) }))),
+                h('p', { class: 't-meta' }, 'Token counts use ', d.tokenizer.source, d.tokenizer.exact ? '.' : '. Set a tokenizer in Candy Shop (Connect), under Advanced, for exact counts.')));
     }
 
     // The tagger, the tag lists and the tag check live in the Label Maker (Tags) tab. Pantry only notices when
@@ -134,42 +140,43 @@
             problems: (a, b) => b.health.length - a.health.length || byName(a.rel, b.rel),
         };
         images.sort(sorters[order] || sorters.az);
+        const controls = h('div', { class: 'row' },
+            segmented([['list', 'List'], ['grid', 'Grid']], view, (value) => { view = value; localStorage.setItem('pantryView', view); render(); }, { label: 'View' }),
+            view === 'list' ? segmented([['small', 'S'], ['medium', 'M'], ['large', 'L'], ['huge', 'XL']], size, (value) => { size = value; localStorage.setItem('pantrySize', size); render(); }, { label: 'Picture size' }) : null,
+            h('select', { class: 'pantry-order', 'aria-label': 'Order', onchange: (e) => { order = e.target.value; localStorage.setItem('pantryOrder', order); render(); } },
+                [['az', 'File name, A to Z'], ['za', 'File name, Z to A'], ['todo', 'Not captioned first'], ['problems', 'Most freshness notes first']]
+                    .map(([value, label]) => h('option', { value, selected: order === value }, label))));
         return h('div', { class: 'card' },
-            h('div', { class: 'spread', style: 'margin-bottom:10px' },
-                h('h2', null, filter ? `${images.length} images: ${d.health_checks[filter].name.toLowerCase()}` : 'All images'),
-                h('span', { class: 'row' },
-                    h('label', { style: 'margin:0' }, 'View'),
-                    h('select', { style: 'width:auto', onchange: (e) => { view = e.target.value; localStorage.setItem('pantryView', view); render(); } },
-                        [['list', 'List with hint lines'], ['grid', 'Grid']].map(([value, label]) => h('option', { value, selected: view === value }, label))),
-                    view === 'list' ? [h('label', { style: 'margin:0' }, 'Pictures'),
-                        h('select', { style: 'width:auto', title: 'How large each picture is in the list. Large shows enough to write a hint without opening the image.', onchange: (e) => { size = e.target.value; localStorage.setItem('pantrySize', size); render(); } },
-                            [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large'], ['huge', 'Extra large']].map(([value, label]) => h('option', { value, selected: size === value }, label)))] : null,
-                    h('label', { style: 'margin:0' }, 'Order'),
-                    h('select', { style: 'width:auto', onchange: (e) => { order = e.target.value; localStorage.setItem('pantryOrder', order); render(); } },
-                        [['az', 'File name, A to Z'], ['za', 'File name, Z to A'], ['todo', 'Not captioned first'], ['problems', 'Most freshness notes first']]
-                            .map(([value, label]) => h('option', { value, selected: order === value }, label))))),
-            h('p', { class: 'hint', style: 'margin-bottom:10px' }, view === 'list'
-                ? 'A hint is given to the model as fact when it looks at that image, in the Taste Test and in the Candy Factory. Leave it empty for images that need no help. Click a picture to see it large; ★ pins it to the Sampler Box (test set).'
-                : 'Click an image to see it large and give it a hint. ★ pins it to the Sampler Box (test set).'),
-            h('div', { class: view === 'grid' ? 'thumbs' : `pantry-list size-${size}` }, images.slice(0, shown).map((image) => {
+            h('div', { class: 'card-head' },
+                h('h2', null, filter ? `${images.length} images: ${d.health_checks[filter].name.toLowerCase()}` : 'All images', h('span', { class: 't-plain' }, `${images.length}`)),
+                controls),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, view === 'list'
+                ? 'Write a hint only for an image the model needs help with; it is given to the model as true. Click a picture to see it large; the star pins it to the Sampler Box.'
+                : 'Click an image to see it large and give it a hint. The star pins it to the Sampler Box.'),
+            h('div', { class: view === 'grid' ? 'tiles pantry-tiles' : `pantry-list size-${size}` }, images.slice(0, shown).map((image) => {
                 const unreadable = image.health.some((b) => b.check === 'unreadable');
                 const pin = h('button', {
-                    class: 'pin' + (image.pinned ? ' on' : ''), title: 'Pin to the Sampler Box (test set)', onclick: (e) => {
+                    class: 'pin', 'aria-pressed': String(!!image.pinned), 'aria-label': image.pinned ? 'Unpin' : 'Pin to the Sampler Box',
+                    title: image.pinned ? 'Pinned to the Sampler Box: click to unpin' : 'Pin to the Sampler Box (test set)', onclick: (e) => {
                         e.stopPropagation();
-                        act(null, async () => { await api('/api/test/pin', 'POST', { id: image.id, pinned: !image.pinned }); image.pinned = !image.pinned; pin.classList.toggle('on', image.pinned); });
+                        act(null, async () => {
+                            await api('/api/test/pin', 'POST', { id: image.id, pinned: !image.pinned });
+                            image.pinned = !image.pinned;
+                            pin.setAttribute('aria-pressed', String(image.pinned));
+                        });
                     },
                 }, '★');
                 const open = () => { if (!unreadable) viewImage(image.id, image.rel, image.has_caption ? [['Open in the Sorting Table', () => App.tabs.review.open(image.id)]] : [], { value: image.note, onsave: (saved) => { image.note = saved; render(); } }); };
                 const roomy = view === 'list' && (size === 'large' || size === 'huge');     // these need a sharper picture than the small thumbnail
-                const picture = unreadable ? h('div', { style: 'aspect-ratio:1; display:grid; place-items:center', class: 'muted' }, 'cannot be read') : h('img', { src: thumbUrl(image.id, roomy ? 'preview' : 'thumb'), loading: 'lazy' });
+                const picture = unreadable ? h('div', { class: 'img pantry-unreadable' }, 'cannot be read') : h('img', { src: thumbUrl(image.id, roomy ? 'preview' : 'thumb'), loading: 'lazy', alt: image.rel });
                 // One badge per kind of problem: an image that is a near duplicate of four others shows it once.
                 const kinds = [...new Map(image.health.map((b) => [b.check, { check: b.check, detail: image.health.filter((x) => x.check === b.check).map((x) => x.detail).filter(Boolean).join('; ') }])).values()];
                 const badges = kinds.map((b) => {
-                    const chip = healthChip(b.check, b.detail);
+                    const one = healthChip(b.check, b.detail);
                     if (['sideways', 'transparency'].includes(b.check)) {
-                        chip.classList.add('clickable');
-                        chip.title += '. Click to fix this image.';
-                        chip.onclick = (e) => {
+                        one.classList.add('clickable');
+                        one.title += '. Click to fix this image.';
+                        one.onclick = (e) => {
                             e.stopPropagation();
                             act(null, async () => {
                                 if (!confirm(`Fix ${image.rel} in place? The original is kept in CandyCaption's backup folder.`)) return;
@@ -178,36 +185,43 @@
                             });
                         };
                     }
-                    return chip;
+                    return one;
                 });
-                const captioned = image.has_caption ? h('span', { class: 'chip good', title: 'Has a description' }, '✓ captioned') : null;
+                const captioned = image.has_caption ? chip('ok', 'caption', { title: 'Has a caption file' }) : null;
                 if (view === 'list') {
                     // One row per image with its hint line: fill in only the ones the model needs help with.
-                    const saved = h('span', { class: 'hint', style: 'min-width:44px' });
+                    const saved = h('span', { class: 't-meta pantry-saved' });
                     const hint = h('input', {
                         type: 'text', value: image.note || '', disabled: unreadable, placeholder: 'Hint (optional): one line telling the model what is in this image',
+                        'aria-label': `Hint for ${image.rel}`,
                         onchange: () => act(null, async () => { image.note = (await api(`/api/image/${image.id}/note`, 'PUT', { text: hint.value })).note; hint.value = image.note; saved.textContent = image.note ? 'saved' : 'cleared'; }),
                     });
                     return h('div', { class: 'pantry-row' },
                         h('div', { class: 'thumb', title: 'Click to see the image at full size', onclick: open }, picture, unreadable ? null : pin),
-                        h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges),
-                            tagChanges(image.id, image.tagging, (reply) => { const t = reply.tagging; image.tagging = t && ((t.removed || []).length || (t.replaced || []).length || (t.added || []).length || t.refused) ? t : null; render(); })),
+                        h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges)),
                         hint, saved);
                 }
-                return h('div', { class: 'thumb', title: `${image.rel} · ${image.width}×${image.height}`, onclick: open },
+                // A tile: the picture, its name, then at most two chips (style guide, image tiles).
+                const marks = [...badges, captioned, image.note ? chip('info', 'hint', { title: `Hint: ${image.note}` }) : null].filter(Boolean).slice(0, 2);
+                return h('div', { class: 'tile', title: `${image.rel} · ${image.width}×${image.height}`, onclick: open },
                     picture, unreadable ? null : pin,
-                    h('span', { class: 'state chips' },
-                        image.has_caption ? h('span', { class: 'chip good', title: 'Has a description' }, '✓') : null,
-                        image.note ? h('span', { class: 'chip neutral', style: 'background:rgba(0,0,0,0.6)', title: `Hint: ${image.note}` }, '✎ hint') : null),
                     h('div', { class: 'name' }, image.rel),
-                    h('div', { class: 'chips' }, badges));
+                    h('div', { class: 'chips' }, marks.length ? marks : tag('no caption')));
             })),
-            images.length > shown ? h('div', { style: 'text-align:center; margin-top:12px' }, h('button', { class: 'quiet', onclick: () => { shown += 480; render(); } }, `Show more (${images.length - shown} left)`)) : null);
+            images.length > shown ? h('div', { class: 'card-foot' }, h('button', { class: 'quiet', onclick: () => { shown += 480; render(); } }, `Show more (${images.length - shown} left)`)) : null);
+    }
+
+    // The dataset hint (stored as known_facts): true of every image. Sent with every tag check and caption.
+    function factsCard() {
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Dataset hint', h('span', { class: 't-plain' }, 'a hint for every image'))),
+            h('p', { class: 't-help' }, 'Write what is true of every image, such as who the character is and the parts the model may misread. Most help for a character or concept dataset; a style dataset rarely needs one. Put each color right next to the thing it belongs to. The same box is in Label Maker (Tags) and Candy Factory (Run).'),
+            datasetHintBox());
     }
 
     function render() {
         if (!App.dataset.open) { panel.replaceChildren(openBar()); return; }
-        panel.replaceChildren(openBar(), healthCard(), grid());
+        panel.replaceChildren(openBar(), factsCard(), healthCard(), grid());
     }
 
     App.tabs.dataset = { show: () => act(null, async () => { if (App.dataset.open) await reload(); else render(); }), openFolder };

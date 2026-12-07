@@ -265,7 +265,7 @@ def find(project: Project) -> dict[str, Any]:
         for x in range(len(group)):
             for y in range(x + 1, len(group)):
                 pictures[(group[x], group[y])] = (1.0, "identical")
-    texts = [project.body(project.read_caption(i)) for i in images]      # the shared opening is not a likeness
+    texts = [project.read_caption(i) for i in images]
     captions = caption_pairs(texts)
 
     fine = set(project.store.get_meta("similar_ok") or [])

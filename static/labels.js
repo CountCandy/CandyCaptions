@@ -55,7 +55,7 @@
         const untagged = c.images - c.tagged;
         const lists = page.lists;
         const select = h('select', { disabled: running, onchange: (e) => { tagScope = e.target.value; } },
-            [['missing', `Images with no tag file (${untagged})`], ['all', `Every image again (${c.images})`], ['scores', 'Only record how sure the tagger is']]
+            [['missing', c.replaced ? `Images with no tag file, or replaced since (${untagged + c.replaced})` : `Images with no tag file (${untagged})`], ['all', `Every image again (${c.images})`], ['scores', 'Only record how sure the tagger is']]
                 .map(([value, label]) => h('option', { value, selected: tagScope === value }, label)));
         const bar = (key, fallback) => h('div', { class: 'with-unit' },
             h('input', { type: 'number', class: 'narrow', min: 0.05, max: 0.99, step: 0.05, value: App.settings[key], disabled: running,
@@ -85,7 +85,7 @@
             h('details', null, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
                 h('div', { class: 'fields' },
                     field('General tags', bar('tagger_general', 0.35), { help: 'How sure the tagger must be.' }),
-                    field('Character tags', bar('tagger_character', 0.85), { help: 'Higher: a wrong name does more harm.' })),
+                    field('Character tags', bar('tagger_character', 0.80), { help: 'Higher: a wrong name does more harm.' })),
                 choice('checkbox', 'Lock the tag files that are already here', {
                     checked: !!lists.tags_locked, disabled: running,
                     help: 'Nothing automatic changes a tag file that exists: not the tagger, not the lists.',
@@ -122,7 +122,14 @@
         checkSlot = h('div', { id: 'labelsLive' }, liveView());
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Tag check', h('span', { class: 't-plain' }, 'the model looks at each list'))),
-            h('p', { class: 't-help' }, 'Step 2. One request per image, with its tags and its hint (Prompt C).'),
+            h('p', { class: 't-help' }, 'Step 2. One request per image, with its tags, its own hint and the dataset hint. The trigger word is never sent, so the model cannot remove it.'),
+            datasetHintBox({ disabled: running, onsave: () => refreshSoon() }),
+            field('Prompt', h('select', { disabled: running, onchange: (e) => act(null, async () => {
+                await saveDataset({ tag_recipe: e.target.value });
+                page.recipe = e.target.value;
+            }) }, page.recipes.map((r) => h('option', { value: r.id, selected: r.id === page.recipe }, `${r.name}${r.default ? ' · default' : ''}${r.edited ? ' · edited' : ''}`))),
+                { plain: 'from Recipe Box (Prompts)', help: ['Images already checked keep the prompt they were checked with until you check them again. ',
+                    h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.tabs.recipes.open(page.recipe); } }, 'Open this prompt in Recipe Box'), '.'] }),
             h('div', { class: 'stack', style: 'margin-bottom:8px' },
                 toggle('Think during the tag check', { checked: page.thinking.check, disabled: running, onchange: (e) => saveThinking({ check: e.target.checked }) }),
                 toggle('Think when applying tag notes', { checked: page.thinking.notes, disabled: running, onchange: (e) => saveThinking({ notes: e.target.checked }) })),
@@ -167,8 +174,10 @@
                 onchange: (e) => saveDataset({ leave_out: { [jar.id]: e.target.checked } }) })),
             h('div', { class: 'card-section' },
                 h('h3', null, 'This dataset\'s own lists'),
+                field('Trigger word', h('input', { type: 'text', value: lists.trigger || '', placeholder: 'such as KountKandy', spellcheck: 'false',
+                    onchange: (e) => changeTrigger(e.target) }), { plain: 'the made-up word for what the LoRA teaches',
+                    help: 'It leads the tag files. It is never sent to the model, in the tag check or the caption step.' }),
                 choice('checkbox', 'Put the trigger word first', { checked: lists.tags_trigger_first !== false,
-                    help: lists.trigger ? `Currently "${lists.trigger}".` : 'No trigger word is set yet.',
                     onchange: (e) => saveDataset({ tags_trigger_first: e.target.checked }) }),
                 field('Other tags to always put first', h('input', { type: 'text', value: lists.tags_first || '', placeholder: 'such as: masterpiece, best quality',
                     onchange: (e) => saveDataset({ tags_first: e.target.value }) })),
@@ -176,9 +185,6 @@
                     onchange: (e) => saveDataset({ tags_never: e.target.value }) }), { help: '* stands for anything, so "* hair" leaves out every hair tag.' }),
                 choice('checkbox', 'Drop the plain tag when a specific one is there', { checked: !!lists.tags_drop_general, help: 'dress, blue dress → blue dress',
                     onchange: (e) => saveDataset({ tags_drop_general: e.target.checked }) })),
-            h('details', { style: 'margin-top:8px' }, h('summary', null, 'For the old field captions'),
-                choice('checkbox', 'I have checked the tags', { checked: !!lists.tags_trusted, help: 'Only the old Candy Factory (Run) reads this.',
-                    onchange: (e) => saveDataset({ tags_trusted: e.target.checked }) })),
             h('div', { class: 'card-foot' },
                 h('button', { class: 'quiet', disabled: busy || !page.counts.tagged || lists.tags_locked,
                     title: lists.tags_locked ? 'The tag files are locked. Untick the lock to apply the lists.' : 'Takes out what the jars and lists keep out, in every tag file. This does not save your review: that is "Save to the tag files" under the review. The old tags stay in each image\'s history.',
@@ -196,6 +202,26 @@
             if (App.dataset.open) App.dataset.settings = saved;
             for (const key of Object.keys(page.lists)) if (key in saved) page.lists[key] = saved[key];
             if (change.leave_out) page.jars.forEach((jar) => { if (jar.id in change.leave_out) jar.active = change.leave_out[jar.id]; });
+        });
+    }
+
+    // A new trigger word. You choose whether the tag files change too; the tag reviews follow the files, so no tag
+    // check goes out of date. The old files stay in each image's history.
+    async function changeTrigger(input) {
+        const old = (page.lists.trigger || '').trim(), word = input.value.trim();
+        if (word === old) return;
+        await act(null, async () => {
+            const front = page.lists.tags_trigger_first !== false;
+            const ask = old ? `Change "${old}" to "${word || '(no trigger word)'}" in the tag files too?`
+                : front && word ? `Put "${word}" in front of every tag file too?` : null;
+            const files = !!ask && page.counts.tagged > 0 && confirm(`${ask}\n\nOK: the tag files and the tag reviews change; the old files stay in each image's history.\nCancel: only the word for new tag files changes.`);
+            const result = await api('/api/tags/trigger', 'PUT', { trigger: word, files });
+            page = result;
+            if (App.dataset.open) App.dataset.settings.trigger = result.lists.trigger;
+            if (result.locked) toast('The tag files are locked, so they were not changed. Untick the lock under the tagger\'s settings first.', true);
+            else if (files) toast(`${plural(result.changed, 'tag file')} changed. The trigger word is now "${word}".`);
+            else toast(word ? `The trigger word is now "${word}".` : 'This dataset has no trigger word now.');
+            refreshAll();
         });
     }
 
@@ -361,6 +387,7 @@
         if (item.how === 'unsure') return chip('info', `? ${item.tag}`, { title: 'Kept, but the model is unsure of it. Click to take it out.', onclick: out });
         if (item.how === 'unplaced') return chip('warn', item.tag, { title: 'The model did not place this tag, so it was kept. Click to take it out.', onclick: out });
         if (item.how === 'back') return chip('ok', item.tag, { title: 'You put this back. Click to take it out again.', onclick: out });
+        if (item.how === 'held') return chip('info', [item.tag, h('span', { class: 'plain' }, 'trigger word')], { title: 'The trigger word is never sent to the model, so it always stays. Click to take it out.', onclick: out });
         return tag(item.tag, { class: 'clickable', title: 'Click to take this tag out', onclick: out });
     };
 
@@ -397,7 +424,7 @@
         const sent = which === 'notes' ? row.notes_round : row.check;
         if (!sent) return null;
         const followed = !!sent.thinking === !!sent.thought;
-        return [h('span', { class: 't-meta' }, `${which === 'notes' ? 'Notes' : 'Check'}: ${sent.seconds} s, thinking ${sent.thinking ? 'on' : 'off'}`),
+        return [h('span', { class: 't-meta' }, `${which === 'notes' ? 'Notes' : 'Check'}: ${sent.seconds} s, thinking ${sent.thinking ? 'on' : 'off'}${which === 'notes' ? '' : `, ${row.recipe}`}`),
             followed ? null : chip('warn', sent.thinking ? 'no thinking seen' : 'thought anyway', { title: 'Thinking did not follow the switch. Click "Test connection" in Candy Shop (Connect), or set thinking in LM Studio.' }),
             h('button', { class: 'ghost small', onclick: () => showRequest(row, which) }, which === 'notes' ? 'Notes request' : 'Request')];
     }

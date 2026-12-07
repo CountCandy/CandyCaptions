@@ -2,10 +2,12 @@
 
 ## Where the plan lives
 
-This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) builds the design in the project docs
-"Design doc 4" and "Build plan" (5 Dec 2026). Read those before changing anything.
+This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) holds the app described in the project doc
+"Design doc 5" (7 Dec 2026). Read it, and the latest handoff note, before changing anything. "Design doc 4" is
+the research record behind it: the hand tests, the prompts as tested and the answer keys.
 
-- One branch and one pull request per piece, into `recomp`. Merge nothing unless the owner says so.
+- All work goes on one branch, `recomp-taste-recipes` (pull request #9), as the owner asked on 6 December.
+  Merge nothing unless the owner says so.
 - The owner is not a programmer. Say which branch, what to click and what to expect, in plain American English.
 - Propose no new step or check without saying what test would show it beats the baseline.
 - The owner scores results with another model. The app's job in testing is a fair comparison and a clean export.
@@ -26,8 +28,11 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   exactly one image and sets `stream` explicitly.
   The one exception is `style.explain` ("How does it differ?"), which sends four images to compare.
 - A request holds only its own image's tags, hint and messages. Nothing from another image is ever sent.
-  Earlier messages are resent in one place only: the owner's correction of an image's tag check, which
-  continues that image's own tag-check chat (step 3).
+  Earlier messages are resent in two places only, each within one image's own chat: the owner's tag notes, which
+  continue that image's tag-check chat (step 3, and each arm of a tag-check test in Taste Test), and Sweet Talk
+  (the review chat), which the page keeps while it is open.
+- The dataset hint (stored as `known_facts`: true of every image) goes with every tag check and caption, through
+  each recipe's facts line. Changing it marks the tag checks and captions made before out of date.
 - Every step runs as a batch: one step over every image before the next step starts.
 - One request writes the caption, with the image in front of the model. The caption step returns only the caption,
   and the app does not rewrite it.
@@ -35,8 +40,11 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - Nothing the model decides touches a tag file until the owner has reviewed it.
 - Nothing true is deleted on one model's say-so. A tag the model did not place is kept and shown.
 - No automatic step goes round twice. A step that fails on an image marks the image; it is not retried in a loop.
-- A recipe is data: the prompts, the settings and thinking per step. A test result is tied to the exact
-  recipe it ran with, and the exact request is always available.
+- A recipe is data: the prompts, the settings and thinking per step. Caption recipes are for one kind of dataset
+  (Style, Character, Concept) or any kind; tag-check recipes are picked in Label Maker. Built-in prompt text lives in
+  `prompts/`.
+  A test result is tied to the exact recipe it ran with, and the exact request is always available.
+- The trigger word is never sent to the model, and the tag check always keeps it.
 - A sampling setting the backend ignores (`backends.py`) is never sent and is grayed out in the UI.
   LM Studio's chat endpoint does not list Min P, so it is not sent there; the owner sets it in LM Studio.
 - Tests and recipes write nothing into the dataset folder. The app's own data lives in its data folder.
@@ -46,24 +54,18 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - Every candy name in the UI shows its plain name next to it. Errors say what is wrong in plain words.
 - TagGUI is GPL-3.0: borrow ideas, not code.
 
-## The old design, still in the code
+## Where the code lives
 
-The first version filled in a form of fields and wrote the paragraph from the form. That path keeps working
-until build piece 6 removes it, so the app runs at every point. Until then these rules still hold for it:
+The first design (a form of fields, prefills, the autopilot, doubt scores and the old run) was removed in build
+piece 6, and its leftovers (word categories, store columns, settings, styles) in the sweep after piece 7. Each
+step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`, `checks.py`,
+`factory.py`, `sorting.py` and `sweettalk.py`. Taste Test's tag-check tests are `tagtests.py` and its threshold
+lists `thresholds.py`. The tagger is `tagger.py`, Flavor Profile is `style.py` and `similar.py`, and live progress
+is `events.py`. A store, settings file or word list saved by the first design still opens: its old parts are
+dropped when read (`store.OLD_KEYS`, `config.OLD_KEYS`, `wordlists.load_wordlists`).
 
-- Fields are data: prefills carry their own field list and the JSON schema is built from it.
-- Nudity handling lives only in prefill text (`prefills.py`). No other module mentions it; a test checks this.
-- Review chat covers one image and is discarded on close. Promote-to-rule is the only way information moves
-  between images.
-- Two features summarize across a dataset, and both are started and approved by the user: the Flavor Profile
-  style check, and "Suggest style words" for the caption opening. Neither feeds back into captioning by itself.
-- The autopilot (`autopilot.py`) settles a doubt with `Captioner.revise`: one request, one image, no
-  conversation. It never fails a finished caption, and it approves with `reviewed = 2`; `1` is a person's.
-- The caption opening is added by code in `Captioner.compose`. The model never sees or writes it, and
-  comparisons between captions (`Project.body`) leave it out.
-
-New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`,
-`tagcheck.py`).
+Flavor Profile is the one feature that summarizes across a dataset. The owner starts it and approves what it finds,
+and it feeds nothing into the tags or captions by itself.
 
 ## Frontend
 

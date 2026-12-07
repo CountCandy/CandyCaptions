@@ -1,91 +1,39 @@
-// Taste Test (Test bench), new design: run recipes side by side on the same images, tags and seeds.
-// One request writes each caption. Nothing here is written to the dataset folder, and nothing is scored:
-// a finished test is exported as one file for you, or another model, to judge.
+// Taste Test (Test bench): run recipes side by side on the same images, tags and seeds.
+// Three kinds of test: captions (caption recipes as arms), the tag check (tag-check prompts with their thinking
+// as arms, your tag notes replayed in every arm), and the tagger's threshold lists (no model needed).
+// Nothing here is written to the dataset folder, and nothing is scored: a finished test is exported as one file
+// for you, or another model, to judge. The recipes themselves are written in Recipe Box (Prompts); its
+// "Test in Taste Test" button ticks one here.
 
 (function () {
     const panel = $('#panel-bench');
-    let mode = localStorage.getItem('benchMode') === 'old' ? 'old' : 'new';
     let book = { recipes: [], sent: [], thinking_control: null };   // the recipes, and what this server is sent
     let page = { images: [], trials: [], job: { state: 'idle' } };
-    let openRecipe = null;      // id of the recipe shown in the editor
     let openTrial = null;       // id of the test whose results are shown
     let shownHints = null;      // 'with' or 'without', when a test ran both
     const picked = { arms: new Set(['writing-v2']), images: 'all', hints: 'without', tags: localStorage.getItem('tasteTags') === 'reviewed' ? 'reviewed' : 'files', seeds: '1, 2', limit: 600, label: '' };
+    // What is tested: 'caption', 'tags' (the tag check) or 'levels' (the tagger's threshold lists).
+    let what = ['caption', 'tags', 'levels'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
+    // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
+    const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
+        hints: 'with', notes: 'now', seeds: '1' };
+    let warnings = [];          // the one-change warnings for the arms picked now
     const live = new Map();     // the requests in flight, by their place in the test's order
     let lastDone = 0;
 
     const recipe = (id) => book.recipes.find((r) => r.id === id);
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
     const running = () => page.job && page.job.state === 'running';
     const watch = () => { if (running()) watchJob('trial', '/api/trials/status', (status) => [{ type: 'trial_progress', ...status }]); };
 
     async function load() {
         [book, page] = await Promise.all([api('/api/recipes'), api('/api/trials')]);
         for (const id of [...picked.arms]) if (!recipe(id)) picked.arms.delete(id);
-        if (!recipe(openRecipe)) openRecipe = book.recipes[0] ? book.recipes[0].id : null;
+        const tagDefault = (book.recipes.find((r) => r.step === 'tags' && r.default) || {}).id || 'prompt-c';
+        for (const arm of tagPicked.arms) if (!recipe(arm.recipe)) arm.recipe = tagDefault;
+        if (tagPicked.notes !== 'now' && tagPicked.notes !== 'none' && !page.trials.some((t) => String(t.id) === tagPicked.notes)) tagPicked.notes = 'now';
         if (openTrial && !page.trials.some((t) => t.id === openTrial)) openTrial = null;
         if (!openTrial && page.trials.length) openTrial = page.trials[0].id;
-    }
-
-    // --- Recipes -------------------------------------------------------------
-
-    function recipeCard() {
-        const r = recipe(openRecipe);
-        if (!r) return null;
-        const locked = r.locked;
-        const draft = JSON.parse(JSON.stringify(r));
-        const box = (key, rows, note) => h('div', { class: 'field' },
-            h('label', null, note[0], h('span', { class: 'plain' }, note[1])),
-            h('textarea', { rows, value: r[key] || '', disabled: locked, oninput: (e) => { draft[key] = e.target.value; } }));
-        const thinking = h('input', { type: 'checkbox', checked: !!r.thinking.caption, disabled: locked, onchange: (e) => { draft.thinking.caption = e.target.checked; } });
-        const ms = book.model_settings || {};
-        const shown = [['temperature', 'temperature'], ['top_k', 'top k'], ['top_p', 'top p'], ['min_p', 'min p'], ['repeat_penalty', 'repeat penalty'],
-            ['max_tokens', 'longest answer'], ['max_tokens_thinking', 'thinking room'], ['long_side', 'image long side']]
-            .filter(([key]) => ms[key] != null).map(([key, name]) => `${name} ${ms[key]}${!book.sent.includes(key) && ['min_p', 'repeat_penalty', 'top_k', 'top_p', 'temperature'].includes(key) ? ' (set in the server)' : ''}`);
-        const settingsLine = h('p', { class: 'hint', style: 'margin:8px 0' }, 'Model settings, from Candy Shop (Connect) for every recipe: ', shown.join(', '), '. ',
-            h('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('connect'); } }, 'Change them'));
-        const thinkNote = !book.thinking_control
-            ? h('p', { class: 'hint taste-warn' }, 'The app has not found a way to switch thinking for each request on this server, so the model thinks or not as the server is set. Click "Test connection" in the Candy Shop (Connect) tab with the model loaded; each result shows whether thinking was seen.') : null;
-        const save = h('button', { onclick: (e) => act(e.target, async () => {
-            book = await api(`/api/recipes/${r.id}`, 'PUT', draft);
-            toast(`Saved "${r.name}".`);
-            render();
-        }) }, 'Save recipe');
-        return h('div', { class: 'card' },
-            h('div', { class: 'spread' },
-                h('h2', null, candy('Recipes', 'the prompts and thinking for a test arm')),
-                h('div', { class: 'row' }, book.recipes.map((item) => h('button', {
-                    class: 'quiet small' + (item.id === openRecipe ? ' taste-on' : ''), onclick: () => { openRecipe = item.id; render(); },
-                }, item.name, item.not_ready ? ' ⚠' : '')))),
-            h('p', { class: 'hint', style: 'margin:6px 0 12px' }, r.about || 'Your own recipe.',
-                locked ? ' Every box below is read-only.' : ''),
-            r.not_ready ? h('p', { class: 'hint taste-warn' }, r.not_ready) : null,
-            h('div', { class: 'grid2 wide-right' },
-                h('div', null,
-                    r.builtin ? null : h('div', { class: 'field' }, h('label', null, 'Name'), h('input', { type: 'text', value: r.name, oninput: (e) => { draft.name = e.target.value; } })),
-                    box('request', 3, ['Request', 'the message sent with the image']),
-                    box('tags_line', 2, ['Tags line', 'added when the image has tags; {tags} is the list']),
-                    box('note_line', 2, ['Hint line', 'added when hints are on and the image has one; {note} is the hint']),
-                    h('label', { class: 'check' }, thinking, 'Thinking on for the caption', h('span', { class: 'plain' }, 'slower; settles conflicts between a tag and a hint')),
-                    thinkNote,
-                    settingsLine),
-                box('system', 22, ['System prompt', r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model'])),
-            h('div', { class: 'row', style: 'margin-top:6px' },
-                locked ? null : save,
-                h('button', { class: 'quiet', title: 'Make a copy you can change. Each version keeps its own results.', onclick: (e) => act(e.target, async () => {
-                    const name = prompt('Name the copy, such as "v3: shorter style rule"', `${r.name} (copy)`);
-                    if (name === null) return;
-                    const made = await api(`/api/recipes/${r.id}/duplicate`, 'POST', { name });
-                    book = made;
-                    openRecipe = made.id;
-                    render();
-                }) }, 'Duplicate'),
-                locked ? null : h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => {
-                    if (!confirm(r.builtin ? `Put "${r.name}" back as it came? Your pasted text is removed.` : `Delete "${r.name}"? Tests already run with it keep their own copy.`)) return;
-                    book = await api(`/api/recipes/${r.id}`, 'DELETE');
-                    picked.arms.delete(r.builtin ? '' : r.id);
-                    openRecipe = r.builtin ? r.id : book.recipes[0].id;
-                    render();
-                }) }, r.builtin ? 'Reset' : 'Delete')));
     }
 
     // --- Images --------------------------------------------------------------
@@ -93,42 +41,61 @@
     const inTest = () => (picked.images === 'pins' ? page.images.filter((i) => i.pinned) : page.images);
 
     function imagesCard() {
-        const pinned = page.images.filter((i) => i.pinned).length;
         const set = inTest();
         const untagged = set.filter((i) => !i.tags).length, hinted = set.filter((i) => i.note).length;
-        const choice = (value, label) => h('label', { class: 'check' },
-            h('input', { type: 'radio', name: 'tasteImages', checked: picked.images === value, onchange: () => { picked.images = value; render(); } }), label);
         return h('div', { class: 'card' },
-            h('h2', null, candy('Sampler Box', 'the images this test runs on')),
-            h('div', { class: 'row', style: 'margin:8px 0' },
-                choice('all', `Every image in the folder (${page.images.length})`),
-                choice('pins', `Only the pinned images (${pinned})`)),
-            h('p', { class: 'hint' }, `${set.length} image${set.length === 1 ? '' : 's'} in this test: ${hinted} with a hint, ${set.length - untagged} with tags. `,
-                'Click a picture to see it large and write its hint. Click the star to pin it.'),
-            untagged ? h('p', { class: 'hint taste-warn' }, `${untagged} of them ${untagged === 1 ? 'has' : 'have'} no tag file. Tag them in the Pantry (Images) tab first, with "let the model check the tags" left unticked, or the model gets no tags for them.`) : null,
-            h('div', { class: 'thumbs', style: 'margin-top:10px' }, page.images.map((image) => {
-                const star = h('button', { class: 'pin' + (image.pinned ? ' on' : ''), title: 'Pin to the Sampler Box', onclick: (e) => {
+            h('div', { class: 'card-head' }, h('h2', null, 'Sampler Box', h('span', { class: 't-plain' }, 'the images a test runs on'))),
+            h('p', { class: 't-help' }, `${plural(set.length, 'image')} in this test: ${hinted} with a hint, ${set.length - untagged} with tags. Click a picture to write its hint; the star pins it.`),
+            untagged ? notice('warn', `${plural(untagged, 'image')} ${untagged === 1 ? 'has' : 'have'} no tag file.`, 'Tag them in Label Maker (Tags), or the model gets no tags for them.') : null,
+            h('div', { class: 'tiles taste-tiles' }, page.images.filter((image) => picked.images !== 'pins' || image.pinned).map((image) => h('div', { class: 'tile', title: image.rel,
+                onclick: () => viewImage(image.id, image.rel, [], { value: image.note, onsave: (saved) => { image.note = saved; renderLeft(); } }) },
+                h('img', { src: thumbUrl(image.id), loading: 'lazy', alt: image.rel }),
+                h('button', { class: 'pin', 'aria-pressed': String(!!image.pinned), 'aria-label': image.pinned ? 'Unpin' : 'Pin to the Sampler Box', title: image.pinned ? 'Pinned: click to unpin' : 'Pin to the Sampler Box', onclick: (e) => {
                     e.stopPropagation();
-                    act(null, async () => { await api('/api/test/pin', 'POST', { id: image.id, pinned: !image.pinned }); image.pinned = !image.pinned; render(); });
-                } }, '★');
-                return h('div', { class: 'thumb' + (picked.images === 'pins' && !image.pinned ? ' taste-out' : ''), onclick: () => viewImage(image.id, image.rel, [], { value: image.note, onsave: (saved) => { image.note = saved; render(); } }) },
-                    h('img', { src: thumbUrl(image.id), loading: 'lazy' }), star,
-                    h('div', { class: 'name', title: image.rel }, image.rel),
-                    h('div', { class: 'chips' },
-                        h('span', { class: 'chip ' + (image.tags ? 'neutral' : 'health') }, image.tags ? `${image.tags} tags` : 'no tags'),
-                        h('span', { class: 'chip ' + (image.note ? 'good' : 'neutral'), title: image.note || 'No hint written' }, image.note ? 'hint ✓' : 'no hint')));
-            })));
+                    act(null, async () => { await api('/api/test/pin', 'POST', { id: image.id, pinned: !image.pinned }); image.pinned = !image.pinned; renderLeft(); });
+                } }, '★'),
+                h('div', { class: 'name' }, image.rel),
+                h('div', { class: 'chips' }, image.tags ? tag(`${image.tags} tags`) : chip('warn', 'no tags'), image.note ? chip('ok', 'hint', { title: image.note }) : null)))));
     }
 
     // --- Run -----------------------------------------------------------------
 
     function showRequest() {
+        if (what === 'tags') {
+            const first = inTest().find((i) => i.tags), arm = tagPicked.arms[0];
+            if (!first || !arm) { toast('Pick at least one tagged image and one arm first.', true); return; }
+            act(null, async () => {
+                const data = await api('/api/trials/request', 'POST', { id: first.id, recipe: arm.recipe, hints: tagPicked.hints !== 'without', thinking: arm.check });
+                requestOverlay(`${recipe(arm.recipe).name} (the check), ${first.rel}`, data.body, data.message);
+            });
+            return;
+        }
         const first = inTest()[0], arm = [...picked.arms][0];
         if (!first || !arm) { toast('Pick at least one image and one recipe first.', true); return; }
         act(null, async () => {
             const data = await api('/api/trials/request', 'POST', { id: first.id, recipe: arm, hints: picked.hints !== 'without', tags: picked.tags });
             requestOverlay(`${recipe(arm).name}, ${first.rel}`, data.body, data.message);
         });
+    }
+
+    // The one-change warning, asked for whenever the arms change, shown under them.
+    let warnSlot = null;
+    const warnView = () => (warnings.length ? h('div', { class: 'stack', style: 'margin-bottom:12px' }, warnings.map((w) => notice('warn', 'More than one change.', w))) : null);
+    const checkArms = debounce(() => act(null, async () => {
+        const body = what === 'tags' ? { kind: 'tags', tag_arms: tagPicked.arms } : { arms: [...picked.arms] };
+        warnings = (await api('/api/trials/warnings', 'POST', body)).warnings;
+        if (warnSlot && warnSlot.isConnected) warnSlot.replaceChildren(warnView() || '');
+    }), 300);
+
+    function whatField(busy) {
+        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['levels', 'Tagger thresholds']], what, (value) => {
+            what = value;
+            localStorage.setItem('tasteWhat', value);
+            warnings = [];
+            checkArms();
+            renderLeft();
+            refreshResults();
+        }, { label: 'What to test', disabled: busy }));
     }
 
     function requestOverlay(title, body, message) {
@@ -142,14 +109,20 @@
     }
 
     function runCard() {
+        if (what === 'tags') return tagRunCard();
+        if (what === 'levels') return levelsRunCard();
         const set = inTest();
         const modes = picked.hints === 'both' ? 2 : 1;
         const seeds = picked.seeds.split(/[\s,]+/).filter(Boolean);
         const total = picked.arms.size * set.length * seeds.length * modes;
-        const arms = book.recipes.map((r) => h('label', { class: 'check', title: r.not_ready || r.about || '' },
-            h('input', { type: 'checkbox', checked: picked.arms.has(r.id), disabled: !!r.not_ready, onchange: (e) => { if (e.target.checked) picked.arms.add(r.id); else picked.arms.delete(r.id); render(); } }),
-            r.name, h('span', { class: 'plain' }, r.not_ready ? 'not ready: paste the prompt first' : (r.thinking.caption ? 'thinking on' : 'thinking off'))));
+        const pinned = page.images.filter((i) => i.pinned).length;
         const busy = running();
+        const kindName = { style: 'Style', character: 'Character', concept: 'Concept' };
+        const arms = book.recipes.filter((r) => r.step !== 'tags').map((r) => choice('checkbox', r.name, {
+            checked: picked.arms.has(r.id), disabled: !!r.not_ready || busy, title: r.not_ready || r.about || '',
+            help: r.not_ready ? 'Not ready yet: open it in Recipe Box (Prompts) to see why.'
+                : [kindName[r.kind] ? `${kindName[r.kind]}${r.default ? ' default' : ''}` : null, r.thinking.caption ? 'thinking on' : 'thinking off'].filter(Boolean).join(' · '),
+            onchange: (e) => { if (e.target.checked) picked.arms.add(r.id); else picked.arms.delete(r.id); checkArms(); renderLeft(); } }));
         const go = h('button', { disabled: busy || !total, onclick: (e) => act(e.target, async () => {
             live.clear();
             const started = await api('/api/trials/start', 'POST', { label: picked.label, arms: [...picked.arms], images: picked.images, hints: picked.hints, tags: picked.tags, seeds, limit: picked.limit });
@@ -159,32 +132,102 @@
             shownHints = null;
             render();
         }) }, busy ? 'Running…' : `Run the test (${total} captions)`);
-        const stop = busy ? h('button', { class: 'quiet', disabled: page.job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/trials/stop', 'POST'); refreshLive(); e.target.textContent = 'Stopping after the captions in flight…'; }) },
-            page.job.stopping ? 'Stopping after the captions in flight…' : 'Cancel') : null;
+        const stop = busy ? stopButton() : null;
+        warnSlot = h('div', null, warnView());
         return h('div', { class: 'card' },
-            h('h2', null, candy('Take a Bite', 'run the test')),
-            h('div', { class: 'grid2', style: 'margin-top:10px' },
-                h('div', null,
-                    h('label', null, 'Recipes to compare', h('span', { class: 'plain' }, 'each one is an arm; every arm gets the same images, tags and seeds')),
-                    arms),
-                h('div', null,
-                    h('div', { class: 'field' }, h('label', null, 'Tags', h('span', { class: 'plain' }, `${set.filter((i) => i.reviewed).length} of ${set.length} reviewed in Label Maker (Tags)`)),
-                        h('select', { onchange: (e) => { picked.tags = e.target.value; localStorage.setItem('tasteTags', picked.tags); } },
-                            [['files', 'From the tag files'], ['reviewed', 'Reviewed in Label Maker (Tags); the tag file where not reviewed']].map(([value, label]) => h('option', { value, selected: picked.tags === value }, label)))),
-                    h('div', { class: 'field' }, h('label', null, 'Hints'),
-                        h('select', { onchange: (e) => { picked.hints = e.target.value; render(); } },
-                            [['without', 'Without hints'], ['with', 'With hints'], ['both', 'Both: first without, then with']].map(([value, label]) => h('option', { value, selected: picked.hints === value }, label)))),
-                    h('div', { class: 'row' },
-                        h('div', { class: 'field grow' }, h('label', null, 'Seeds', h('span', { class: 'plain' }, 'one caption per seed')),
-                            h('input', { type: 'text', value: picked.seeds, onchange: (e) => { picked.seeds = e.target.value; render(); } })),
-                        h('div', { class: 'field grow' }, h('label', { title: 'A request that runs longer than this is stopped by the loop guard and the image is marked.' }, 'Time limit', h('span', { class: 'plain' }, 'seconds per caption')),
-                            h('input', { type: 'number', min: 30, max: 3600, value: picked.limit, onchange: (e) => { picked.limit = Number(e.target.value) || 600; } }))),
-                    h('div', { class: 'field' }, h('label', null, 'Name this test'),
-                        h('input', { type: 'text', value: picked.label, placeholder: 'such as "16 reference images, baseline against v2"', oninput: (e) => { picked.label = e.target.value; } })))),
-            h('div', { class: 'row' }, go, stop,
-                h('button', { class: 'quiet', onclick: showRequest }, 'Show the exact request'),
-                h('span', { class: 'hint' }, App.settings.model ? `Model: ${App.settings.model} · ${App.settings.requests_at_once || 4} at once` : 'No model chosen yet: pick one in the Candy Shop (Connect) tab.')),
-            h('div', { id: 'tasteLive' }, liveView()));
+            h('div', { class: 'card-head' }, h('h2', null, 'Take a Bite', h('span', { class: 't-plain' }, 'run a test'))),
+            whatField(busy),
+            field(h('span', null, 'Recipes to compare'), h('div', null, arms,
+                h('button', { class: 'ghost small', onclick: () => showTab('recipes') }, 'Write or change recipes in Recipe Box (Prompts)')),
+                { help: 'Each recipe is an arm. Every arm gets the same images, tags and seeds. A test is fairest when two arms differ in one thing.' }),
+            warnSlot,
+            field('Images', segmented([['all', `Every image (${page.images.length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); }, { label: 'Images', disabled: busy })),
+            field('Hints', segmented([['without', 'Without'], ['with', 'With'], ['both', 'Both']], picked.hints, (value) => { picked.hints = value; renderLeft(); }, { label: 'Hints', disabled: busy }),
+                { help: 'Both runs every image without its hint first, then with it.' }),
+            field('Tags', h('select', { disabled: busy, onchange: (e) => { picked.tags = e.target.value; localStorage.setItem('tasteTags', picked.tags); } },
+                [['files', 'From the tag files'], ['reviewed', 'Reviewed in Label Maker (Tags)']].map(([value, label]) => h('option', { value, selected: picked.tags === value }, label))),
+                { help: `${set.filter((i) => i.reviewed).length} of ${set.length} reviewed. An image that was not reviewed sends its tag file.` }),
+            h('div', { class: 'fields' },
+                field('Seeds', h('input', { type: 'text', value: picked.seeds, disabled: busy, onchange: (e) => { picked.seeds = e.target.value; renderLeft(); } }), { help: 'One caption per seed.' }),
+                field('Time limit', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 30, max: 3600, value: picked.limit, disabled: busy, onchange: (e) => { picked.limit = Number(e.target.value) || 600; } }), h('span', null, 'seconds')),
+                    { help: 'Longer is stopped and marked.' })),
+            field('Name this test', h('input', { type: 'text', value: picked.label, disabled: busy, placeholder: 'such as "16 images, baseline against v2"', oninput: (e) => { picked.label = e.target.value; } })),
+            h('p', { class: 't-meta' }, App.settings.model ? `Model: ${App.settings.model} · ${App.settings.requests_at_once || 4} at once` : 'No model chosen yet: pick one in Candy Shop (Connect).'),
+            h('div', { class: 'card-foot' }, go, stop, h('button', { class: 'quiet', onclick: showRequest }, 'Exact request')));
+    }
+
+    // The tag-check test: each arm is a tag-check prompt with its thinking for the check and for the notes.
+    function tagRunCard() {
+        const set = inTest().filter((i) => i.tags);
+        const busy = running();
+        const modes = tagPicked.hints === 'both' ? 2 : 1;
+        const seeds = tagPicked.seeds.split(/[\s,]+/).filter(Boolean);
+        const total = tagPicked.arms.length * set.length * seeds.length * modes;
+        const pinned = page.images.filter((i) => i.pinned).length;
+        const prompts = book.recipes.filter((r) => r.step === 'tags');
+        const changed = () => { checkArms(); renderLeft(); };
+        const armRow = (arm, n) => h('div', { class: 'taste-arm' },
+            h('select', { 'aria-label': `Arm ${n + 1}: the tag-check prompt`, disabled: busy, onchange: (e) => { arm.recipe = e.target.value; changed(); } },
+                prompts.map((r) => h('option', { value: r.id, selected: r.id === arm.recipe }, `${r.name}${r.default ? ' · default' : ''}`))),
+            toggle('Thinking for the check', { checked: arm.check, disabled: busy, onchange: (e) => { arm.check = e.target.checked; changed(); } }),
+            toggle('Thinking for the notes', { checked: arm.notes, disabled: busy, onchange: (e) => { arm.notes = e.target.checked; changed(); } }),
+            h('button', { class: 'ghost small icon', title: 'Remove this arm', 'aria-label': `Remove arm ${n + 1}`, disabled: busy || tagPicked.arms.length < 2,
+                onclick: () => { tagPicked.arms.splice(n, 1); changed(); } }, '✕'));
+        const earlier = page.trials.filter((t) => t.kind === 'tags' && t.notes);
+        const withNotes = set.filter((i) => i.tag_notes).length;
+        const go = h('button', { disabled: busy || !total, onclick: (e) => act(e.target, async () => {
+            live.clear();
+            const started = await api('/api/trials/start', 'POST', { kind: 'tags', label: picked.label, tag_arms: tagPicked.arms, images: picked.images,
+                hints: tagPicked.hints, notes: tagPicked.notes, seeds, limit: picked.limit });
+            page = started;
+            watch();
+            openTrial = started.trial_id;
+            shownHints = null;
+            render();
+        }) }, busy ? 'Running…' : `Run the test (${total} tag checks)`);
+        warnSlot = h('div', null, warnView());
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Take a Bite', h('span', { class: 't-plain' }, 'run a test'))),
+            whatField(busy),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'The tag check, then your tag notes, run side by side. Nothing changes in Label Maker (Tags) or in any tag file: the results stay in the test.'),
+            field('Arms', h('div', null, tagPicked.arms.map(armRow),
+                h('button', { class: 'ghost small', disabled: busy, onclick: () => { tagPicked.arms.push({ recipe: (prompts[0] || {}).id || 'prompt-c', check: true, notes: true }); changed(); } }, 'Add an arm')),
+                { help: 'The first two are the thinking test: both on against both off. Change the prompts in Recipe Box (Prompts).' }),
+            warnSlot,
+            field('Tag notes', h('select', { disabled: busy, onchange: (e) => { tagPicked.notes = e.target.value; } },
+                h('option', { value: 'now', selected: tagPicked.notes === 'now' }, `The tag notes in Label Maker now (${withNotes} of ${set.length} images)`),
+                earlier.map((t) => h('option', { value: String(t.id), selected: tagPicked.notes === String(t.id) }, `Saved with "${t.label}" (${plural(t.notes, 'image')})`)),
+                h('option', { value: 'none', selected: tagPicked.notes === 'none' }, 'None: the check only')),
+                { plain: 'the same in every arm', help: 'Each arm sends them after its own first reply, as Label Maker does. They are saved with the test, so a later test can send the very same notes.' }),
+            field('Images', segmented([['all', `Every tagged image (${page.images.filter((i) => i.tags).length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); }, { label: 'Images', disabled: busy })),
+            field('Hints', segmented([['with', 'With'], ['without', 'Without'], ['both', 'Both']], tagPicked.hints, (value) => { tagPicked.hints = value; renderLeft(); }, { label: 'Hints', disabled: busy }),
+                { help: 'The tag check is sent each image\'s hint in Label Maker; "With" is the same.' }),
+            h('div', { class: 'fields' },
+                field('Seeds', h('input', { type: 'text', value: tagPicked.seeds, disabled: busy, onchange: (e) => { tagPicked.seeds = e.target.value; renderLeft(); } }), { help: 'One check (and notes reply) per seed.' }),
+                field('Time limit', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 30, max: 3600, value: picked.limit, disabled: busy, onchange: (e) => { picked.limit = Number(e.target.value) || 600; } }), h('span', null, 'seconds')),
+                    { help: 'For each request.' })),
+            field('Name this test', h('input', { type: 'text', value: picked.label, disabled: busy, placeholder: 'such as "thinking test, 8 images"', oninput: (e) => { picked.label = e.target.value; } })),
+            h('p', { class: 't-meta' }, App.settings.model ? `Model: ${App.settings.model} · ${App.settings.requests_at_once || 4} at once` : 'No model chosen yet: pick one in Candy Shop (Connect).'),
+            h('div', { class: 'card-foot' }, go, running() ? stopButton() : null, h('button', { class: 'quiet', onclick: showRequest }, 'Exact request')));
+    }
+
+    function stopButton() {
+        return h('button', { class: 'quiet', disabled: page.job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/trials/stop', 'POST'); refreshLive(); e.target.textContent = 'Stopping after the requests in flight…'; }) },
+            page.job.stopping ? 'Stopping after the requests in flight…' : 'Cancel');
+    }
+
+    // The tagger's threshold lists: worked out from what the tagger recorded, so nothing runs.
+    function levelsRunCard() {
+        const pinned = page.images.filter((i) => i.pinned).length;
+        const q = `images=${picked.images}`;
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Take a Bite', h('span', { class: 't-plain' }, 'run a test'))),
+            whatField(running()),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Each image\'s tags at the tagger\'s other thresholds: general tags at 35 to 75%, character tags at 50 to 80%. They come from how sure the tagger was when it tagged, so nothing is tagged again, no model is needed and no tag file changes. Your never list and ticked Leave-Out Jars apply.'),
+            field('Images', segmented([['all', `Every image (${page.images.length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); refreshResults(); }, { label: 'Images' })),
+            h('div', { class: 'card-foot' },
+                h('a', { href: `/api/thresholds/export?${q}`, title: 'Every image\'s lists, for you or your scoring model to judge which tags were true' }, h('button', { tabindex: -1 }, 'Export (.md)')),
+                h('a', { href: `/api/thresholds/export?${q}&format=json`, title: 'The same, with every confidence' }, h('button', { class: 'quiet', tabindex: -1 }, 'Full (.json)'))));
     }
 
     // One small box per caption being written. The thinking box keeps its open or closed state between updates.
@@ -192,31 +235,36 @@
     function flightBox(card) {
         const think = card.thinking ? h('details', { class: 'taste-think', open: thinkingOpen.has(card.order) ? thinkingOpen.get(card.order) : !card.text,
             ontoggle: (e) => thinkingOpen.set(card.order, e.target.open) },
-            h('summary', null, 'Thinking', h('span', { class: 'plain' }, 'not part of the caption')), h('pre', null, card.thinking.slice(-1500))) : null;
-        return h('div', { class: 'taste-flight' },
+            h('summary', null, 'Thinking', h('span', { class: 'plain' }, page.job.kind === 'tags' ? 'not part of the reply' : 'not part of the caption')), h('pre', null, card.thinking.slice(-1500))) : null;
+        return h('div', { class: 'taste-flight well' },
             h('div', { class: 'hint', title: card.rel }, h('b', null, card.rel)),
-            h('div', { class: 'hint' }, `Seed ${card.seed} · ${card.hints ? 'with' : 'without'} hint · ${card.seconds || 0} s · ${card.arm}`),
+            h('div', { class: 't-meta' }, `Seed ${card.seed} · ${card.hints ? 'with' : 'without'} hint · ${card.seconds || 0} s · ${card.arm}`),
             think,
             h('p', { class: 'taste-text' }, card.text || (card.thinking ? '' : 'Waiting for the first words…')));
     }
 
     function liveView() {
         const job = page.job || {};
-        if (job.state !== 'running') return job.message ? h('p', { class: 'hint', style: 'margin-top:12px' }, job.message) : null;
+        if (job.state !== 'running') {
+            if (!job.message) return null;
+            return notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message);
+        }
         const cards = [...live.values()].sort((a, b) => a.order - b.order);
-        return h('div', { class: 'taste-live', role: 'status' },
-            h('div', { class: 'spread' },
-                h('b', null, `${job.done} of ${job.total} captions done`, job.failed ? `, ${job.failed} failed` : ''),
-                h('span', { class: 'hint' }, job.stopping ? 'Stopping: no new caption is started; the ones in flight finish.'
-                    : cards.length ? `${cards.length} being written now (up to ${job.at_once || 1} at once)` : 'Getting ready…')),
-            h('div', { class: 'taste-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })),
+        return h('div', { class: 'card', role: 'status' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Now running', h('span', { class: 't-plain' }, page.trials.length && page.trials[0].id === job.trial_id ? page.trials[0].label : ''))),
+            h('div', { class: 'progress' },
+                h('div', { class: 'progress-top' },
+                    h('span', null, `${job.done} of ${job.total} ${job.kind === 'tags' ? 'tag checks' : 'captions'} done`, job.failed ? `, ${job.failed} need a look` : ''),
+                    h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the requests in flight finish, no new one starts.'
+                        : cards.length ? `${cards.length} in flight now, up to ${job.at_once || 1} at once` : 'Getting ready…')),
+                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
             h('div', { class: 'taste-flights' }, cards.map(flightBox)),
             pollingNote());
     }
 
+    let liveSlot = null;
     function refreshLive() {
-        const slot = $('#tasteLive');
-        if (slot && mode === 'new') slot.replaceChildren(liveView());
+        if (liveSlot && liveSlot.isConnected) liveSlot.replaceChildren(liveView());
     }
 
     // The server's list of requests in flight is the truth; the words in each come from the text events.
@@ -230,62 +278,70 @@
 
     function testsCard() {
         return h('div', { class: 'card' },
-            h('h2', null, candy('Test Batches', 'every test run on this folder')),
-            page.trials.length ? h('table', { style: 'margin-top:8px' },
-                h('tr', null, h('th', null, 'Test'), h('th', null, 'Recipes'), h('th', null, 'Images'), h('th', null, 'Hints'), h('th', null, 'Captions'), h('th', null, 'Export'), h('th')),
-                page.trials.map((t) => h('tr', { class: t.id === openTrial ? 'taste-row-on' : '', 'data-trial': t.id },
+            h('div', { class: 'card-head' }, h('h2', null, 'Test Batches', h('span', { class: 't-plain' }, 'every test run on this folder'))),
+            page.trials.length ? h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Test'), h('th', null, 'Arms'), h('th', { class: 'num' }, 'Images'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Results'), h('th'))),
+                h('tbody', null, page.trials.map((t) => h('tr', { class: t.id === openTrial ? 'selected' : '', 'data-trial': t.id },
                     h('td', null, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openTrial = t.id; shownHints = null; markOpenTest(); refreshResults(); } }, t.label),
-                        h('div', { class: 'hint' }, `${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
+                        h('div', { class: 't-meta' }, `${t.kind === 'tags' ? 'Tag check · ' : ''}${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
                     h('td', null, t.arms.join(' · ')),
-                    h('td', null, t.images),
+                    h('td', { class: 'num' }, t.images),
                     h('td', null, t.hints),
-                    h('td', null, t.count, t.state === 'done' ? '' : h('div', { class: 'hint' }, t.state)),
-                    h('td', null, h('a', { href: `/api/trials/${t.id}/export`, title: 'One page to read, or to hand to another model for scoring' }, h('button', { class: 'quiet small' }, 'To read (.md)')), ' ',
-                        h('a', { href: `/api/trials/${t.id}/export?format=json`, title: 'The same test with every request, for a script or a model' }, h('button', { class: 'quiet small' }, 'Full (.json)'))),
-                    h('td', null, h('button', { class: 'quiet icon-btn', title: 'Remove this test', disabled: running() && page.job.trial_id === t.id, onclick: (e) => act(e.target, async () => {
-                        if (!confirm(`Remove the test "${t.label}"? Nothing in the dataset folder changes.`)) return;
-                        page = await api(`/api/trials/${t.id}`, 'DELETE');
-                        if (openTrial === t.id) openTrial = page.trials.length ? page.trials[0].id : null;
-                        render();
-                    }) }, '✕')))))
-                : h('p', { class: 'hint', style: 'margin-top:8px' }, 'No tests yet. Each test is kept here with the exact recipes it ran with.'));
+                    h('td', { class: 'num' }, t.count, t.state === 'done' ? '' : h('div', { class: 't-meta' }, t.state)),
+                    h('td', { class: 'actions' },
+                        h('a', { href: `/api/trials/${t.id}/export`, title: 'One page to read, or to hand to another model for scoring' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                        h('a', { href: `/api/trials/${t.id}/export?format=json`, title: 'The same test with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')),
+                        h('button', { class: 'ghost small icon', title: 'Remove this test', 'aria-label': `Remove the test ${t.label}`, disabled: running() && page.job.trial_id === t.id, onclick: (e) => act(e.target, async () => {
+                            if (!confirm(`Remove the test "${t.label}"? Nothing in the dataset folder changes.`)) return;
+                            page = await api(`/api/trials/${t.id}`, 'DELETE');
+                            if (openTrial === t.id) openTrial = page.trials.length ? page.trials[0].id : null;
+                            render();
+                        }) }, '✕')))))))
+                : h('p', { class: 't-help' }, 'No tests yet. Each test is kept here with the exact recipes and model settings it ran with.'));
     }
 
     function resultCell(result, title) {
         const meta = [`seed ${result.seed}`, `${result.words} words`, `${result.seconds} s`, result.thought ? 'thinking seen' : 'no thinking seen'];
         return h('div', { class: 'taste-result' + (result.error && !result.caption ? ' failed' : '') },
             h('div', { class: 'spread' },
-                h('span', { class: 'hint' }, meta.join(' · '),
+                h('span', { class: 't-meta' }, meta.join(' · '),
                     result.shown ? ` · shown: ${result.shown.tags ? `tags: ${result.shown.tags}` : 'tags: none'}, hint: ${result.shown.hint ? 'yes' : 'no'}` : ''),
                 h('span', null,
-                    result.same_text ? h('span', { class: 'chip health', title: 'Both seeds gave word-for-word the same caption. Either the seed did not reach the model, or the answer is very settled.' }, '= same text for every seed') : null,
-                    h('button', { class: 'quiet small', onclick: () => requestOverlay(title, result.request || {}, result.message || '') }, 'Request'))),
-            result.caption ? h('p', null, result.caption) : null,
-            result.error ? h('p', { class: 'hint taste-warn' }, result.error) : null,
+                    result.same_text ? chip('warn', 'same text for every seed', { title: 'Both seeds gave word-for-word the same caption. Either the seed did not reach the model, or the answer is very settled.' }) : null,
+                    h('button', { class: 'ghost small', onclick: () => requestOverlay(title, result.request || {}, result.message || '') }, 'Request'))),
+            result.caption ? h('p', null, markFlags(result.caption, result.flags || [])) : null,
+            (result.flags || []).length ? h('p', { class: 't-help taste-flags' }, chip('warn', 'code checks'), ' ', result.flag_line, '. Flags only: the caption is as the model wrote it.') : null,
+            result.error ? notice('error', result.error) : null,
             result.partial ? h('details', null, h('summary', { class: 'hint' }, 'What it had written when it was stopped'), h('p', { class: 'hint' }, result.partial)) : null,
             result.thinking ? h('details', { class: 'taste-think' }, h('summary', null, 'Thinking'), h('pre', null, result.thinking)) : null);
     }
 
     async function resultsCard() {
+        if (what === 'levels') return levelsCard();
         if (!openTrial) return null;
         const d = await api(`/api/trials/${openTrial}`);
         if (!d.hint_modes.includes(shownHints)) shownHints = d.hint_modes[0];
+        if (d.kind === 'tags') return tagResultsCard(d);
         const columns = `120px repeat(${d.arms.length}, minmax(0, 1fr))`;
         const wantsThinking = d.arms.filter((a) => a.thinking).map((a) => a.id);
         const surprise = d.summary.filter((s) => (wantsThinking.includes(s.arm) ? s.thought < s.captions + s.failed : s.thought > 0));
         return h('div', { class: 'card' },
-            h('div', { class: 'spread' },
-                h('h2', null, 'Results: ', d.label),
-                d.hint_modes.length > 1 ? h('div', { class: 'row' }, d.hint_modes.map((m) => h('button', {
-                    class: 'quiet small' + (m === shownHints ? ' taste-on' : ''), onclick: () => { shownHints = m; refreshResults(); },
-                }, m === 'with' ? 'With hints' : 'Without hints'))) : h('span', { class: 'hint' }, d.hints === 'with' ? 'With hints' : 'Without hints')),
-            h('p', { class: 'hint', style: 'margin:6px 0' }, `${d.model || 'model not recorded'} · seeds ${d.seeds.join(', ')} · ${d.count} captions · ${d.state}. Nothing here is scored; use Export above to hand the test to your scoring model.`),
-            h('table', { style: 'margin:8px 0 4px' },
-                h('tr', null, h('th', null, 'Recipe'), h('th', null, 'Hints'), h('th', null, 'Captions'), h('th', null, 'Failed'), h('th', null, 'Words'), h('th', null, 'Seconds each'), h('th', null, 'Thinking seen')),
-                d.summary.map((s) => h('tr', null, h('td', null, s.name), h('td', null, s.hints ? 'with' : 'without'), h('td', null, s.captions), h('td', null, s.failed || h('span', { class: 'muted' }, '0')),
-                    h('td', null, s.captions ? `${s.words_low} to ${s.words_high}` : '–'), h('td', null, s.seconds), h('td', null, `${s.thought} of ${s.captions + s.failed}`)))),
-            surprise.length ? h('p', { class: 'hint taste-warn' }, 'Thinking did not follow the recipe in every caption (see "Thinking seen" above). The model server may not be taking the app\'s thinking switch: click "Test connection" in the Candy Shop (Connect) tab, or set thinking in the server itself.') : null,
-            d.same_text ? h('p', { class: 'hint taste-warn' }, `${d.same_text} time${d.same_text === 1 ? '' : 's'}, every seed gave word-for-word the same caption. Those are marked below.`) : null,
+            h('div', { class: 'card-head' },
+                h('h2', null, 'Results', h('span', { class: 't-plain' }, d.label)),
+                h('div', { class: 'row' },
+                    d.hint_modes.length > 1 ? segmented(d.hint_modes.map((m) => [m, m === 'with' ? 'With hints' : 'Without hints']), shownHints, (m) => { shownHints = m; refreshResults(); }, { label: 'Which results' })
+                        : h('span', { class: 't-meta' }, d.hints === 'with' ? 'With hints' : 'Without hints'),
+                    h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model for scoring' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                    h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `${d.model || 'model not recorded'} · seeds ${d.seeds.join(', ')} · ${d.count} captions · ${d.state}. Nothing here is scored; export the test to hand it to your scoring model.`),
+            h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Recipe'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Captions'), h('th', { class: 'num' }, 'Failed'), h('th', { class: 'num' }, 'Words'), h('th', { class: 'num' }, 'Seconds each'), h('th', { class: 'num' }, 'Thinking seen'), h('th', { class: 'num', title: 'Captions with at least one sentence the code checks flagged' }, 'Flagged'))),
+                h('tbody', null, d.summary.map((s) => h('tr', null, h('td', null, s.name), h('td', null, s.hints ? 'with' : 'without'), h('td', { class: 'num' }, s.captions), h('td', { class: 'num' }, s.failed || h('span', { class: 'muted' }, '0')),
+                    h('td', { class: 'num' }, s.captions ? `${s.words_low} to ${s.words_high}` : '–'), h('td', { class: 'num' }, s.seconds), h('td', { class: 'num' }, `${s.thought} of ${s.captions + s.failed}`), h('td', { class: 'num' }, s.flagged ? `${s.flagged} of ${s.captions}` : h('span', { class: 'muted' }, '0'))))))),
+            h('p', { class: 't-help', style: 'margin-top:8px' }, 'Code checks flag banned words (this dataset\'s Leave-Out Jars', d.banned.length ? `: ${d.banned.length} words` : ', none ticked', '), hedges such as "appears to" or "seems", and a body part\'s own left or right. Quoted text is skipped, and no caption is changed. Flagged sentences are marked below.'),
+            (d.warnings || []).map((w) => notice('warn', 'More than one change.', w)),
+            surprise.length ? notice('warn', 'Thinking did not follow the recipe in every caption (see "Thinking seen").', 'The server may not take the app\'s thinking switch: click "Test connection" in Candy Shop (Connect), or set thinking in the server itself.') : null,
+            d.same_text ? notice('warn', `${plural(d.same_text, 'time')}, every seed gave word-for-word the same caption.`, 'Those are marked below.') : null,
             h('div', { class: 'taste-grid taste-head', style: `grid-template-columns:${columns}` }, h('span'), d.arms.map((a) => h('b', null, a.name, h('span', { class: 'plain' }, a.thinking ? 'thinking on' : 'thinking off')))),
             d.images.map((block) => h('div', { class: 'taste-grid', style: `grid-template-columns:${columns}` },
                 h('div', null,
@@ -298,28 +354,149 @@
                     (block.cells[`${shownHints}|${a.id}`] || []).length ? null : h('span', { class: 'hint' }, 'not run'))))));
     }
 
-    // --- The tab ---------------------------------------------------------------
+    // A tag-check test's results: what each arm's check did, then what the same tag notes did in each arm.
+    const tagChips = (tags, kind, mark, title) => (tags || []).map((t) => chip(kind, mark === 's' ? h('s', null, t) : `${mark}${t}`, { title }));
 
-    function switcher() {
-        const button = (value, label, plain) => h('button', { class: 'quiet' + (mode === value ? ' taste-on' : ''), onclick: () => { mode = value; localStorage.setItem('benchMode', value); App.tabs.bench.show(); } },
-            label, h('span', { class: 'plain' }, plain));
-        return h('div', { class: 'row', style: 'margin-bottom:14px' },
-            button('new', 'Recipe tests', 'the new design: one request writes the caption'),
-            button('old', 'Old test bench', 'the field recipes; kept until the new design replaces them'));
+    function tagCell(c, block, arm) {
+        const check = c.check || {}, notes = c.notes_round;
+        const meta = [`seed ${c.seed}`, `${c.seconds} s`, `check: thinking ${check.thought ? 'seen' : 'not seen'}`, notes ? `notes: thinking ${notes.thought ? 'seen' : 'not seen'}` : null].filter(Boolean);
+        const empty = (list) => !(list || []).length;
+        const byCheck = c.by_check || {};
+        return h('div', { class: 'taste-result' + (c.error ? ' failed' : '') },
+            h('div', { class: 'spread' },
+                h('span', { class: 't-meta' }, meta.join(' · ')),
+                h('span', null,
+                    c.same_text ? chip('warn', 'same lists for every seed', { title: 'Every seed ended with the same lists. Either the seed did not reach the model, or the answer is very settled.' }) : null,
+                    h('button', { class: 'ghost small', onclick: () => requestOverlay(`${arm.name}, ${block.rel}: the check`, check.request || {}, '') }, 'Check request'),
+                    notes ? h('button', { class: 'ghost small', onclick: () => requestOverlay(`${arm.name}, ${block.rel}: the notes`, notes.request || {}, c.notes) }, 'Notes request') : null)),
+            h('div', { class: 'tagrev-row' }, h('span', { class: 'tagrev-name', title: 'What the check changed' }, 'CHECK'),
+                h('div', { class: 'chips' },
+                    tagChips(byCheck.removed, 'bad', 's', 'Removed by the check'),
+                    tagChips(byCheck.added, 'info', '+ ', 'Added by the check'),
+                    (check.unsure || []).map((t) => tag(`? ${t}`, { title: 'Kept, but the model is unsure of it' })),
+                    tagChips(check.unplaced, 'warn', '', 'Not placed by the model, so kept'),
+                    empty(byCheck.removed) && empty(byCheck.added) && empty(check.unsure) && empty(check.unplaced) ? h('span', { class: 't-meta' }, 'kept every tag') : null)),
+            c.by_notes ? h('div', { class: 'tagrev-row' }, h('span', { class: 'tagrev-name', title: 'What the reply to your tag notes changed, against the check' }, 'NOTES'),
+                h('div', { class: 'chips' },
+                    tagChips(c.by_notes.added, 'ok', 'added ', 'Added by the notes'),
+                    tagChips(c.by_notes.removed, 'bad', 'removed ', 'Removed by the notes'),
+                    empty(c.by_notes.added) && empty(c.by_notes.removed) ? chip('warn', 'changed nothing') : null)) : null,
+            c.notes_skipped ? h('p', { class: 't-help' }, c.notes_skipped) : null,
+            [...(check.problems || []), ...((notes || {}).problems || [])].length ? h('p', { class: 't-help' }, 'What the app did with the replies: ', [...(check.problems || []), ...((notes || {}).problems || [])].join(' ')) : null,
+            c.error ? notice('error', c.error) : null,
+            h('details', null, h('summary', { class: 'hint' }, 'The replies'),
+                h('p', { class: 'hint' }, h('b', null, 'Check: ')), h('pre', { class: 'payload' }, check.reply || '(none)'),
+                notes ? [h('p', { class: 'hint' }, h('b', null, 'Notes: ')), h('pre', { class: 'payload' }, notes.reply || '(none)')] : null,
+                h('p', { class: 'hint' }, h('b', null, 'List after the check: '), (c.after_check || []).join(', ') || 'none'),
+                c.after_notes ? h('p', { class: 'hint' }, h('b', null, 'List after the notes: '), c.after_notes.join(', ') || 'none') : null),
+            check.thinking ? h('details', { class: 'taste-think' }, h('summary', null, 'Thinking in the check'), h('pre', null, check.thinking)) : null,
+            notes && notes.thinking ? h('details', { class: 'taste-think' }, h('summary', null, 'Thinking in the notes'), h('pre', null, notes.thinking)) : null);
     }
+
+    function tagResultsCard(d) {
+        const columns = `120px repeat(${d.arms.length}, minmax(0, 1fr))`;
+        const zero = (n) => n || h('span', { class: 'muted' }, '0');
+        const surprise = d.summary.filter((s) => {
+            const arm = d.arms.find((a) => a.id === s.arm) || { thinking: {} };
+            return (arm.thinking.check ? s.thought_check < s.images : s.thought_check > 0) || (arm.thinking.notes ? s.thought_notes < s.notes_sent : s.thought_notes > 0);
+        });
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+                h('h2', null, 'Results', h('span', { class: 't-plain' }, d.label)),
+                h('div', { class: 'row' },
+                    d.hint_modes.length > 1 ? segmented(d.hint_modes.map((m) => [m, m === 'with' ? 'With hints' : 'Without hints']), shownHints, (m) => { shownHints = m; refreshResults(); }, { label: 'Which results' })
+                        : h('span', { class: 't-meta' }, d.hints === 'with' ? 'With hints' : 'Without hints'),
+                    h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                    h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Tag check · ${d.model || 'model not recorded'} · seeds ${d.seeds.join(', ')} · ${d.count} results · ${d.state}. Tag notes: ${d.notes_from || 'none'}. Nothing here is scored.`),
+            h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Arm'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Images'), h('th', { class: 'num' }, 'Need a look'),
+                    h('th', { class: 'num', title: 'Tags the check took out' }, 'Removed'), h('th', { class: 'num', title: 'Tags the check added' }, 'Added'),
+                    h('th', { class: 'num', title: 'Kept, but the model is unsure' }, 'Unsure'), h('th', { class: 'num', title: 'Not placed by the model, so kept' }, 'Not placed'),
+                    h('th', { class: 'num', title: 'Images whose tag notes were sent' }, 'Notes sent'), h('th', { class: 'num', title: 'Notes replies that changed no tag' }, 'Changed nothing'),
+                    h('th', { class: 'num' }, 'Seconds each'), h('th', { class: 'num', title: 'In the check, and in the notes' }, 'Thinking seen'))),
+                h('tbody', null, d.summary.map((s) => h('tr', null, h('td', null, s.name), h('td', null, s.hints ? 'with' : 'without'), h('td', { class: 'num' }, s.images), h('td', { class: 'num' }, zero(s.failed)),
+                    h('td', { class: 'num' }, zero(s.removed)), h('td', { class: 'num' }, zero(s.added)), h('td', { class: 'num' }, zero(s.unsure)), h('td', { class: 'num' }, zero(s.unplaced)),
+                    h('td', { class: 'num' }, `${s.notes_sent} of ${s.notes}`), h('td', { class: 'num' }, zero(s.notes_did_nothing)), h('td', { class: 'num' }, s.seconds),
+                    h('td', { class: 'num' }, `${s.thought_check} of ${s.images}`, s.notes_sent ? ` · ${s.thought_notes} of ${s.notes_sent}` : '')))))),
+            h('p', { class: 't-help', style: 'margin-top:8px' }, 'Every arm got the same tag notes, after its own first reply. Whether each correction was applied exactly, and nothing else changed, is for you or your scoring model to judge from the export.'),
+            (d.warnings || []).map((w) => notice('warn', 'More than one change.', w)),
+            surprise.length ? notice('warn', 'Thinking did not follow the arm in every request (see "Thinking seen").', 'The server may not take the app\'s thinking switch: click "Test connection" in Candy Shop (Connect).') : null,
+            d.same_text ? notice('warn', `${plural(d.same_text, 'time')}, every seed ended with the same lists.`, 'Those are marked below.') : null,
+            h('div', { class: 'taste-grid taste-head', style: `grid-template-columns:${columns}` }, h('span'), d.arms.map((a) => h('b', null, a.name))),
+            d.images.map((block) => h('div', { class: 'taste-grid', style: `grid-template-columns:${columns}` },
+                h('div', null,
+                    h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),
+                    h('div', { class: 'hint', style: 'word-break:break-all' }, block.rel),
+                    h('details', null, h('summary', { class: 'hint' }, 'Tags, hint and notes'),
+                        h('p', { class: 'hint' }, h('b', null, 'Tags: '), block.tags.join(', ') || 'none'),
+                        block.held.length ? h('p', { class: 'hint' }, h('b', null, 'Never sent (trigger word): '), block.held.join(', ')) : null,
+                        h('p', { class: 'hint' }, h('b', null, 'Hint: '), block.note || 'none'),
+                        h('p', { class: 'hint' }, h('b', null, 'Tag notes: '), block.notes || 'none'))),
+                d.arms.map((a) => h('div', null, (block.cells[`${shownHints}|${a.id}`] || []).map((c) => tagCell(c, block, a)),
+                    (block.cells[`${shownHints}|${a.id}`] || []).length ? null : h('span', { class: 'hint' }, 'not run'))))));
+    }
+
+    // The threshold lists: each image's tags grouped by the level they drop out at.
+    const pct = (level) => `${Math.round(level * 100)}%`;
+    function bands(tags, levels, now) {
+        const groups = [];
+        for (let n = levels.length - 1; n >= 0; n--) {
+            const low = levels[n], high = levels[n + 1];
+            const mine = tags.filter((t) => t.score >= low && (high === undefined || t.score < high));
+            if (!mine.length) continue;
+            groups.push(h('div', { class: 'tagrev-row' },
+                h('span', { class: 'tagrev-name', title: high === undefined ? `Kept at every level` : `Dropped at ${pct(high)} and above` }, high === undefined ? `${pct(low)}+` : `${pct(low)}–${pct(high)}`),
+                h('div', { class: 'chips' }, mine.map((t) => tag(`${t.tag} ${Math.round(t.score * 100)}%`, t.score >= now ? {} : { class: 'taste-below', title: 'Below the threshold you use now, so not in the tag file' })))));
+        }
+        return groups;
+    }
+
+    async function levelsCard() {
+        const d = await api(`/api/thresholds?images=${picked.images}`);
+        const row = (name, levels, totals, now) => h('tr', null, h('td', null, name),
+            levels.map((level, n) => h('td', { class: 'num' + (Math.abs(level - now) < 0.001 ? ' taste-now' : ''), title: Math.abs(level - now) < 0.001 ? 'The threshold you use now' : null }, totals[n])));
+        const done = d.images.filter((i) => i.recorded);
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Tagger thresholds', h('span', { class: 't-plain' }, 'the tags at each level, from one run'))),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `${done.length} of ${d.images.length} images · you use general ${pct(d.now.general)}, character ${pct(d.now.character)} (Label Maker, Settings). Nothing is scored.`),
+            d.known_kinds ? null : notice('warn', 'Character tags cannot be told apart.', 'The tagger is not downloaded yet, so its tag list is not on disk. Every tag is listed as general.'),
+            d.missing.length ? notice('info', `${plural(d.missing.length, 'image')} ${d.missing.length === 1 ? 'has' : 'have'} no confidence recorded.`, 'In Label Maker (Tags), tag them, or choose "Only record how sure the tagger is" for tag files made elsewhere.') : null,
+            d.partial.length ? notice('info', `${plural(d.partial.length, 'image was', 'images were')} tagged before the app kept every confidence.`, `Only the tags that made it into the file are known for ${d.partial.length === 1 ? 'it' : 'them'}, so the lower levels are short. Tag ${d.partial.length === 1 ? 'it' : 'them'} again to see every level.`) : null,
+            h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Tags in all'), d.general_levels.map((l) => h('th', { class: 'num' }, pct(l))))),
+                h('tbody', null, row('General', d.general_levels, d.general_totals, d.now.general)))),
+            h('div', { class: 'table-wrap', style: 'margin-top:8px' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Tags in all'), d.character_levels.map((l) => h('th', { class: 'num' }, pct(l))))),
+                h('tbody', null, row('Character', d.character_levels, d.character_totals, d.now.character)))),
+            done.map((image) => h('div', { class: 'taste-grid', style: 'grid-template-columns:120px minmax(0, 1fr)' },
+                h('div', null,
+                    h('img', { src: thumbUrl(image.id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(image.id, image.rel), ...pictureSize(image.id) }),
+                    h('div', { class: 'hint', style: 'word-break:break-all' }, image.rel)),
+                h('div', null,
+                    image.character.length ? [h('h3', null, 'Character'), bands(image.character, d.character_levels, d.now.character)] : null,
+                    h('h3', null, 'General'), image.general.length ? bands(image.general, d.general_levels, d.now.general) : h('p', { class: 't-help' }, `No general tag at ${pct(d.general_levels[0])} or above.`)))));
+    }
+
+    // --- The tab: side and main ------------------------------------------------------
 
     // The results card is kept from one render to the next and only refreshed, so the page never shrinks
     // while new results load. A page that shrank under the reader is what made it jump to the top.
-    let resultsSlot = null;
+    let resultsSlot = null, leftSlot = null, testsSlot = null;
     async function render() {
-        if (mode === 'old') {
-            panel.replaceChildren(switcher(), App.tabs.benchOld.host);
-            return;
-        }
         if (needsDataset(panel)) return;
         resultsSlot = resultsSlot || h('div', { id: 'tasteResults' });
-        panel.replaceChildren(switcher(), recipeCard(), imagesCard(), runCard(), testsCard(), resultsSlot);
+        leftSlot = h('div', null);
+        liveSlot = h('div', null, liveView());
+        testsSlot = h('div', null, testsCard());
+        panel.replaceChildren(h('div', { class: 'cols side-left' }, leftSlot, h('div', null, liveSlot, resultsSlot, testsSlot)));
+        renderLeft();
         await refreshResults();
+    }
+
+    // The left column redraws on its own when you change a choice there, so nothing on the right moves.
+    function renderLeft() {
+        if (leftSlot && leftSlot.isConnected) leftSlot.replaceChildren(runCard(), imagesCard());
     }
 
     // A picture's width and height, so the page keeps room for it before it has loaded.
@@ -333,7 +510,7 @@
     // new pictures are in, so the page never shrinks under the reader.
     async function refreshResults() {
         const slot = resultsSlot;
-        if (!slot || !slot.isConnected || mode !== 'new') return;
+        if (!slot || !slot.isConnected) return;
         try {
             const view = await resultsCard();
             if (slot !== resultsSlot) return;
@@ -352,7 +529,7 @@
     const refreshSoon = debounce(refreshResults, 500);
 
     function markOpenTest() {
-        $$('tr[data-trial]', panel).forEach((row) => row.classList.toggle('taste-row-on', Number(row.dataset.trial) === openTrial));
+        $$('tr[data-trial]', panel).forEach((row) => row.classList.toggle('selected', Number(row.dataset.trial) === openTrial));
     }
 
     on('trial_text', (event) => {
@@ -367,7 +544,7 @@
         watch();
         if (was === 'running' && event.state !== 'running') {
             playGumdrops();
-            if (App.tab === 'bench' && mode === 'new') act(null, async () => { await load(); await render(); });
+            if (App.tab === 'bench') act(null, async () => { await load(); await render(); });
         } else {
             refreshLive();
             if (was === 'running' && event.done !== lastDone && event.trial_id === openTrial) refreshSoon();
@@ -377,12 +554,14 @@
 
     App.tabs.bench = {
         show: () => act(null, async () => {
-            if (mode === 'old') { await render(); await App.tabs.benchOld.show(); return; }
             if (App.dataset.open) await load();
             syncFlights(page.job && page.job.in_flight);
             watch();
+            checkArms();
             await render();
         }),
-        reset: () => { openTrial = null; shownHints = null; resultsSlot = null; if (App.tabs.benchOld.reset) App.tabs.benchOld.reset(); },
+        reset: () => { openTrial = null; shownHints = null; resultsSlot = null; },
+        // From Recipe Box (Prompts): tick this recipe as an arm, keeping the ones already ticked to compare with.
+        useRecipe: (id) => { picked.arms.add(id); what = 'caption'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
     };
 })();

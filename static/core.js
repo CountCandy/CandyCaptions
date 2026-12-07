@@ -109,10 +109,33 @@ Element.prototype.replaceChildren = function (...children) {
 const candy = (name, plain) => [name, h('span', { class: 'plain' }, plain)];
 
 const App = {
-    settings: null, backends: {}, caps: {}, defaultSampling: {},
+    settings: null, backends: {}, caps: {},
     dataset: { open: false, recent: [] },
-    prefills: [], presets: [], wordlists: null,
+    wordlists: null,
     run: null, tab: null, tabs: {},
+};
+
+// A caption with each sentence the code checks flagged marked, and what tripped it on hover. The checks only
+// flag: the caption is shown exactly as the model wrote it.
+const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right' };
+function markFlags(caption, flags) {
+    const out = [];
+    let at = 0;
+    for (const flag of flags || []) {
+        const start = caption.indexOf(flag.sentence, at);
+        if (start < 0) continue;
+        out.push(caption.slice(at, start));
+        out.push(h('mark', { title: flag.kinds.map((kind) => `${CHECK_NAMES[kind]}: ${flag.found[kind].join(', ')}`).join('; ') }, flag.sentence));
+        at = start + flag.sentence.length;
+    }
+    out.push(caption.slice(at));
+    return out;
+}
+
+
+// The word lists: the Leave-Out Jars' tags and the tag groups. Edited at the bottom of Recipe Box (Prompts).
+App.loadWordlists = async function () {
+    App.wordlists = (await api('/api/wordlists')).wordlists;
 };
 
 async function api(path, method = 'GET', body) {
@@ -179,27 +202,10 @@ function keepSaved(area, save) {
 }
 
 // --- Flags and health badges: each has an icon as well as a color ---
-const FLAGS = {
-    uncertain: { candy: 'Mixed Flavors', plain: 'uncertain words', icon: '◐' },
-    checks: { candy: 'Taste Check', plain: 'field checks', icon: '?' },
-    tags: { candy: 'Flavor Clash', plain: 'tag contradictions', icon: '≠' },
-    template: { candy: 'Same Old Flavor', plain: 'template repetition', icon: '↻' },
-};
 const HEALTH_ICONS = {
     too_small: '▫', unreadable: '✗', sideways: '⟳', transparency: '◌', extreme_shape: '▭',
-    stale_caption: '⌛', exact_duplicate: '⧉', near_duplicate: '≈', missing_files: '∅', too_many_tokens: '⇥', name_clash: '⚑', opening_missing: '🎀',
+    stale_caption: '⌛', exact_duplicate: '⧉', near_duplicate: '≈', missing_files: '∅', too_many_tokens: '⇥', name_clash: '⚑',
 };
-
-function flagChip(signal, withPlain = true) {
-    const flag = FLAGS[signal];
-    return h('span', { class: `chip ${signal}`, title: `${flag.plain}: ${FLAG_MEANING[signal]}` }, flag.icon, ' ', flag.candy,
-        withPlain ? h('span', { class: 'plain' }, flag.plain) : null);
-}
-
-function flagIcons(signals) {
-    return h('span', { class: 'icons' }, signals.map((s) =>
-        h('i', { style: `color: var(--flag-${s})`, title: `${FLAGS[s].candy} (${FLAGS[s].plain}): ${FLAG_MEANING[s]}` }, FLAGS[s].icon)));
-}
 
 function healthChip(check, detail, withPlain = false) {
     const info = (App.dataset.health_checks || {})[check] || { name: check, candy: check, why: '' };
@@ -207,14 +213,6 @@ function healthChip(check, detail, withPlain = false) {
         HEALTH_ICONS[check] || '!', ' ', info.candy, withPlain ? h('span', { class: 'plain' }, info.name.toLowerCase()) : null);
 }
 
-function formatDuration(seconds) {
-    if (seconds == null || !isFinite(seconds) || seconds < 0) return '–';
-    if (seconds < 60) return `${Math.round(seconds)}s`;
-    const mins = Math.round(seconds / 60);
-    if (mins < 60) return `${mins} min`;
-    const hours = Math.floor(mins / 60), rem = mins % 60;
-    return rem ? `${hours}h ${rem}m` : `${hours}h`;
-}
 
 // A browser reuses a picture it has already loaded for the same address, whatever the server says.
 // Image numbers start again in every dataset, so each address also carries the dataset and the
@@ -230,69 +228,7 @@ function thumbUrl(id, size = 'thumb') {
     return `/api/image/${id}?size=${size}${version}`;
 }
 
-// Word-level diff of two captions, as a fragment with <ins> and <del>.
-function wordDiff(before, after) {
-    const a = before.split(/\s+/).filter(Boolean), b = after.split(/\s+/).filter(Boolean);
-    const m = a.length, n = b.length;
-    const table = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
-    for (let i = m - 1; i >= 0; i--) {
-        for (let j = n - 1; j >= 0; j--) {
-            table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
-        }
-    }
-    const out = document.createDocumentFragment();
-    let i = 0, j = 0;
-    const push = (tag, word) => { out.append(tag ? h(tag, null, word) : word, ' '); };
-    while (i < m && j < n) {
-        if (a[i] === b[j]) { push(null, a[i]); i++; j++; }
-        else if (table[i + 1][j] >= table[i][j + 1]) push('del', a[i++]);
-        else push('ins', b[j++]);
-    }
-    while (i < m) push('del', a[i++]);
-    while (j < n) push('ins', b[j++]);
-    return out;
-}
 
-// Text with the wavered words wrapped in <mark>. Each item names a word and which occurrence
-// of it (nth, counted from 0) the model wavered on, so only that one is marked.
-function markWavered(text, items) {
-    const spots = [];
-    for (const item of items) {
-        const re = new RegExp(`(?<![\\w-])${item.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gi');
-        let match, seen = 0;
-        while ((match = re.exec(text)) !== null) {
-            if (item.nth == null || seen === item.nth) spots.push([match.index, match.index + match[0].length, item]);
-            seen++;
-        }
-    }
-    spots.sort((a, b) => a[0] - b[0]);
-    const out = [];
-    let at = 0;
-    for (const [start, end, item] of spots) {
-        if (start < at) continue;
-        out.push(text.slice(at, start), h('mark', { title: `Nearly wrote: ${item.alts.map((a) => `${a.word} (${Math.round(a.p * 100)}%)`).join(', ')}` }, text.slice(start, end)));
-        at = end;
-    }
-    out.push(text.slice(at));
-    return out;
-}
-
-// What the four flags mean, in plain words. Shown wherever the flag icons appear on their own.
-const FLAG_MEANING = {
-    uncertain: 'While writing a word, the model nearly wrote a different fact instead, such as orange where it wrote red. Check that one word against the image.',
-    checks: 'Asked "is this field accurate?" about the image, the model or the Taste Tester would not say yes.',
-    tags: 'A field says one thing and the tag file says another, such as blonde hair against red_hair.',
-    template: 'The caption shares long stretches of wording with many other captions in this run.',
-};
-
-function flagLegend() {
-    return h('details', { class: 'legend' },
-        h('summary', null, 'What the flag symbols mean'),
-        h('table', null, Object.keys(FLAGS).map((signal) => h('tr', null,
-            h('td', { style: 'white-space:nowrap' }, flagChip(signal)),
-            h('td', null, FLAG_MEANING[signal])))),
-        h('p', { class: 'hint', style: 'margin-top:6px' }, 'A flag is a reason to look, not a verdict. Captions with no symbol raised none of these. Click a caption to open it in the Sorting Table (review).'));
-}
 
 function overlay(content, { center = false, onclose } = {}) {
     const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); if (onclose) onclose(); };
@@ -320,20 +256,6 @@ function viewImage(id, rel, actions = [], hint = null) {
 
 // The Hint box: one line telling the model what is in this image. It is sent to the model as fact
 // whenever the image is captioned, and saved the moment you click away.
-// What the model changed in an image's tags. Click a change to undo it. `after` gets the server's reply.
-function tagChanges(id, tagging, after) {
-    if (!tagging || !((tagging.removed || []).length || (tagging.replaced || []).length || (tagging.added || []).length || tagging.refused)) return null;
-    const undo = (tag) => act(null, async () => { const reply = await api(`/api/review/${id}/tags/undo`, 'POST', { tag }); if (after) after(reply); });
-    return h('div', { class: 'tag-changes' },
-        (tagging.removed || []).length ? [h('span', { class: 'hint' }, 'Model struck:'),
-            tagging.removed.map((tag) => h('span', { class: 'chip neutral clickable struck', title: 'Click to put this tag back', onclick: () => undo(tag) }, tag))] : null,
-        (tagging.replaced || []).length ? [h('span', { class: 'hint' }, 'Model corrected:'),
-            tagging.replaced.map(([from, to]) => h('span', { class: 'chip neutral clickable', title: `Click to change it back to ${from}`, onclick: () => undo(from) }, h('s', null, from), ' → ', to))] : null,
-        (tagging.added || []).length ? [h('span', { class: 'hint' }, 'Model added:'),
-            tagging.added.map((tag) => h('span', { class: 'chip neutral clickable', title: 'The tagger nearly wrote this tag and the model confirmed it. Click to take it out again.', onclick: () => undo(tag) }, '+ ', tag))] : null,
-        tagging.refused ? h('span', { class: 'chip health', title: tagging.refused }, '⚠ tags not checked: hover for why') : null);
-}
-
 function hintBox(id, value, onsave, attrs = {}) {
     const status = h('span', { class: 'plain' }, 'one line telling the model what is in this image');
     const area = keepSaved(h('textarea', {
@@ -346,6 +268,21 @@ function hintBox(id, value, onsave, attrs = {}) {
     return h('div', attrs, h('label', null, 'Hint', status), area);
 }
 
+// The dataset hint (stored as known_facts): one line true of every image, sent with every tag check and caption.
+// The same setting is shown in Pantry, Label Maker and Candy Factory; editing it in one place changes it everywhere.
+function datasetHintBox({ disabled = false, onsave = null } = {}) {
+    const s = App.dataset.settings || {};
+    const status = h('span', null, 'Sent with every tag check and every caption. Saved when you click away.');
+    const area = keepSaved(h('textarea', { rows: 2, value: s.known_facts || '', disabled, 'aria-label': 'Dataset hint, true of every image',
+        placeholder: 'Every image shows Senko, a fox girl with blonde hair, fox ears and a large fox tail.' }), (text) => act(null, async () => {
+        const saved = (await api('/api/dataset/settings', 'PUT', { known_facts: text.trim() })).settings;
+        App.dataset.settings = saved;
+        status.textContent = saved.known_facts ? 'Saved. Tag checks and captions made before are now out of date.' : 'Cleared. Tag checks and captions made before are now out of date.';
+        if (onsave) onsave(saved.known_facts);
+    }));
+    return field('Dataset hint', area, { plain: 'true of every image, for the tags and the captions', help: status });
+}
+
 // --- Tabs ---
 // What each tab is for, in one line, shown under the tab bar.
 const TAB_INTROS = {
@@ -353,10 +290,10 @@ const TAB_INTROS = {
     dataset: ['Step 2.', ' Open your folder of images. Fix what the Freshness Check finds, and give a hint to any image the model is likely to misread.'],
     style: ['Optional, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
     labels: ['Step 3.', ' Tag the images, let the model check each list, then review them all: write tag notes where it went wrong and send them together. No tag file changes on this tab.'],
-    bench: ['Step 4.', ' Run recipes side by side on the same images, tags and seeds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
-    run: ['Step 5.', ' Caption the whole folder. Each caption is saved next to its image the moment it is written, so pausing or stopping loses nothing.'],
-    review: ['Step 6.', ' The captions most likely to be wrong, each with the reason. All caption editing happens here.'],
-    prefills: ['For the old field captions.', ' A prefill is the instructions and the list of fields the old Candy Factory (Run) follows. The new design\'s recipes are in Taste Test (Test bench) for now.'],
+    bench: ['Step 4.', ' Test caption recipes or the tag check side by side on the same images, or see the tagger at other thresholds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
+    run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions. Captions are kept in the app until you save them to the files in step 7.'],
+    review: ['Step 6, optional.', ' Every caption as a plain paragraph, the ones worth a look first: flagged, failed, cut off or out of date. An edit goes straight into the caption file.'],
+    recipes: ['The prompts.', ' Each recipe is one version of the prompts and thinking. Write one here, then test it against the others in Taste Test (Test bench).'],
 };
 
 function showTab(name) {
@@ -496,14 +433,6 @@ function watchJob(name, url, read) {
 const pollingNote = () => (App.polling ? h('p', { class: 't-meta', style: 'margin-top:8px' },
     'Live updates are not reaching this page, so it checks every 2 seconds. Some security software holds them back.') : null);
 
-// Fields as they stream in: read whatever key/value pairs are complete enough to show.
-function partialFields(text) {
-    const out = {};
-    const re = /"([a-z0-9_]+)"\s*:\s*"((?:[^"\\]|\\.)*)("?)/gi;
-    let match;
-    while ((match = re.exec(text || '')) !== null) out[match[1]] = match[2].replace(/\\"/g, '"').replace(/\\n/g, ' ');
-    return out;
-}
 
 // --- Rock-candy crust, from Candy Echo: a deterministic crystal field drawn once as inline SVG,
 // then revealed left to right by growing the clip window. ---
@@ -554,6 +483,22 @@ function _crystal(cx, cy, size, rot, base, rng) {
         g += '<polygon points="0,' + (-h / 2).toFixed(1) + ' ' + gl + ',' + (-h * 0.24).toFixed(1) + ' ' + (-gl) + ',' + (-h * 0.24).toFixed(1) + '" fill="rgba(255,255,255,0.75)"/>';
     }
     return g + '</g>';
+}
+
+// The rock-candy progress bar, from Candy Echo (style guide: kept for Candy Factory, where a whole batch runs).
+// `fraction` is 0 to 1. The candy is drawn once the bar knows its width, and kept for that width.
+const crustCache = new Map();
+function rockCandy(fraction) {
+    const percent = Math.max(0, Math.min(100, (fraction || 0) * 100));
+    const reveal = h('div', { class: 'gen-reveal', style: `width:${percent}%` });
+    const track = h('div', { class: 'gen-track', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(percent) }, reveal);
+    requestAnimationFrame(() => {
+        const width = Math.round(track.clientWidth);
+        if (!width) return;
+        if (!crustCache.has(width)) crustCache.set(width, buildCrustSVG(width, 42));
+        reveal.innerHTML = crustCache.get(width);
+    });
+    return track;
 }
 
 function buildCrustSVG(W, H) {
