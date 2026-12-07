@@ -140,7 +140,7 @@
                 help: tags ? 'Optional. Sent before the tags. Prompt C sends none.' : null }),
             h('div', { class: 'fields' },
                 field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),
-                field('Known facts line', box('facts_line', 2), { help: 'Added when the dataset has known facts (Pantry); {facts} is them. Empty sends none, to test without them.' }),
+                field('Dataset hint line', box('facts_line', 2), { help: 'Added when the dataset has a dataset hint; {facts} is the hint. Empty sends none, to test without it.' }),
                 field('Hint line', box('note_line', 2), { help: tags ? 'Added when the image has a hint; {note} is the hint.' : 'Added when hints are on and the image has one; {note} is the hint.' })),
             tags
                 ? h('p', { class: 't-help' }, 'Thinking for the tag check and for tag notes is switched in Label Maker (Tags).')

@@ -288,6 +288,18 @@ async def test_a_trigger_checked_before_it_was_held_back_is_still_kept(settings,
     assert "mock_wrong" in tagcheck.final_tags(floof, (), tagcheck.held_tags(project))
 
 
+def test_the_trigger_word_is_never_listed_as_not_placed():
+    # Checked before the trigger was held back (or before it was changed), the trigger was sent and the model left
+    # it out of all four fields. It is the trigger word now, so it is shown as held, not as "not placed".
+    original = ["kandy", "1girl", "horns"]
+    check = {"reply": "", "error": "", "fields": {}, "settled": tagcheck.settle(original, {"KEEP": ["1girl"], "REMOVE": [], "ADD": [], "UNSURE": []})}
+    assert check["settled"]["unplaced"] == ["kandy", "horns"]
+    image = {"id": 1, "rel": "a.png", "note": "", "tagcheck": {"original": original, "held": [], "check": check}}
+    row = tagcheck.view(image, original, (), ["kandy"])
+    assert row["unplaced"] == ["horns"]
+    assert {"tag": "kandy", "how": "held"} in row["keep"] and {"tag": "horns", "how": "unplaced"} in row["keep"]
+
+
 async def test_changing_the_trigger_word_changes_the_files_and_keeps_the_reviews(settings, tagged):
     project = open_project(tagged)
     project.store.save_settings({**project.store.settings(), "trigger": "kandy"})

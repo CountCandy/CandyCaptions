@@ -316,8 +316,8 @@ async def test_known_facts_go_with_the_tag_check_and_the_caption_and_mark_them_o
     # Changing the facts puts both steps out of date; nothing is redone by itself.
     project.store.save_settings({**project.store.settings(), "known_facts": "Every image shows Senko."})
     image = project.store.image_by_rel("a (1).png")
-    assert "the known facts changed" in factory.out_of_date(project, image)
-    assert "the known facts changed" in next(r for r in tagcheck.review_rows(project) if r["rel"] == "a (1).png")["stale"]
+    assert "the dataset hint changed" in factory.out_of_date(project, image)
+    assert "the dataset hint changed" in next(r for r in tagcheck.review_rows(project) if r["rel"] == "a (1).png")["stale"]
     # The old baseline sends none, as it was run by hand; a recipe can drop the line to test without facts.
     assert "Facts about" not in recipes.user_text(recipes.get_recipe("old-baseline"), "1girl", "", "Some fact.")
     with pytest.raises(recipes.RecipeError, match=r"\{facts\}"):

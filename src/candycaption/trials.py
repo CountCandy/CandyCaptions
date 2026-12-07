@@ -397,7 +397,7 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
              f"- Seeds: {', '.join(str(s) for s in config['seeds'])}",
              f"- Hints: {config['hints']}",
              f"- Tags from: {'the review in Label Maker (Tags)' if config.get('tags') == 'reviewed' else 'the tag files'}",
-             f"- Known facts: {config.get('facts') or '(none)'}",
+             f"- Dataset hint: {config.get('facts') or '(none)'}",
              f"- State: {trial['state']}",
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
@@ -414,7 +414,7 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
                     if "sampling" in arm else []),
                   f"- Request: {arm['request']}",
                   f"- Tags line: {arm.get('tags_line') or '(tags are not sent)'}",
-                  f"- Known facts line: {arm.get('facts_line') or '(known facts are not sent)'}",
+                  f"- Dataset hint line: {arm.get('facts_line') or '(the dataset hint is not sent)'}",
                   f"- Hint line: {arm.get('note_line') or '(hints are not sent)'}", "",
                   "System prompt:", "", "```text", arm.get("system") or "(none)", "```", ""]
     lines += ["## The captions", ""]

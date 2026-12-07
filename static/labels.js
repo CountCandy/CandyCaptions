@@ -122,7 +122,8 @@
         checkSlot = h('div', { id: 'labelsLive' }, liveView());
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Tag check', h('span', { class: 't-plain' }, 'the model looks at each list'))),
-            h('p', { class: 't-help' }, 'Step 2. One request per image, with its tags and its hint. The trigger word is never sent, so the model cannot remove it.'),
+            h('p', { class: 't-help' }, 'Step 2. One request per image, with its tags, its own hint and the dataset hint. The trigger word is never sent, so the model cannot remove it.'),
+            datasetHintBox({ disabled: running, onsave: () => refreshSoon() }),
             field('Prompt', h('select', { disabled: running, onchange: (e) => act(null, async () => {
                 await saveDataset({ tag_recipe: e.target.value });
                 page.recipe = e.target.value;

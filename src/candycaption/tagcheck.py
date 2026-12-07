@@ -281,7 +281,7 @@ def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str, fact
     if tidy_hint(hint_now) != tidy_hint(record.get("hint") or ""):
         reasons.append("the hint changed")
     if facts_now is not None and tidy_hint(facts_now) != tidy_hint(record.get("facts") or ""):
-        reasons.append("the known facts changed")
+        reasons.append("the dataset hint changed")
     return " and ".join(reasons)
 
 
@@ -319,7 +319,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
     hand_back = {same(t) for t in hand.get("keep") or []}
     hand_drop = {same(t) for t in hand.get("drop") or []}
     unsure = {same(t) for t in settled.get("unsure") or []}
-    unplaced = {same(t) for t in settled.get("unplaced") or []}
+    unplaced = {same(t) for t in settled.get("unplaced") or []} - held_keys
 
     def who(key: str, now_kept: bool) -> str:
         if (now_kept and key in hand_back) or (not now_kept and key in hand_drop) or key in {same(t) for t in hand.get("add") or []}:
@@ -356,7 +356,8 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
 
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row,
             "remove": remove_row, "unsure": in_order(list(settled.get("unsure") or []), first),
-            "unplaced": in_order(list(settled.get("unplaced") or []), first),
+            # The trigger word is held back, not left unplaced: it is never sent, so the model cannot place it.
+            "unplaced": in_order([t for t in settled.get("unplaced") or [] if same(t) not in held_keys], first),
             "problems": list(settled.get("notes") or []), "check": meta(check), "notes_round": meta(notes_round),
             "held": in_order([t for t in original if same(t) in held_keys], first),
             "recipe": (record.get("recipe") or {}).get("name") or "Prompt C (tag check)",
@@ -762,7 +763,7 @@ def export_markdown(project: Project, app_settings: dict[str, Any]) -> str:
         lines += [f"## Prompt: {name}", "", "```text", system, "```", ""]
     for image in data["images"]:
         lines += [f"## {image['rel']}", "", f"- Prompt: {image['prompt']}", f"- Hint: {image['hint'] or '(none)'}",
-                  f"- Known facts sent: {image['known_facts'] or '(none)'}",
+                  f"- Dataset hint sent: {image['known_facts'] or '(none)'}",
                   f"- Tags sent: {_join(image['tags_sent']) or '(none)'}"]
         if image["held_back"]:
             lines.append(f"- Held back (the trigger word): {_join(image['held_back'])}")

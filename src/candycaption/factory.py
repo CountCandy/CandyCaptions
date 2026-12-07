@@ -91,7 +91,7 @@ def out_of_date(project: Project, image: dict[str, Any]) -> str:
     if hint != (record.get("hint") or ""):
         reasons.append("the hint changed")
     if tagcheck.known_facts(project) != (record.get("facts") or ""):
-        reasons.append("the known facts changed")
+        reasons.append("the dataset hint changed")
     return " and ".join(reasons)
 
 

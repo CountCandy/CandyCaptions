@@ -136,7 +136,7 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
     if out.get("tags_line") and "{tags}" not in out["tags_line"]:
         raise RecipeError("The tags line needs {tags} where the tag list goes. Leave the line empty to send no tags.")
     if out.get("facts_line") and "{facts}" not in out["facts_line"]:
-        raise RecipeError("The known facts line needs {facts} where the facts go. Leave the line empty to send no known facts.")
+        raise RecipeError("The dataset hint line needs {facts} where the dataset hint goes. Leave the line empty to send no dataset hint.")
     if out.get("note_line") and "{note}" not in out["note_line"]:
         raise RecipeError("The hint line needs {note} where the hint goes. Leave the line empty to send no hint.")
     for key in MOVED_KEYS:

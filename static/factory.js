@@ -54,8 +54,8 @@
         const checking = tagJob.state === 'running';
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'The steps', h('span', { class: 't-plain' }, 'one step over every image before the next'))),
-            step(1, 'Hints and known facts', 'in Pantry (Images)', h('p', { class: 't-help' }, `${s.hints} of ${s.images} images have a hint. A hint is the biggest single help the model gets. `,
-                App.dataset.settings.known_facts ? 'This dataset has known facts.' : 'This dataset has no known facts.'),
+            step(1, 'Hints', 'in Pantry (Images)', h('p', { class: 't-help' }, `${s.hints} of ${s.images} images have a hint. A hint is the biggest single help the model gets. `,
+                App.dataset.settings.known_facts ? 'This dataset has a dataset hint (in step 5).' : 'This dataset has no dataset hint yet (in step 5).'),
                 [h('button', { class: 'quiet small', onclick: () => showTab('dataset') }, 'Write hints')]),
             step(2, 'Tags', 'the tagger, in Label Maker (Tags)', h('p', { class: 't-help' }, `${s.tagged} of ${s.images} images have a tag file.`),
                 [h('button', { class: 'quiet small', onclick: () => showTab('labels') }, 'Open Label Maker')]),
@@ -137,7 +137,8 @@
             }) }, job.stopping ? 'Cancelling…' : 'Cancel')] : [write];
         return step(5, 'Captions', 'one request per image', h('div', null,
             h('p', { class: 't-help', style: 'margin-bottom:12px' }, `${s.written} of ${s.images} written`, s.failed ? `, ${s.failed} failed` : '', s.stale ? `, ${s.stale} out of date` : '', '.',
-                ' Each caption gets the image, its reviewed tags (or its tag file, where the tags were not checked) and its hint. Never the trigger word.'),
+                ' Each caption gets the image, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. Never the trigger word.'),
+            datasetHintBox({ disabled: running, onsave: () => reload() }),
             field('Kind of dataset', kindSeg),
             field('Recipe', recipeSelect, { plain: 'from Recipe Box (Prompts)', help: ['The default is the one Recipe Box marks for this kind. ',
                 h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.tabs.recipes.open(page.recipe); } }, 'Open it in Recipe Box'), '.'] }),

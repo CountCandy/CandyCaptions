@@ -336,6 +336,21 @@ function hintBox(id, value, onsave, attrs = {}) {
     return h('div', attrs, h('label', null, 'Hint', status), area);
 }
 
+// The dataset hint (stored as known_facts): one line true of every image, sent with every tag check and caption.
+// The same setting is shown in Pantry, Label Maker and Candy Factory; editing it in one place changes it everywhere.
+function datasetHintBox({ disabled = false, onsave = null } = {}) {
+    const s = App.dataset.settings || {};
+    const status = h('span', null, 'Sent with every tag check and every caption. Saved when you click away.');
+    const area = keepSaved(h('textarea', { rows: 2, value: s.known_facts || '', disabled, 'aria-label': 'Dataset hint, true of every image',
+        placeholder: 'Every image shows Senko, a fox girl with blonde hair, fox ears and a large fox tail.' }), (text) => act(null, async () => {
+        const saved = (await api('/api/dataset/settings', 'PUT', { known_facts: text.trim() })).settings;
+        App.dataset.settings = saved;
+        status.textContent = saved.known_facts ? 'Saved. Tag checks and captions made before are now out of date.' : 'Cleared. Tag checks and captions made before are now out of date.';
+        if (onsave) onsave(saved.known_facts);
+    }));
+    return field('Dataset hint', area, { plain: 'true of every image, for the tags and the captions', help: status });
+}
+
 // --- Tabs ---
 // What each tab is for, in one line, shown under the tab bar.
 const TAB_INTROS = {
