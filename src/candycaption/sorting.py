@@ -83,7 +83,7 @@ def counts(table: list[dict[str, Any]]) -> dict[str, int]:
             **{name.replace(" ", "_"): sum(1 for r in table if name in r["reasons"]) for name in REASONS}}
 
 
-def edit_caption(project: Project, image_id: int, text: str) -> None:
+def edit_caption(project: Project, image_id: int, text: str, reason: str = "edited in the Sorting Table (Review)") -> None:
     """The owner's edit: written into picture_nl.txt at once (the old text goes to history), and into the app's
     record, so saving from Candy Factory keeps it. The model's own caption is kept as model_caption."""
     image = project.store.image(image_id)
@@ -92,7 +92,7 @@ def edit_caption(project: Project, image_id: int, text: str) -> None:
     text = " ".join(text.split()) if "\n" not in text.strip() else text.strip()
     if not text:
         raise SortingError("A caption cannot be empty. To start over, write it again in Candy Factory (Run).")
-    project.write_caption(image, text, "edited in the Sorting Table (Review)")
+    project.write_caption(image, text, reason)
     record = image.get("captionrun") or {}
     if record.get("at"):
         project.store.update_image(image_id, captionrun={

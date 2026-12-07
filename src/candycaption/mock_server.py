@@ -223,6 +223,20 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
         if schema_name:
             return 200, json.dumps({"answer": "ok"}), {}
 
+        if lower.startswith("you correct one caption"):
+            # Sweet Talk: "replace A with B" is done to the last caption, anything else changes nothing.
+            # "mock_label" puts a label before the caption, as some models do.
+            caption = re.search(r"^Caption: (.*)$", text, re.M).group(1)
+            replies = [m["content"] for m in messages if m["role"] == "assistant"]
+            base = replies[-1] if replies else caption
+            last = messages[-1]["content"]
+            says = last if isinstance(last, str) else " ".join(p.get("text", "") for p in last if p.get("type") == "text")
+            says = says.split("The owner says:", 1)[-1].strip()
+            swap = re.search(r"replace (.+?) with (.+?)\.?$", says, re.I)
+            if swap:
+                base = base.replace(swap.group(1), swap.group(2))
+            return 200, ("Caption: " + base) if "mock_label" in says else base, {}
+
         if lower.startswith("you check the tags of one image"):
             # Prompt C. In the tag list: mock_wrong is removed, mock_unsure is kept but doubted, mock_skip is left
             # out of every line (not placed), and mock_lines makes the reply something other than the four lines.

@@ -54,7 +54,8 @@
         const checking = tagJob.state === 'running';
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'The steps', h('span', { class: 't-plain' }, 'one step over every image before the next'))),
-            step(1, 'Hints', 'in Pantry (Images)', h('p', { class: 't-help' }, `${s.hints} of ${s.images} images have a hint. A hint is the biggest single help the model gets.`),
+            step(1, 'Hints and known facts', 'in Pantry (Images)', h('p', { class: 't-help' }, `${s.hints} of ${s.images} images have a hint. A hint is the biggest single help the model gets. `,
+                App.dataset.settings.known_facts ? 'This dataset has known facts.' : 'This dataset has no known facts.'),
                 [h('button', { class: 'quiet small', onclick: () => showTab('dataset') }, 'Write hints')]),
             step(2, 'Tags', 'the tagger, in Label Maker (Tags)', h('p', { class: 't-help' }, `${s.tagged} of ${s.images} images have a tag file.`),
                 [h('button', { class: 'quiet small', onclick: () => showTab('labels') }, 'Open Label Maker')]),

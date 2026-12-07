@@ -205,9 +205,25 @@
             images.length > shown ? h('div', { style: 'text-align:center; margin-top:12px' }, h('button', { class: 'quiet', onclick: () => { shown += 480; render(); } }, `Show more (${images.length - shown} left)`)) : null);
     }
 
+    // Known facts: like a hint for the whole dataset, true of every image. Sent with every tag check and caption.
+    function factsCard() {
+        const s = App.dataset.settings;
+        const status = h('span', null, 'Saved when you click away. Changing them marks the tag checks and captions already made out of date.');
+        const area = keepSaved(h('textarea', { rows: 2, value: s.known_facts || '', 'aria-label': 'Known facts for the whole dataset',
+            placeholder: 'Every image shows Senko, a fox girl with blonde hair, fox ears and a large fox tail.' }), (text) => act(null, async () => {
+            const saved = (await api('/api/dataset/settings', 'PUT', { known_facts: text.trim() })).settings;
+            App.dataset.settings = saved;
+            status.textContent = saved.known_facts ? 'saved; tag checks and captions made before are now out of date' : 'cleared';
+        }));
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Known facts', h('span', { class: 't-plain' }, 'a hint for the whole dataset'))),
+            h('p', { class: 't-help' }, 'Write what is true of every image, such as who the character is and the parts the model may misread. Most help for a character or concept dataset; a style dataset rarely needs any. Put each color right next to the thing it belongs to.'),
+            field('Known facts', area), h('p', { class: 't-meta' }, status));
+    }
+
     function render() {
         if (!App.dataset.open) { panel.replaceChildren(openBar()); return; }
-        panel.replaceChildren(openBar(), healthCard(), grid());
+        panel.replaceChildren(openBar(), factsCard(), healthCard(), grid());
     }
 
     App.tabs.dataset = { show: () => act(null, async () => { if (App.dataset.open) await reload(); else render(); }), openFolder };

@@ -1,7 +1,7 @@
 // Sorting Table (Review), build piece 6: every caption as a plain paragraph, the ones worth a look first. Code
 // points at what it can: flagged sentences, failed or cut-off captions, out-of-date ones, and images without a
 // hint. An edit here goes straight into picture_nl.txt, with the old text kept in the image's history.
-// Sweet Talk (the review chat) comes back once its prompt and test are agreed.
+// Sweet Talk (the review chat) talks about one caption at a time; nothing changes until you use its caption.
 
 (function () {
     const panel = $('#panel-review');
@@ -57,7 +57,7 @@
             field('Find', h('input', { type: 'search', value: query, placeholder: 'a file name or words in a caption', 'aria-label': 'Find captions',
                 oninput: debounce((e) => { query = same(e.target.value.trim()); drawList(); }, 150) })),
             h('p', { class: 't-help', style: 'margin-top:12px' }, `${plural(c.looked, 'caption')} marked as looked at. Code checks: banned words (this dataset's Leave-Out Jars${page.banned.length ? '' : ', none ticked'}), hedges, and a body part's own left or right. They only flag.`),
-            notice('info', 'Sweet Talk (the review chat) comes back in this piece', 'once its prompt and the test that shows it helps are agreed. Until then, edit a caption by hand, add to the hint, or write it again.'));
+            h('p', { class: 't-help', style: 'margin-top:8px' }, h('b', null, 'Sweet Talk'), ' (the review chat): tell the model what is wrong with one caption, and it answers with the caption changed only there. Nothing is saved until you use it.'));
     }
 
     // ---- The right column: the captions -------------------------------------------------------------
@@ -113,6 +113,7 @@
                         refreshCount();
                     }) }, r.looked ? 'Not looked at' : 'Looks right'),
                     r.text ? h('button', { class: 'quiet small', onclick: () => { editing.set(r.id, r.text); redraw(r.id); } }, 'Edit') : null,
+                    r.text ? h('button', { class: 'quiet small', onclick: () => sweetTalk(r) }, 'Sweet Talk') : null,
                     h('button', { class: 'quiet small', disabled: rewriting.has(r.id), title: 'Write this caption again in Candy Factory (Run), with the image\'s tags and hint as they are now. The text here stays until it is saved.',
                         onclick: (e) => act(e.target, async () => {
                             if (r.edited && !confirm('You edited this caption. Writing it again makes a new one in the app; your edit stays in the file until you save from Candy Factory. Go on?')) return;
@@ -124,6 +125,94 @@
                         }) }, 'Write it again'),
                     h('button', { class: 'ghost small', onclick: () => showHistory(r) }, 'History'),
                     r.from_run ? h('button', { class: 'ghost small', onclick: () => showRequest(r) }, 'Request') : null)));
+    }
+
+    // ---- Sweet Talk (the review chat): one caption, one image, kept only while the window is open ------------
+
+    function changesView(changes) {
+        return changes.map((c) => [
+            c.kind === 'same' ? h('span', null, c.new) : null,
+            c.kind === 'changed' ? [h('del', null, c.old), ' ', h('ins', null, c.new)] : null,
+            c.kind === 'added' ? h('ins', null, c.new) : null,
+            c.kind === 'removed' ? h('del', null, c.old) : null, ' ']);
+    }
+
+    function sweetTalk(r) {
+        const turns = [];                              // { says, reply, changes, flags, error, seconds, thought }
+        let busyNow = false, close = () => {};
+        const log = h('div', { class: 'talk-log', role: 'log', 'aria-live': 'polite' });
+        const input = h('textarea', { rows: 3, placeholder: 'What is wrong, in plain words: she is a mermaid, that is her tail, not legs',
+            'aria-label': 'What is wrong with the caption', onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); } });
+        const sendButton = h('button', { onclick: () => send() }, 'Send');
+        const thinking = toggle('Let the model think', { checked: !!page.sweet_talk_thinking,
+            onchange: (e) => act(null, async () => { page.sweet_talk_thinking = (await api('/api/sweettalk/settings', 'PUT', { thinking: e.target.checked })).thinking; }) });
+
+        function drawLog() {
+            log.replaceChildren(turns.map((t, n) => {
+                const last = n === turns.length - 1;
+                return h('div', { class: 'talk-turn' },
+                    h('div', { class: 'talk-you' }, h('b', null, 'You: '), t.says),
+                    t.pending ? h('div', { class: 'talk-model t-meta' }, 'Writing…')
+                        : t.error && !t.reply ? notice('error', 'No caption came back.', t.error)
+                            : h('div', { class: 'talk-model' },
+                                h('div', { class: 't-meta' }, `The model's caption${t.changes.some((c) => c.kind !== 'same') ? ', with what changed marked' : ': nothing changed'} · ${t.seconds} s${t.thought ? ' · it thought' : ''}`),
+                                h('p', { class: 'talk-caption' }, changesView(t.changes)),
+                                t.error ? notice('warn', t.error) : null,
+                                t.flags.length ? h('p', { class: 't-help' }, chip('warn', 'code checks'), ' ', t.flags.map((f) => `"${f.sentence}"`).join(' ')) : null,
+                                last ? h('div', { class: 'row', style: 'margin-top:8px' },
+                                    h('button', { onclick: (e) => act(e.target, async () => {
+                                        const updated = await api(`/api/sorting/${r.id}/caption`, 'PUT', { text: t.reply, from: 'sweet talk' });
+                                        replaceRow(updated);
+                                        toast(`Saved into the caption file. The old text is in its history.`);
+                                        close();
+                                    }) }, 'Use this caption'),
+                                    h('button', { class: 'quiet', title: 'Adds what you said to this image\'s hint, so a later "Write it again" knows it too. Changing the hint marks its tag check and caption out of date.',
+                                        onclick: (e) => act(e.target, async () => {
+                                            const words = turns.map((x) => x.says.trim().replace(/[.\s]*$/, '.')).join(' ');
+                                            const hint = [r.hint, words].filter(Boolean).join(' ');
+                                            const saved = (await api(`/api/image/${r.id}/note`, 'PUT', { text: hint })).note;
+                                            r.hint = saved;
+                                            toast('Added to the hint.');
+                                        }) }, 'Add my words to the hint')) : null));
+            }));
+            log.scrollTop = log.scrollHeight;
+        }
+
+        async function send() {
+            const says = input.value.trim();
+            if (!says || busyNow) return;
+            busyNow = true;
+            sendButton.disabled = true;
+            const earlier = turns.filter((t) => t.reply).map((t) => ({ says: t.says, reply: t.reply }));
+            const turn = { says, pending: true };
+            turns.push(turn);
+            input.value = '';
+            drawLog();
+            try {
+                const d = await api(`/api/sweettalk/${r.id}`, 'POST', { turns: earlier, says });
+                Object.assign(turn, { pending: false, reply: d.reply, changes: d.changes, flags: d.flags, error: d.error, seconds: d.seconds, thought: d.thought });
+            } catch (err) {
+                turns.pop();
+                input.value = says;
+                toast(err.message, true);
+            } finally {
+                busyNow = false;
+                sendButton.disabled = false;
+                drawLog();
+                input.focus();
+            }
+        }
+
+        close = overlay(h('div', { class: 'modal talk' },
+            h('div', { class: 'spread' }, h('h2', null, 'Sweet Talk', h('span', { class: 't-plain' }, `the review chat · ${r.rel}`)),
+                h('button', { class: 'quiet small', onclick: () => close() }, 'Close')),
+            h('div', { class: 'talk-top' },
+                h('img', { src: thumbUrl(r.id), alt: r.rel, onclick: () => viewImage(r.id, r.rel) }),
+                h('div', null, h('div', { class: 't-meta' }, 'The caption now'), h('p', { class: 'talk-caption' }, markFlags(r.text, r.flags)))),
+            log,
+            field('What is wrong', input, { help: 'The model changes only what your words call for. Ctrl+Enter sends. This chat is about this one image, and it is gone when you close it.' }),
+            h('div', { class: 'row' }, sendButton, thinking)), { center: true });
+        setTimeout(() => input.focus(), 0);
     }
 
     function openImage(r) {

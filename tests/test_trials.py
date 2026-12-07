@@ -160,9 +160,9 @@ async def test_one_request_writes_the_caption(settings, dataset):
     finally:
         await client.close()
     assert one["error"] == "" and one["caption"].endswith("The owner's hint says: A red square.")
-    assert "listed 3 tags" in one["caption"] and one["shown"] == {"tags": 3, "hint": True}
+    assert "listed 3 tags" in one["caption"] and one["shown"] == {"tags": 3, "hint": True, "facts": False}
     assert seen and seen[-1].strip() == one["caption"]          # the words arrived as they were written
-    assert two["caption"] != one["caption"] and two["shown"] == {"tags": 3, "hint": False}
+    assert two["caption"] != one["caption"] and two["shown"] == {"tags": 3, "hint": False, "facts": False}
     body = one["request"]
     assert body["seed"] == 1 and body["temperature"] == 0.4 and body["stream"] is True
     assert body["chat_template_kwargs"] == {"enable_thinking": True} and one["thought"] is True

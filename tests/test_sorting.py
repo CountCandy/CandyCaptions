@@ -117,3 +117,65 @@ def test_sorting_table_routes(settings, folder):
         assert history[0]["old"] == "A girl from the old run."
     server.state.project = None
     server.state.factory = None
+
+
+# -- Sweet Talk (the review chat), as the owner approved it ---------------------------------------
+
+def test_sweet_talk_messages_hold_one_image_and_its_own_chat():
+    from candycaption import sweettalk
+
+    chat = sweettalk.messages("data:image/png;base64,AAAA", "A girl stands.", "1girl, legs", "Every image shows Yas.", "A mermaid.",
+                              [{"says": "she is a mermaid", "reply": "A mermaid floats."}], "her tail is blue")
+    assert [m["role"] for m in chat] == ["system", "user", "assistant", "user"]
+    assert chat[0]["content"].startswith("You correct one caption for an image")
+    first = chat[1]["content"][1]["text"]
+    assert first == ("Caption: A girl stands.\n\nTags: 1girl, legs\n\nFacts about every image in this dataset, from the owner: "
+                     "Every image shows Yas.\n\nNote from the owner: A mermaid.\n\nThe owner says: she is a mermaid")
+    assert chat[2]["content"] == "A mermaid floats." and chat[3]["content"] == "her tail is blue"
+    assert sweettalk.first_message("A girl.", "", "", "", "fix it") == "Caption: A girl.\n\nThe owner says: fix it"
+
+
+def test_sweet_talk_shows_which_sentences_changed():
+    from candycaption import sweettalk
+
+    old = "A girl sits on a rock. She has two legs. The sky is blue."
+    new = "A mermaid sits on a rock. Her blue tail curls under her. The sky is blue. Bubbles rise."
+    kinds = [(c["kind"], c.get("old"), c["new"] if "new" in c else None) for c in sweettalk.changes(old, new)]
+    assert kinds == [("changed", "A girl sits on a rock.", "A mermaid sits on a rock."),
+                     ("changed", "She has two legs.", "Her blue tail curls under her."),
+                     ("same", None, "The sky is blue."), ("added", None, "Bubbles rise.")]
+    assert sweettalk.tidy_reply('**Caption:** "A girl."') == "A girl."
+    assert sweettalk.tidy_reply('She says "hi" and "bye".') == 'She says "hi" and "bye".'
+
+
+def test_sweet_talk_route_answers_and_saves_only_when_used(settings, folder):
+    from candycaption import server
+    from candycaption.config import save_settings
+
+    save_settings({**settings, "sweet_talk_thinking": False})
+    server.state.project = None
+    with TestClient(server.app) as app:
+        app.post("/api/dataset/open", json={"path": str(folder)})
+        page = app.get("/api/sorting?order=name").json()
+        old = next(r for r in page["rows"] if r["rel"] == "old.png")
+        assert page["sweet_talk_thinking"] is False
+        first = app.post(f"/api/sweettalk/{old['id']}", json={"turns": [], "says": "replace girl with fox girl"}).json()
+        assert first["reply"] == "A fox girl from the old run." and first["error"] == ""
+        assert [c["kind"] for c in first["changes"]] == ["changed"] and first["thinking_asked"] is False
+        sent = first["request"]["messages"]
+        assert len(sent) == 2 and "The owner says: replace girl with fox girl" in sent[1]["content"][1]["text"]
+        assert (folder / "old_nl.txt").read_text(encoding="utf-8").strip() == "A girl from the old run."    # nothing saved yet
+        # A second reply goes on from the model's last caption, in the same chat.
+        second = app.post(f"/api/sweettalk/{old['id']}", json={"turns": [{"says": "replace girl with fox girl", "reply": first["reply"]}],
+                                                              "says": "replace old run with new run mock_label"}).json()
+        assert second["reply"] == "A fox girl from the new run mock_label." or second["reply"].startswith("A fox girl from the new run")
+        assert [m["role"] for m in second["request"]["messages"]] == ["system", "user", "assistant", "user"]
+        used = app.put(f"/api/sorting/{old['id']}/caption", json={"text": second["reply"], "from": "sweet talk"}).json()
+        assert used["text"] == second["reply"]
+        history = app.get(f"/api/sorting/{old['id']}/history").json()["history"]
+        assert history[0]["reason"] == "changed with Sweet Talk in the Sorting Table (Review)"
+        assert app.post(f"/api/sweettalk/{old['id']}", json={"turns": [], "says": "  "}).status_code == 409
+        none = next(r for r in app.get("/api/sorting").json()["rows"] if r["rel"] == "old.png")
+        assert none["id"] == old["id"]
+        assert app.put("/api/sweettalk/settings", json={"thinking": True}).json() == {"thinking": True}
+    server.state.project = None

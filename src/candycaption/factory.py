@@ -71,7 +71,7 @@ def image_input(project: Project, image: dict[str, Any]) -> tuple[str, str, str]
     now = split_tags(project.read_tags(image))
     record = image.get("tagcheck") or {}
     if record.get("check"):
-        stale = tagcheck.out_of_date(record, now, image.get("note") or "")
+        stale = tagcheck.out_of_date(record, now, image.get("note") or "", tagcheck.known_facts(project))
         if not stale:
             final = tagcheck.final_tags(record, tagcheck.first_tags(project), held)
             return ", ".join(tagcheck.for_model(final, held)), "reviewed", hint
@@ -90,6 +90,8 @@ def out_of_date(project: Project, image: dict[str, Any]) -> str:
         reasons.append("the tags changed")
     if hint != (record.get("hint") or ""):
         reasons.append("the hint changed")
+    if tagcheck.known_facts(project) != (record.get("facts") or ""):
+        reasons.append("the known facts changed")
     return " and ".join(reasons)
 
 
@@ -238,6 +240,7 @@ class CaptionRun:
         settings = model_settings(self.app)
         model = self.app.get("model") or ""
         recipe = self.recipe
+        facts = tagcheck.known_facts(project)
         client = self.client_factory(self.app)
         queue = list(enumerate(image_ids))
         trouble: list[BaseException] = []
@@ -263,11 +266,11 @@ class CaptionRun:
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
                 result = await write_caption(client, model, recipe, url, tags, hint, None, http_url=http_url,
                                              on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t),
-                                             limit=DEFAULT_LIMIT, settings=settings)
+                                             limit=DEFAULT_LIMIT, settings=settings, facts=facts)
                 record = {
                     "at": time.time(), "model": model, "settings": settings,
-                    "recipe": {k: recipe.get(k) for k in ("id", "name", "kind", "system", "request", "tags_line", "note_line", "thinking")},
-                    "tags": tags, "tags_from": tags_from, "hint": hint, "message": user_text(recipe, tags, hint),
+                    "recipe": {k: recipe.get(k) for k in ("id", "name", "kind", "system", "request", "tags_line", "facts_line", "note_line", "thinking")},
+                    "tags": tags, "tags_from": tags_from, "hint": hint, "facts": facts, "message": user_text(recipe, tags, hint, facts),
                     "thinking_asked": bool((recipe.get("thinking") or {}).get("caption")),
                     **{k: result.get(k) for k in ("caption", "thinking", "thought", "seconds", "words", "error", "request", "shown", "partial")},
                 }

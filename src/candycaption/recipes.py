@@ -38,7 +38,9 @@ SAMPLING_KEYS = ("temperature", "top_k", "top_p", "min_p", "repeat_penalty")
 # What recipes held before the model settings moved to Candy Shop (Connect). Dropped when a recipe is read.
 MOVED_KEYS = ("sampling", "max_tokens", "max_tokens_thinking", "long_side")
 # What an edit to a built-in recipe keeps. Its name and id stay as they came.
-EDITABLE = ("kind", "system", "request", "tags_line", "note_line", "thinking")
+EDITABLE = ("kind", "system", "request", "tags_line", "facts_line", "note_line", "thinking")
+# The line that carries the dataset's known facts (owner, 6 December). Recipes saved before it existed get it.
+FACTS_LINE = "Facts about every image in this dataset, from the owner: {facts}"
 # The Concept recipe's line for the owner to fill in, and the test that it was.
 CONCEPT_BLANK = "(write the concept here"
 BUILTIN_DEFAULTS = {"style": "style", "character": "character", "concept": "concept", "tags": "prompt-c"}
@@ -51,7 +53,8 @@ def _prompt(name: str) -> str:
 def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str, thinking: bool = True) -> dict[str, Any]:
     return {"id": recipe_id, "name": name, "step": "caption", "kind": kind, "builtin": True, "locked": False, "about": about,
             "system": _prompt(prompt_file), "request": "Write the caption for this image.",
-            "tags_line": "Tags: {tags}", "note_line": "Note from the owner: {note}", "thinking": {"caption": thinking}}
+            "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE, "note_line": "Note from the owner: {note}",
+            "thinking": {"caption": thinking}}
 
 
 def builtin_recipes() -> list[dict[str, Any]]:
@@ -59,7 +62,7 @@ def builtin_recipes() -> list[dict[str, Any]]:
         {"id": "prompt-c", "name": "Prompt C (tag check)", "step": "tags", "kind": "", "builtin": True, "locked": False,
          "about": "The decided tag check (design doc 4, section 10.1): four lines, KEEP, REMOVE, ADD and UNSURE. "
                   "Label Maker (Tags) reads those four lines, so a changed prompt still has to ask for them.",
-         "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}",
+         "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE,
          "note_line": "Note from the owner: {note}", "thinking": {}},
         _caption("style", "Style", "style",
                  "Writing prompt v2 for a style LoRA: the style item is left out, and a rule from the old Style prefill "
@@ -79,6 +82,7 @@ def builtin_recipes() -> list[dict[str, Any]]:
          "request": "Please describe this image in full detail, explaining the style, the subject, and what the "
                     "subject is doing and wearing.",
          "tags_line": "The image is associated with the following tags: {tags}",
+         "facts_line": "",              # the bar as it was run by hand: no known facts
          "note_line": "Note from the owner: {note}",
          "thinking": {"caption": False}},
     ]
@@ -109,7 +113,8 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(base)
     out.setdefault("step", "caption")
     out.setdefault("kind", "")
-    for key in ("name", "system", "request", "tags_line", "note_line"):
+    out.setdefault("facts_line", FACTS_LINE)
+    for key in ("name", "system", "request", "tags_line", "facts_line", "note_line"):
         if key in data:
             out[key] = str(data[key] or "").replace("\r\n", "\n").strip()
     if not out["name"]:
@@ -130,6 +135,8 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
             raise RecipeError("The request cannot be empty. It is the message sent with the image.")
     if out.get("tags_line") and "{tags}" not in out["tags_line"]:
         raise RecipeError("The tags line needs {tags} where the tag list goes. Leave the line empty to send no tags.")
+    if out.get("facts_line") and "{facts}" not in out["facts_line"]:
+        raise RecipeError("The known facts line needs {facts} where the facts go. Leave the line empty to send no known facts.")
     if out.get("note_line") and "{note}" not in out["note_line"]:
         raise RecipeError("The hint line needs {note} where the hint goes. Leave the line empty to send no hint.")
     for key in MOVED_KEYS:
@@ -174,6 +181,7 @@ def load_recipes() -> list[dict[str, Any]]:
         recipe = {k: v for k, v in saved.items() if k not in MOVED_KEYS}
         recipe.setdefault("step", "caption")
         recipe.setdefault("kind", "")
+        recipe.setdefault("facts_line", FACTS_LINE)
         out.append(dict(recipe, builtin=False, locked=False))
     picked = {key: default_id(key, out) for key in BUILTIN_DEFAULTS}
     for recipe in out:
@@ -271,25 +279,32 @@ def split_tags(text: str) -> list[str]:
     return [t.strip() for t in (text or "").replace("\n", ",").split(",") if t.strip()]
 
 
-def user_text(recipe: dict[str, Any], tags: str = "", note: str = "") -> str:
-    """The message that goes with the image: the request (a tag check has none), then the tags and the hint
-    when there are any."""
+def tidy(text: str) -> str:
+    """A hint or the known facts as one line, spaces tidied."""
+    return " ".join((text or "").split())
+
+
+def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str = "") -> str:
+    """The message that goes with the image: the request (a tag check has none), then the tags, the dataset's
+    known facts and the image's hint, each when there is one."""
     parts = [recipe["request"]] if recipe.get("request") else []
     listed = ", ".join(split_tags(tags))
     if listed and recipe.get("tags_line"):
         parts.append(recipe["tags_line"].replace("{tags}", listed))
+    if tidy(facts) and recipe.get("facts_line"):
+        parts.append(recipe["facts_line"].replace("{facts}", tidy(facts)))
     if note.strip() and recipe.get("note_line"):
         parts.append(recipe["note_line"].replace("{note}", " ".join(note.split())))
     return "\n\n".join(parts)
 
 
 def caption_messages(recipe: dict[str, Any], image_url: str, tags: str = "", note: str = "",
-                     http_url: str | None = None) -> list[dict[str, Any]]:
+                     http_url: str | None = None, facts: str = "") -> list[dict[str, Any]]:
     """One request, one image: the system prompt, then the image followed by the message."""
     messages: list[dict[str, Any]] = []
     if recipe.get("system"):
         messages.append({"role": "system", "content": recipe["system"]})
-    messages.append({"role": "user", "content": [image_part(image_url, http_url), text_part(user_text(recipe, tags, note))]})
+    messages.append({"role": "user", "content": [image_part(image_url, http_url), text_part(user_text(recipe, tags, note, facts))]})
     return messages
 
 

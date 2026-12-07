@@ -41,7 +41,7 @@ from . import tagger
 from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
-from . import factory, recipes, sorting, tagcheck, trials
+from . import factory, recipes, sorting, sweettalk, tagcheck, trials
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -1545,6 +1545,7 @@ async def sorting_error(_: Request, exc: sorting.SortingError):
 def sorting_payload(order: str = "look") -> dict[str, Any]:
     table = sorting.rows(project(), banned_words(), "name" if order == "name" else "look")
     return {"rows": table, "counts": sorting.counts(table), "banned": banned_words(),
+            "sweet_talk_thinking": bool(load_settings().get("sweet_talk_thinking", False)), "model": load_settings().get("model") or "",
             "job": state.factory.status() if state.factory else {"state": "idle"}}
 
 
@@ -1564,8 +1565,30 @@ async def sorting_count():
 @app.put("/api/sorting/{image_id}/caption")
 async def sorting_caption(image_id: int, body: dict = Body(...)):
     """The owner's edit to a caption: into picture_nl.txt at once, the old text kept in history."""
-    await asyncio.to_thread(sorting.edit_caption, project(), image_id, str(body.get("text") or ""))
+    reason = "changed with Sweet Talk in the Sorting Table (Review)" if body.get("from") == "sweet talk" else "edited in the Sorting Table (Review)"
+    await asyncio.to_thread(sorting.edit_caption, project(), image_id, str(body.get("text") or ""), reason)
     return sorting.row(project(), image_or_404(image_id), banned_words())
+
+
+@app.exception_handler(sweettalk.SweetTalkError)
+async def sweet_talk_error(_: Request, exc: sweettalk.SweetTalkError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.post("/api/sweettalk/{image_id}")
+async def sweet_talk(image_id: int, body: dict = Body(...)):
+    """One turn of Sweet Talk: {turns: [{says, reply}], says}. The page keeps the chat; nothing is saved here."""
+    image_or_404(image_id)
+    turns = [{"says": str(t.get("says") or ""), "reply": str(t.get("reply") or "")} for t in body.get("turns") or [] if isinstance(t, dict)]
+    return await sweettalk.reply(project(), load_settings(), image_id, turns, str(body.get("says") or ""), banned_words(), state.base_url)
+
+
+@app.put("/api/sweettalk/settings")
+async def sweet_talk_settings(body: dict = Body(...)):
+    settings = load_settings()
+    settings["sweet_talk_thinking"] = bool(body.get("thinking"))
+    save_settings(settings)
+    return {"thinking": settings["sweet_talk_thinking"]}
 
 
 @app.post("/api/sorting/{image_id}/looked")
@@ -1713,7 +1736,7 @@ async def tags_notes(image_id: int, body: dict = Body(...)):
     record["notes"] = str(body.get("text") or "").replace("\r\n", "\n").strip()
     project().store.update_image(image_id, tagcheck=record)
     return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
-                         tagcheck.held_tags(project()))
+                         tagcheck.held_tags(project()), tagcheck.known_facts(project()))
 
 
 @app.post("/api/tags/{image_id}/hand")
@@ -1725,7 +1748,7 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
     record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""), tagcheck.held_tags(project()))
     project().store.update_image(image_id, tagcheck=record)
     return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
-                         tagcheck.held_tags(project()))
+                         tagcheck.held_tags(project()), tagcheck.known_facts(project()))
 
 
 @app.post("/api/tags/save")

@@ -71,6 +71,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "model_settings": dict(MODEL_DEFAULTS),
     "tag_thinking_check": True,
     "tag_thinking_notes": True,
+    # Sweet Talk (the review chat): thinking starts off, as the tag chat did better without it in run 7.
+    "sweet_talk_thinking": False,
     "tokenizer_path": "",
     "tokenizer_repo": "Qwen/Qwen3.5-27B",
     "token_limit": 512,

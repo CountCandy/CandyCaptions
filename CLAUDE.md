@@ -27,8 +27,10 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   exactly one image and sets `stream` explicitly.
   The one exception is `style.explain` ("How does it differ?"), which sends four images to compare.
 - A request holds only its own image's tags, hint and messages. Nothing from another image is ever sent.
-  Earlier messages are resent in one place only: the owner's correction of an image's tag check, which
-  continues that image's own tag-check chat (step 3).
+  Earlier messages are resent in two places only, each within one image's own chat: the owner's tag notes, which
+  continue that image's tag-check chat (step 3), and Sweet Talk (the review chat), which the page keeps while it is open.
+- The dataset's known facts (a hint for the whole set) go with every tag check and caption, through each recipe's
+  facts line. Changing them marks the tag checks and captions made before out of date.
 - Every step runs as a batch: one step over every image before the next step starts.
 - One request writes the caption, with the image in front of the model. The caption step returns only the caption,
   and the app does not rewrite it.

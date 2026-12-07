@@ -70,6 +70,11 @@ def first_tags(project: Project) -> list[str]:
     return tag_rules(project.store.settings())[0]
 
 
+def known_facts(project: Project) -> str:
+    """The dataset's known facts, as one line. Sent with every tag check and every caption."""
+    return tidy_hint(project.store.settings().get("known_facts") or "")
+
+
 def held_tags(project: Project) -> list[str]:
     """The tags the model is never shown: the dataset's trigger word (or words)."""
     return split_tags(project.store.settings().get("trigger") or "")
@@ -99,22 +104,22 @@ def tidy_hint(note: str) -> str:
 def recipe_part(recipe: dict[str, Any] | None) -> dict[str, Any]:
     """The parts of a tag-check recipe a check keeps with it, so its tag notes continue the same chat."""
     recipe = recipe or {"id": "prompt-c", "name": "Prompt C (tag check)", "system": PROMPT_C, "request": "",
-                        "tags_line": "Tags: {tags}", "note_line": "Note from the owner: {note}"}
-    return {key: recipe.get(key) or "" for key in ("id", "name", "system", "request", "tags_line", "note_line")}
+                        "tags_line": "Tags: {tags}", "facts_line": "", "note_line": "Note from the owner: {note}"}
+    return {key: recipe.get(key) or "" for key in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line")}
 
 
-def user_message(tags: list[str], hint: str, recipe: dict[str, Any] | None = None) -> str:
-    """The message sent with the image: the tags, then the hint when there is one."""
-    return user_text(recipe_part(recipe), _join(tags), tidy_hint(hint))
+def user_message(tags: list[str], hint: str, recipe: dict[str, Any] | None = None, facts: str = "") -> str:
+    """The message sent with the image: the tags, then the dataset's known facts and the hint, when there are any."""
+    return user_text(recipe_part(recipe), _join(tags), tidy_hint(hint), facts)
 
 
 def chat(image_url: str, tags: list[str], hint: str, reply: str | None = None, notes: str | None = None,
-         http_url: str | None = None, recipe: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+         http_url: str | None = None, recipe: dict[str, Any] | None = None, facts: str = "") -> list[dict[str, Any]]:
     """The tag-check chat for one image. With `notes`, it goes on after the model's first reply."""
     part = recipe_part(recipe)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": part["system"]},
-        {"role": "user", "content": [image_part(image_url, http_url), text_part(user_message(tags, hint, part))]},
+        {"role": "user", "content": [image_part(image_url, http_url), text_part(user_message(tags, hint, part, facts))]},
     ]
     if notes is not None:
         messages += [{"role": "assistant", "content": reply or ""}, {"role": "user", "content": notes.strip()}]
@@ -265,8 +270,9 @@ def hand_edit(record: dict[str, Any], action: str, tag: str, held: list[str] | t
     return {**record, "hand": hand}
 
 
-def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str) -> str:
-    """Why this image's check no longer matches its tag file or hint, or "" when it still does."""
+def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str, facts_now: str | None = None) -> str:
+    """Why this image's check no longer matches its tag file, hint or the dataset's known facts, or "" when it
+    still does. A check made before known facts existed counts as made with none."""
     reasons = []
     now = [same(t) for t in tags_now]
     # The tag file still holds what was checked, or the reviewed list you saved into it.
@@ -274,6 +280,8 @@ def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str) -> s
         reasons.append("the tag file changed")
     if tidy_hint(hint_now) != tidy_hint(record.get("hint") or ""):
         reasons.append("the hint changed")
+    if facts_now is not None and tidy_hint(facts_now) != tidy_hint(record.get("facts") or ""):
+        reasons.append("the known facts changed")
     return " and ".join(reasons)
 
 
@@ -289,7 +297,7 @@ def notes_state(record: dict[str, Any]) -> str:
 
 
 def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[str, ...] = (),
-         held: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+         held: list[str] | tuple[str, ...] = (), facts: str | None = None) -> dict[str, Any]:
     """One image laid out for the review: the four fields as they stand, what changed and why. Every list is in
     reading order (the first tags, then A to Z)."""
     record = image.get("tagcheck") or {}
@@ -357,7 +365,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
             "saved_at": (record.get("saved") or {}).get("at"),
             "failed": bool(check.get("error")) or not check_settled.get("whole", False),
             "notes_failed": bool(notes_round) and not round_ok(notes_round),
-            "stale": out_of_date(record, tags_now, image.get("note") or "")}
+            "stale": out_of_date(record, tags_now, image.get("note") or "", facts)}
 
 
 # -- one request -------------------------------------------------------------------------
@@ -365,7 +373,8 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
 async def ask(client: ModelClient, model: str, messages: list[dict[str, Any]], thinking: bool, *,
               settings: dict[str, Any] | None = None,
               on_text: Callable[[str], Awaitable[None]] | None = None,
-              on_think: Callable[[str], Awaitable[None]] | None = None, limit: float = LIMIT) -> dict[str, Any]:
+              on_think: Callable[[str], Awaitable[None]] | None = None, limit: float = LIMIT,
+              cut_off: str = "The reply was cut off at the token limit before the four lines were finished.") -> dict[str, Any]:
     """Send one tag request. Never raises for one image's trouble, except when the server itself is gone."""
     settings = model_settings({"model_settings": settings or {}})
     route, body = client.build(model, messages, sampling=sampling_for(settings, thinking, None),
@@ -402,7 +411,7 @@ async def ask(client: ModelClient, model: str, messages: list[dict[str, Any]], t
         if not out["reply"]:
             out["error"] = reply.why_empty() or "The model gave no answer."
         elif reply.cut_off:
-            out["error"] = "The reply was cut off at the token limit before the four lines were finished."
+            out["error"] = cut_off
     except Stuck as exc:
         out.update(error=str(exc), reasoning=seen["think"].strip(), thought=bool(seen["think"]), reply=seen["text"].strip())
     except TimeoutError:
@@ -481,7 +490,7 @@ class TagWorkJob:
             if not tags:
                 continue
             record = image.get("tagcheck") or {}
-            if scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or ""):
+            if scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or "", known_facts(project)):
                 todo.append(image)
         return todo
 
@@ -515,6 +524,7 @@ class TagWorkJob:
         _, never = tag_rules(store.settings())
         held = held_tags(project)
         recipe = recipe_part(tag_recipe(store.settings()))
+        facts = known_facts(project)
         model = self.app.get("model") or ""
         thinking = bool(self.app.get("tag_thinking_check" if self.kind == "check" else "tag_thinking_notes", True))
         settings = model_settings(self.app)
@@ -546,14 +556,14 @@ class TagWorkJob:
                     # The trigger word is held back: the model is sent the rest, and the trigger stays.
                     holding = [t for t in tags if same(t) in {same(h) for h in held}]
                     shown = for_model(tags, holding)
-                    sent = await ask(client, model, chat(url, shown, hint, http_url=http_url, recipe=recipe), thinking, settings=settings,
+                    sent = await ask(client, model, chat(url, shown, hint, http_url=http_url, recipe=recipe, facts=facts), thinking, settings=settings,
                                      on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t))
                     result = answer(shown, sent, never)
                     fresh = store.image(image_id) or image
                     earlier = fresh.get("tagcheck") or {}
                     # A new check replaces the old one. Your tag notes are kept, ready to send again; hand edits were
                     # made against the old answer, so they go.
-                    record = {"original": tags, "held": holding, "recipe": recipe, "hint": tidy_hint(hint), "check": result,
+                    record = {"original": tags, "held": holding, "recipe": recipe, "hint": tidy_hint(hint), "facts": facts, "check": result,
                               "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []}}
                 else:
                     record = dict(image.get("tagcheck") or {})
@@ -562,7 +572,8 @@ class TagWorkJob:
                     # The notes continue the check's own chat: the same prompt and the same list it was sent.
                     shown = for_model(record["original"], record.get("held") or [])
                     sent = await ask(client, model, chat(url, shown, record.get("hint") or "", check.get("reply") or "",
-                                                         notes, http_url=http_url, recipe=record.get("recipe")), thinking, settings=settings,
+                                                         notes, http_url=http_url, recipe=record.get("recipe"), facts=record.get("facts") or ""),
+                                     thinking, settings=settings,
                                      on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t))
                     result = answer(shown, {**sent, "notes": notes}, never)
                     fresh = (store.image(image_id) or image).get("tagcheck") or record
@@ -623,7 +634,7 @@ def save_tags(project: Project, image_ids: list[int] | None = None) -> dict[str,
         if not record.get("check") or (image_ids is not None and image["id"] not in image_ids):
             continue
         tags_now = split_tags(project.read_tags(image))
-        if out_of_date(record, tags_now, image.get("note") or ""):
+        if out_of_date(record, tags_now, image.get("note") or "", known_facts(project)):
             stale.append(image["rel"])
             continue
         final = final_tags(record, first, held)
@@ -694,11 +705,11 @@ def change_trigger(project: Project, new: str, files: bool) -> dict[str, Any]:
 # -- the export ------------------------------------------------------------------------------
 
 def review_rows(project: Project) -> list[dict[str, Any]]:
-    rows, first, held = [], first_tags(project), held_tags(project)
+    rows, first, held, facts = [], first_tags(project), held_tags(project), known_facts(project)
     for image in project.store.images():
         if (image.get("health") or {}).get("unreadable"):
             continue
-        rows.append(view(image, split_tags(project.read_tags(image)), first, held))
+        rows.append(view(image, split_tags(project.read_tags(image)), first, held, facts))
     rows.sort(key=lambda row: natural_key(row["rel"]))
     return rows
 
@@ -722,7 +733,8 @@ def export_json(project: Project, app_settings: dict[str, Any]) -> dict[str, Any
 
         part = recipe_part(record.get("recipe"))
         prompts.setdefault(part["name"], part["system"])
-        images.append({"rel": row["rel"], "hint": record.get("hint"), "prompt": part["name"], "original_tags": row["original"],
+        images.append({"rel": row["rel"], "hint": record.get("hint"), "known_facts": record.get("facts") or "",
+                       "prompt": part["name"], "original_tags": row["original"],
                        "held_back": row["held"], "tags_sent": for_model(row["original"], record.get("held") or []),
                        "tag_check": one(record.get("check")), "tag_notes": (record.get("notes_round") or {}).get("notes"),
                        "tag_notes_reply": one(record.get("notes_round")), "what_the_tag_notes_changed": row["changed_by_notes"],
@@ -750,6 +762,7 @@ def export_markdown(project: Project, app_settings: dict[str, Any]) -> str:
         lines += [f"## Prompt: {name}", "", "```text", system, "```", ""]
     for image in data["images"]:
         lines += [f"## {image['rel']}", "", f"- Prompt: {image['prompt']}", f"- Hint: {image['hint'] or '(none)'}",
+                  f"- Known facts sent: {image['known_facts'] or '(none)'}",
                   f"- Tags sent: {_join(image['tags_sent']) or '(none)'}"]
         if image["held_back"]:
             lines.append(f"- Held back (the trigger word): {_join(image['held_back'])}")

@@ -82,7 +82,9 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
     tags_from = body.get("tags", "files")
     if tags_from not in ("files", "reviewed"):
         raise TrialError("Tags come from the tag files or from the review in Label Maker (Tags).")
+    # The dataset's known facts go to every arm the same way, whatever the hints setting.
     return {"arms": arms, "hints": hints, "seeds": seeds, "limit": limit, "tags": tags_from,
+            "facts": tagcheck.known_facts(project),
             "image_ids": [image["id"] for image in images], "images": "pins" if body.get("images") == "pins" else "all"}
 
 
@@ -98,7 +100,7 @@ def image_tags(project: Project, image: dict[str, Any], source: str) -> tuple[st
     if source == "reviewed":
         record = image.get("tagcheck") or {}
         if record.get("check"):
-            stale = tagcheck.out_of_date(record, split_tags(project.read_tags(image)), image.get("note") or "")
+            stale = tagcheck.out_of_date(record, split_tags(project.read_tags(image)), image.get("note") or "", tagcheck.known_facts(project))
             final = tagcheck.final_tags(record, tagcheck.first_tags(project), held)
             return ", ".join(tagcheck.for_model(final, held)), "reviewed" + (f" (out of date: {stale})" if stale else "")
         return ", ".join(tagcheck.for_model(split_tags(project.read_tags(image)), held)), "tag file (not reviewed)"
@@ -237,12 +239,12 @@ class TrialJob:
                 result = await write_caption(
                     client, config["model"], arm, url, tags, note, seed, http_url=http_url,
                     on_text=lambda text: live("text", text), on_think=lambda text: live("thinking", text),
-                    limit=config["limit"], settings=settings)
+                    limit=config["limit"], settings=settings, facts=config.get("facts") or "")
             finally:
                 self.in_flight.pop(order, None)
             finished[order] = {"image_id": image_id, "rel": image["rel"], "arm": arm["id"], "seed": seed,
                                "hints": with_hints, "tags": ", ".join(split_tags(tags)), "tags_from": tags_from, "note": note.strip(),
-                               "message": user_text(arm, tags, note), **result}
+                               "message": user_text(arm, tags, note, config.get("facts") or ""), **result}
             self.done += 1
             self.failed += 1 if result["error"] else 0
             store.update_trial(self.trial_id, results=keep())
@@ -292,8 +294,9 @@ async def preview(project: Project, app_settings: dict[str, Any], image: dict[st
         settings = model_settings(app_settings)
         url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]),
                                       project.store.settings().get("background", "#ffffff"))
-        _, body = build_request(client, app_settings.get("model") or "", recipe, url, tags, note, seed, settings=settings)
-        return {"endpoint": "/v1/chat/completions", "body": redact(body), "message": user_text(recipe, tags, note),
+        facts = tagcheck.known_facts(project)
+        _, body = build_request(client, app_settings.get("model") or "", recipe, url, tags, note, seed, settings=settings, facts=facts)
+        return {"endpoint": "/v1/chat/completions", "body": redact(body), "message": user_text(recipe, tags, note, facts),
                 "thinking_control": client.caps.get("thinking_control")}
     finally:
         await client.close()
@@ -364,7 +367,8 @@ def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[
                 "given besides the image. Nothing was scored by the app.",
         # Tests run before the model settings moved to Candy Shop (Connect) kept them with each arm instead.
         "model_settings": config.get("model_settings"),
-        "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "note_line", "thinking",
+        "known_facts": config.get("facts") or "",
+        "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line", "thinking",
                                            "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
         "tags_from": config.get("tags", "files"),
         "code_checks": {"what": "Flags only; no caption was changed. Banned words (the dataset's Leave-Out Jars), hedges, "
@@ -393,6 +397,7 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
              f"- Seeds: {', '.join(str(s) for s in config['seeds'])}",
              f"- Hints: {config['hints']}",
              f"- Tags from: {'the review in Label Maker (Tags)' if config.get('tags') == 'reviewed' else 'the tag files'}",
+             f"- Known facts: {config.get('facts') or '(none)'}",
              f"- State: {trial['state']}",
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
@@ -409,6 +414,7 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
                     if "sampling" in arm else []),
                   f"- Request: {arm['request']}",
                   f"- Tags line: {arm.get('tags_line') or '(tags are not sent)'}",
+                  f"- Known facts line: {arm.get('facts_line') or '(known facts are not sent)'}",
                   f"- Hint line: {arm.get('note_line') or '(hints are not sent)'}", "",
                   "System prompt:", "", "```text", arm.get("system") or "(none)", "```", ""]
     lines += ["## The captions", ""]

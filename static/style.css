@@ -653,6 +653,16 @@ tr.taste-row-on td { background: var(--input-bg); }
 .sorting-more { margin-top: var(--s1); }
 .sorting-more > summary { cursor: pointer; }
 .sorting-actions { margin-top: var(--s2); flex-wrap: wrap; }
+/* Sweet Talk (the review chat) */
+.modal.talk { width: min(900px, 100%); }
+.talk-top { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: var(--s3); margin: var(--s3) 0; }
+.talk-top img { width: 96px; height: 96px; object-fit: cover; border-radius: var(--r-control); cursor: zoom-in; }
+.talk-caption { line-height: 1.6; margin: var(--s1) 0; }
+.talk-log { max-height: 46vh; overflow: auto; margin-bottom: var(--s3); }
+.talk-turn { border-top: 1px solid var(--line); padding: var(--s3) 0; }
+.talk-you { margin-bottom: var(--s2); }
+.talk-caption ins { text-decoration: none; background: color-mix(in srgb, var(--ok) 20%, transparent); border-bottom: 2px solid var(--ok); border-radius: 2px; padding: 0 1px; }
+.talk-caption del { color: var(--text-muted); }
 .jar-edit { border-top: 1px solid var(--line); padding: var(--s3) 0; }
 .jar-edit:last-child { padding-bottom: 0; }
 .jar-edit > summary { cursor: pointer; }

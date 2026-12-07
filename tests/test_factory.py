@@ -295,3 +295,30 @@ def test_save_and_export_routes(settings, folder):
         assert app.get("/api/factory/export?format=json").json()["images"][0]["caption_file"] == "holds this caption"
     server.state.project = None
     server.state.factory = None
+
+
+# -- known facts: a hint for the whole dataset (owner, 6 December) --------------------------------
+
+async def test_known_facts_go_with_the_tag_check_and_the_caption_and_mark_them_out_of_date(settings, folder):
+    project = open_project(folder)
+    project.store.save_settings({**project.store.settings(), "known_facts": "Every image shows Senko,\n a fox girl.",
+                                 "caption_recipe": "writing-v2"})
+    tag_job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+    tag_job.start("check", tag_job.check_todo("new"))
+    await tag_job.wait()
+    one = record(project, "a (1).png")
+    sent = project.store.image_by_rel("a (1).png")["tagcheck"]["check"]["request"]["messages"][1]["content"][1]["text"]
+    assert "Facts about every image in this dataset, from the owner: Every image shows Senko, a fox girl." in sent
+    await run(project, settings)
+    one = record(project, "a (1).png")
+    assert one["facts"] == "Every image shows Senko, a fox girl." and one["shown"]["facts"]
+    assert one["message"].split("\n\n")[2].startswith("Facts about every image")       # request, tags, facts, hint
+    # Changing the facts puts both steps out of date; nothing is redone by itself.
+    project.store.save_settings({**project.store.settings(), "known_facts": "Every image shows Senko."})
+    image = project.store.image_by_rel("a (1).png")
+    assert "the known facts changed" in factory.out_of_date(project, image)
+    assert "the known facts changed" in next(r for r in tagcheck.review_rows(project) if r["rel"] == "a (1).png")["stale"]
+    # The old baseline sends none, as it was run by hand; a recipe can drop the line to test without facts.
+    assert "Facts about" not in recipes.user_text(recipes.get_recipe("old-baseline"), "1girl", "", "Some fact.")
+    with pytest.raises(recipes.RecipeError, match=r"\{facts\}"):
+        recipes.save_recipe("writing-v2", {"facts_line": "Facts follow"})

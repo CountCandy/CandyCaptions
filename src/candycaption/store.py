@@ -45,6 +45,9 @@ DEFAULT_DATASET: dict[str, Any] = {
     "leave_out": {},
     # Label Maker (Tags): which tag-check recipe from Recipe Box (Prompts) the tag check uses. Empty: the default.
     "tag_recipe": "",
+    # Facts true of every image in the dataset, like a hint for the whole set. Sent with the tag check and the
+    # caption (owner, 6 December). Most use for a character or concept LoRA.
+    "known_facts": "",
     # Candy Factory (Run): which caption recipe the run uses. Empty: the default for the dataset's kind (prefill_id).
     "caption_recipe": "",
     # The captioner is told the tags were checked by a person and can be relied on.
