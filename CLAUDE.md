@@ -2,8 +2,9 @@
 
 ## Where the plan lives
 
-This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) builds the design in the project docs
-"Design doc 4" and "Build plan" (5 Dec 2026). Read those before changing anything.
+This branch family (`recomp`, `recomp-1-…`, `recomp-2-…`) holds the app described in the project doc
+"Design doc 5" (7 Dec 2026). Read it, and the latest handoff note, before changing anything. "Design doc 4" is
+the research record behind it: the hand tests, the prompts as tested and the answer keys.
 
 - All work goes on one branch, `recomp-taste-recipes` (pull request #9), as the owner asked on 6 December.
   Merge nothing unless the owner says so.
