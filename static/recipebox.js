@@ -221,7 +221,7 @@
         return h('details', { class: 'card', style: 'margin-top:24px' },
             h('summary', null, 'Word lists: the Leave-Out Jars\' tags and the tag map'),
             h('p', { class: 't-help', style: 'margin:12px 0 8px' },
-                '"leave_out" holds the tags of each Leave-Out Jar in Label Maker (Tags). "tag_map" says which tags are checked against which field, and "categories" which words count as different facts; the old Candy Factory (Run) uses those two.'),
+                '"leave_out" holds each Leave-Out Jar, edited above. "tag_map", "tag_groups" holds the tag groups a jar can take in, such as "style". The rest of "tag_map" and "categories" were for the first design and are no longer read.'),
             area,
             h('div', { class: 'card-foot' },
                 h('button', { onclick: (e) => act(e.target, async () => {
@@ -251,7 +251,7 @@
 
     App.tabs.recipes = {
         show: () => act(null, async () => {
-            await Promise.all([load(), App.wordlists ? null : App.loadPrefills(), api('/api/wordlists/jars').then((d) => { jars = d.jars; })]);
+            await Promise.all([load(), App.wordlists ? null : App.loadWordlists(), api('/api/wordlists/jars').then((d) => { jars = d.jars; })]);
             render();
         }),
         // Open one recipe, such as the tag check Label Maker (Tags) uses.

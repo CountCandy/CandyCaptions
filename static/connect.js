@@ -51,7 +51,7 @@
                 h('input', { type: 'password', value: s.api_key, placeholder: profile.api_key === 'required' ? 'sk-unsloth-…' : '', onchange: (e) => act(null, () => save({ api_key: e.target.value.trim() })) })),
             h('div', { class: 'grid2' },
                 h('div', { class: 'field' }, h('label', null, candy('Captioner', 'the model that describes each image')), modelSelect('model', 'choose a model…')),
-                h('div', { class: 'field' }, h('label', null, candy('Taste Tester', 'verifier model for field checks')), modelSelect('verifier_model', 'same as the captioner'))),
+                h('div', { class: 'field' }, h('label', null, candy('Taste Tester', 'second model for the Flavor Profile style check')), modelSelect('verifier_model', 'same as the captioner'))),
             h('p', { class: 'hint', style: 'margin:-4px 0 12px' }, 'The Taste Tester re-checks doubtful fields with short yes or no questions. A second model gives a real second opinion; left on "same as the captioner", the captioner checks its own work.'),
             h('div', { class: 'field' },
                 h('label', { for: 'requestsAtOnce', title: 'Used by the new steps: the tag check and tag notes in Label Maker (Tags), and Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
@@ -115,11 +115,11 @@
         };
         const modelCard = h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Model settings', h('span', { class: 't-plain' }, 'for every step of the new design'))),
-            h('p', { class: 't-help' }, 'Used by Label Maker (Tags) and Taste Test (Test bench); every run keeps a copy of the values it used.'),
+            h('p', { class: 't-help' }, 'Used by every model step: the tag check, Taste Test, Candy Factory and Sweet Talk. Each run keeps a copy of the values it used.'),
             h('div', { class: 'fields', style: '--cols: 4' }, MODEL_FIELDS.map(modelField)),
             !sent.includes('min_p') && ms.min_p != null ? notice('info', `${profile.name || 'This server'} is not sent Min P.`,
                 `To use Min P ${ms.min_p}, set it in the model's own settings there (in LM Studio: My Models, the gear next to the model, Inference).`) : null,
-            h('p', { class: 't-meta' }, 'Thinking is set in each recipe and in Label Maker (Tags). The old Candy Factory (Run) keeps its own settings.'));
+            h('p', { class: 't-meta' }, 'Thinking is set in each recipe, in Label Maker (Tags) and in Sweet Talk.'));
 
         const tokenizerStatus = h('span', { class: 'hint' }, 'checking…');
         api('/api/tokenizer').then((t) => {
@@ -149,19 +149,6 @@
             h('p', null, 'Now using: ', tokenizerStatus),
             h('p', { class: 'hint', style: 'margin-top:6px' }, 'The limit is the trainer\'s setting, not the model\'s. An approximate count is close enough to warn you; an exact one needs the tokenizer files, which are small and are not the model.'));
 
-        const w = s.score_weights;
-        const weight = (key, label) => h('div', { class: 'field' }, h('label', null, candy(FLAGS[key].candy, label)),
-            h('input', { type: 'number', step: 0.05, min: 0, max: 1, value: w[key], onchange: (e) => act(null, () => save({ score_weights: { ...App.settings.score_weights, [key]: Number(e.target.value) } })) }));
-        const advanced = h('details', { class: 'card' },
-            h('summary', null, 'Scoring: how the Sorting Table decides which captions to show first'),
-            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'Each caption gets a doubt score: the four signals below, each multiplied by its weight and added up. A higher weight pushes captions with that problem further up the Sorting Table. The two thresholds set how easily a word or a field gets flagged at all. The defaults are starting points; change them only if the table keeps showing you the wrong things.'),
-            h('div', { class: 'grid4' }, weight('uncertain', 'uncertain words'), weight('checks', 'field checks'), weight('tags', 'tag contradictions'), weight('template', 'template repetition')),
-            h('div', { class: 'grid2' },
-                h('div', { class: 'field' }, h('label', null, 'Flag a word when an alternative reaches', h('span', { class: 'plain' }, 'probability')),
-                    h('input', { type: 'number', step: 0.05, min: 0.01, max: 0.5, value: s.uncertain_min_alt, onchange: (e) => act(null, () => save({ uncertain_min_alt: Number(e.target.value) })) })),
-                h('div', { class: 'field' }, h('label', null, 'Flag a field when "yes" falls below', h('span', { class: 'plain' }, 'probability')),
-                    h('input', { type: 'number', step: 0.05, min: 0.05, max: 0.95, value: s.check_threshold, onchange: (e) => act(null, () => save({ check_threshold: Number(e.target.value) })) }))));
-
         const level = h('output', null, `${Math.round(soundVolume() * 100)}%`);
         const sounds = h('div', { class: 'card' },
             h('h2', null, candy('Gumdrop Bell', 'a sound when a taste test or a batch finishes')),
@@ -176,7 +163,7 @@
 
         const reference = h('p', { class: 't-meta' }, 'For whoever builds the screens: ',
             h('a', { href: '/styleguide', target: '_blank', rel: 'noopener' }, 'the style and layout reference'), ', every part drawn in both themes.');
-        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, modelCard, tokenizer, advanced, reference)));
+        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, modelCard, tokenizer, reference)));
     }
 
     App.tabs.connect = { show: render };

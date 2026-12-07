@@ -190,8 +190,7 @@
                     });
                     return h('div', { class: 'pantry-row' },
                         h('div', { class: 'thumb', title: 'Click to see the image at full size', onclick: open }, picture, unreadable ? null : pin),
-                        h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges),
-                            tagChanges(image.id, image.tagging, (reply) => { const t = reply.tagging; image.tagging = t && ((t.removed || []).length || (t.replaced || []).length || (t.added || []).length || t.refused) ? t : null; render(); })),
+                        h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges)),
                         hint, saved);
                 }
                 return h('div', { class: 'thumb', title: `${image.rel} · ${image.width}×${image.height}`, onclick: open },

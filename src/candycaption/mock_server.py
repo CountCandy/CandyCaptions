@@ -1,26 +1,19 @@
 """A small fake OpenAI-style model server, so tests and demos need no GPU.
 
-It cannot see images. It builds plausible fields from the tags in the request
-and a hash of the image, and it misbehaves on request: put one of these words
-in an image's tag file to trigger a failure for that image.
+It cannot see images (only whether one is black and white). It answers each of the app's prompts in a way that
+shows what the request held, and it misbehaves on request: put one of these words in an image's tag file or hint.
 
-    mock_bad_json    the field reply is broken JSON, every time
-    mock_flaky       broken JSON the first time, fine on the retry
-    mock_empty       an empty reply
-    mock_banned      the first caption uses banned words; the retry is clean
-    mock_error       HTTP 500
-    mock_unsure      the model wavers between red and orange clothing
-    mock_contradict  the hair color disagrees with the tagger
-    mock_doubt       the yes/no check will not confirm the Clothing field
+    In the tag check (Prompt C): mock_wrong is removed, mock_unsure is kept but doubted, mock_skip is left
+    unplaced, and mock_lines breaks the four lines. Tag notes understand "remove X", "add X" and "keep X".
+    In the caption step: mock_error is an HTTP 500, mock_loop repeats itself, mock_same ignores the seed.
+    In Sweet Talk: "replace A with B" is applied to the last caption; mock_label puts "Caption:" in front.
 
-Run it with ``candycaption mock`` and point the Candy Shop tab at
-http://localhost:1234/v1.
+Run it with ``candycaption mock`` and point the Candy Shop tab at http://localhost:1234/v1.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import re
@@ -30,19 +23,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-COLOURS = ["red", "blue", "green", "black", "white", "pink", "purple", "brown", "blonde", "silver"]
-OUTFITS = ["school uniform with a pleated skirt", "hooded jacket over a shirt", "long summer dress", "knitted sweater and jeans", "armored coat"]
-PLACES = ["a classroom with desks by the window", "a city street at a crossing", "a forest clearing with tall grass", "a plain white background", "a kitchen counter with shelves"]
-POSES = ["standing with one hand raised", "sitting on a bench holding a cup", "walking while looking over the shoulder", "leaning on a railing", "kneeling and reaching forward"]
-LIGHTS = ["soft daylight from the left", "warm sunset light", "cool overcast light", "bright indoor lighting", "night, lit by street lamps"]
-FACES = ["a small smile, looking at the viewer", "a neutral expression, looking away", "an open-mouthed laugh, eyes closed", "a frown, looking down"]
-CAMERAS = ["upper body, seen from the front", "full body, seen from slightly below", "close-up on the face", "full body, seen from behind"]
 TOKEN_RE = re.compile(r"\s*(?:[A-Za-z0-9]+|[^A-Za-z0-9\s])|\s+$")
-MARKERS = ["mock_bad_json", "mock_flaky", "mock_empty", "mock_banned", "mock_error", "mock_unsure", "mock_contradict", "mock_doubt"]
-
-
-def _pick(pool: list[str], seed: int, salt: int) -> str:
-    return pool[(seed >> salt) % len(pool)]
 
 
 def _texts_and_image(messages: list[dict[str, Any]]) -> tuple[str, str | None]:
@@ -61,38 +42,6 @@ def _texts_and_image(messages: list[dict[str, Any]]) -> tuple[str, str | None]:
             elif part.get("type") == "input_image":
                 image = image or part.get("image_url")
     return "\n".join(texts), image
-
-
-def make_fields(keys: list[str], tags: list[str], seed: int) -> tuple[dict[str, str], dict[str, tuple[str, float]]]:
-    """Fields for an image, plus {word: (alternative, probability)} the model 'wavered' on."""
-    def tag_color(suffix: str, salt: int) -> str:
-        for tag in tags:
-            if tag.endswith("_" + suffix) and tag[: -len(suffix) - 1] in COLOURS:
-                return tag[: -len(suffix) - 1]
-        return _pick(COLOURS, seed, salt)
-
-    hair, eyes = tag_color("hair", 3), tag_color("eyes", 5)
-    if "mock_contradict" in tags:
-        hair = next(c for c in COLOURS if c != hair and c not in ("blonde",))
-    count = "two girls" if "2girls" in tags else "one boy" if "1boy" in tags else "one girl"
-    cloth_color = "red" if "mock_unsure" in tags else _pick(COLOURS, seed, 7)
-    values = {
-        "quality": "finished piece" + (", small signature in the corner" if seed % 4 == 0 else ", no visible defects"),
-        "style": "digital illustration with clean line work and flat shading",
-        "camera": _pick(CAMERAS, seed, 2),
-        "subjects": count,
-        "appearance": f"long {hair} hair, {eyes} eyes",
-        "clothing": f"a {cloth_color} scarf and a {_pick(OUTFITS, seed, 9)}",
-        "expression": _pick(FACES, seed, 11),
-        "action": _pick(POSES, seed, 13),
-        "setting": _pick(PLACES, seed, 15) + (" MOCK_BANNED" if "mock_banned" in tags else ""),
-        "lighting": _pick(LIGHTS, seed, 17),
-        "text": "none",
-        "rating": "safe",
-    }
-    fields = {key: values.get(key, "none") for key in keys}
-    unsure = {"red": ("orange", 0.42)} if "mock_unsure" in tags else {}
-    return fields, unsure
 
 
 def tokenize(text: str, unsure: dict[str, tuple[str, float]] | None = None) -> list[dict[str, Any]]:
@@ -116,15 +65,13 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
     """`thinks` is the server-side setting; `thinking_switches` are the per-request fields this server obeys.
     Thinking costs `thinking_tokens` out of the request's token limit, as it does on a real server."""
     app = FastAPI(title="CandyCaption mock model server")
-    state: dict[str, Any] = {"flaky_seen": set(), "doubt": set(), "requests": []}
+    state: dict[str, Any] = {"requests": []}
     app.state.mock = state
 
     def answer(body: dict[str, Any], messages: list[dict[str, Any]], schema_name: str | None,
                schema: dict[str, Any] | None) -> tuple[int, str, dict[str, tuple[str, float]]]:
         text, image = _texts_and_image(messages)
         lower = text.lower()
-        seed = int(hashlib.sha1((image or text).encode("utf-8")).hexdigest()[:12], 16)
-        image_key = hashlib.sha1(image.encode("utf-8")).hexdigest() if image else None
 
         def is_gray(url: str | None) -> bool:
             """The one thing the mock can see: whether an image is black and white."""
@@ -142,10 +89,6 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             note = "monochrome pencil sketch with rough hatching" if is_gray(image) else "digital illustration with clean line work and flat shading"
             return 200, json.dumps({"style": note}), {}
 
-        if schema_name == "opening_suggestion":
-            return 200, json.dumps({"descriptors": ["Painterly", "soft shading.", "painterly"],
-                                    "tags": ["orange_hair", "made up style tag", "1girl"]}), {}
-
         if lower.startswith("you are given style notes"):
             return 200, "Digital illustration with clean line work and flat shading. Colors are saturated and evenly lit.", {}
 
@@ -155,73 +98,6 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
 
         if "how does the first image differ" in lower:
             return 200, "The first image is a monochrome pencil sketch, while the others are flat-colored digital illustrations.", {}
-
-        if schema_name == "caption_fields":
-            # The tags arrive sorted under field names, one "- Field: tag 97%, tag" line each.
-            tags = []
-            if re.search(r"^Tags (from a tagger|for this image)", text, re.M):
-                for line in re.findall(r"^- [^:\n]+: (.*)$", text, re.M):
-                    tags += [re.sub(r"\s+\d+%$", "", t.strip()).lower().replace(" ", "_") for t in line.split(",") if t.strip()]
-            if "mock_error" in tags:
-                return 500, "mock server error", {}
-            if "mock_empty" in tags:
-                return 200, "", {}
-            if "mock_bad_json" in tags or ("mock_flaky" in tags and image_key not in state["flaky_seen"]):
-                state["flaky_seen"].add(image_key)
-                return 200, '{"quality": "finished piece", "style": "digital', {}
-            if "mock_doubt" in tags:
-                state["doubt"].add(image_key)
-            fields, unsure = make_fields(list(schema["properties"]), tags, seed)
-            return 200, json.dumps(fields, ensure_ascii=False), unsure
-
-        if schema_name == "chat_fields":
-            current = json.loads(re.search(r"Current fields:\n(\{.*?\n\})", text, re.S).group(1))
-            # A chat turn is a plain message; the autopilot's single request carries its ask after the image.
-            last_user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
-            last = last_user if isinstance(last_user, str) else last_user[-1]["text"].split("Settle these doubts", 1)[-1]
-            # The autopilot's repair request: a color the tagger disagrees with is corrected, and a doubt the
-            # yes/no check raised about the clothing is settled by naming the garment plainly.
-            for old, noun, new in re.findall(r"says (\w+) (\w+), but the tagger says (\w+)_\2", last):
-                current = {k: re.sub(rf"\b{re.escape(old)}(?= {re.escape(noun)}\b)", new, v) for k, v in current.items()}
-            if "would not confirm it" in last and "clothing" in current and "mock stubborn" not in text.lower().replace("_", " "):
-                current["clothing"] = "a plain coat"
-            for new, old in re.findall(r"(\w+),? not (?:an? |the )?(\w+)", last):
-                current = {k: re.sub(rf"\b{re.escape(old)}\b", new, v) for k, v in current.items()}
-            for old, new in re.findall(r"(\w+) (?:is|are|should be) (?:an? |the )?(\w+)\s*(?:[.,]|$)", last):
-                current = {k: re.sub(rf"\b\w+(?= {re.escape(old)}\b)", new, v) for k, v in current.items()}
-            return 200, json.dumps(current, ensure_ascii=False), {}
-
-        if schema_name == "unsupported_sentences":
-            listed = re.findall(r"^(\d+)\. (.*)$", text, re.M)
-            # The mock "cannot see" anything said about the light.
-            return 200, json.dumps({"unsupported": [int(n) for n, s in listed if re.search(r"\b(light|lighting|lit|lamps?|sunlight)\b", s.lower())]}), {}
-
-        if schema_name == "fact_scores":
-            caption = re.search(r"Caption: (.*)", text).group(1).lower()
-            verdicts = []
-            for fact in re.findall(r"^\d+\. (.*)$", text, re.M):
-                words = [w for w in re.findall(r"[a-z0-9]+", fact.lower()) if len(w) > 2]
-                if all(w in caption for w in words):
-                    verdicts.append("captured")
-                elif any(w in caption for w in words):
-                    verdicts.append("wrong")
-                else:
-                    verdicts.append("missing")
-            return 200, json.dumps({"verdicts": verdicts}), {}
-
-        if schema_name == "tag_check":
-            # mock_wrong is struck, mock_red becomes orange hair, and mock_wipe strikes everything.
-            listed = [t.strip() for t in re.search(r"Tags to check: (.*)", text).group(1).split(",") if t.strip()]
-            if "mock_wipe" in listed:
-                return 200, json.dumps({"remove": listed, "replace": []}), {}
-            return 200, json.dumps({
-                "remove": [t for t in listed if t in ("mock_wrong", "mock_made_up")],
-                "replace": [{"from": t, "to": "orange hair" if t == "mock_red" else "not a real tag at all here"}
-                            for t in listed if t in ("mock_red", "mock_made_up_swap")],
-            }), {}
-
-        if schema_name:
-            return 200, json.dumps({"answer": "ok"}), {}
 
         if lower.startswith("you correct one caption"):
             # Sweet Talk: "replace A with B" is done to the last caption, anything else changes nothing.
@@ -263,34 +139,8 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             line = lambda items: ", ".join(items) if items else "none"      # noqa: E731
             return 200, f"KEEP: {line(keep)}\nREMOVE: {line(remove)}\nADD: {line(add)}\nUNSURE: {line(unsure)}", {}
 
-        if lower.startswith("you are shown one part of a larger image"):
-            return 200, "a tiny brass key; one girl", {}
-
-        if lower.startswith("you answer one question about one image"):
-            # A tag named "faint thing" is really there; anything with "mock_shaky" in it is not.
-            there = "faint thing" in lower and "mock_shaky" not in lower
-            return 200, "yes" if there else "no", {"__yes__": ("", 0.95 if there else 0.05)}
-
-        if "answer yes or no" in lower:
-            # The doubt is about what the field first said. Once it has been rewritten, the answer is yes.
-            doubted = image_key in state["doubt"] and "field: clothing" in lower and "claim: a plain coat" not in lower
-            return 200, "no" if doubted else "yes", {"__yes__": ("", 0.2 if doubted else 0.97)}
-
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
-
-        if "notes:" in lower:
-            notes = text.split("Notes:", 1)[1]
-            # Like a model that follows the note, leave out a "defects only" note that reports none.
-            lines = [line for line in notes.strip().splitlines()
-                     if ": " in line and not ("defects only" in line and "no visible defects" in line)]
-            values = [line.split(": ", 1)[1].strip().rstrip(".") for line in lines]
-            banned = "MOCK_BANNED" in notes and "Rewrite without" not in text
-            sentence = ". ".join(v[0].upper() + v[1:] for v in values if v) + "."
-            sentence = sentence.replace(" MOCK_BANNED", "")
-            if banned:
-                sentence = "This image shows a tasteful masterpiece. " + sentence
-            return 200, sentence, {}
 
         if "write the caption for this image" in lower or "please describe this image in full detail" in lower:
             # The new caption step: one paragraph, different for each seed, that shows what the request held.

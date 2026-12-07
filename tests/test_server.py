@@ -11,7 +11,7 @@ from conftest import make_image
 async def api(settings, dataset):
     save_settings(settings)
     server.state.project = None
-    server.state.runner = None
+    server.state.factory = None
     transport = httpx.ASGITransport(app=server.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://app") as client:
         opened = await client.post("/api/dataset/open", json={"path": str(dataset)})
@@ -21,10 +21,14 @@ async def api(settings, dataset):
         server.state.project.store.close()
 
 
-async def run_batch(api, **body):
-    assert (await api.post("/api/run/start", json=body)).status_code == 200
-    await server.state.runner.wait()
-    return (await api.get("/api/run")).json()
+async def run_batch(api, save=True, **body):
+    """Candy Factory: write the captions, then save them to the files."""
+    await api.put("/api/factory/settings", json={"recipe": "writing-v2"})
+    assert (await api.post("/api/factory/start", json=body)).status_code == 200
+    await server.state.factory.wait()
+    if save:
+        assert (await api.post("/api/factory/save", json={})).status_code == 200
+    return (await api.get("/api/factory/status")).json()["job"]
 
 
 async def test_connect_test_stores_what_the_server_supports(api):
@@ -36,128 +40,11 @@ async def test_connect_test_stores_what_the_server_supports(api):
     assert changed["caps"]["tested"] is False
 
 
-async def test_run_then_review_worst_first(api, dataset):
-    status = await run_batch(api)
-    assert status["state"] == "done" and status["done"] == 3
-    rows = (await api.get("/api/review", params={"sort": "score"})).json()["rows"]
-    assert [r["rel"] for r in rows][-1] == "plain.png" and rows[0]["score"] >= rows[1]["score"] > 0
-    assert [r["rel"] for r in (await api.get("/api/review")).json()["rows"]] == ["clash.png", "plain.png", "unsure.png"]
-    only_tags = (await api.get("/api/review", params={"q": "signal:tags"})).json()["rows"]
-    assert [r["rel"] for r in only_tags] == ["clash.png"]
-    assert (await api.get("/api/review", params={"q": "signal:bogus"})).status_code == 422
-
-    detail = (await api.get(f"/api/review/{only_tags[0]['id']}")).json()
-    assert detail["reasons"][0]["field_name"] == "Appearance" and detail["snapshot"]["prefill"] == "Style"
-
-    # Approve removes it from the queue.
-    await api.post(f"/api/review/{detail['id']}/approve", json={})
-    assert "clash.png" not in [r["rel"] for r in (await api.get("/api/review")).json()["rows"]]
-    assert "clash.png" in [r["rel"] for r in (await api.get("/api/review", params={"q": "reviewed:yes"})).json()["rows"]]
-
-
-async def test_edits_save_immediately_and_keep_history(api, dataset):
-    await run_batch(api)
-    row = (await api.get("/api/review", params={"q": "file:clash"})).json()["rows"][0]
-    old = (dataset / "clash_nl.txt").read_text().strip()
-
-    edited = (await api.put(f"/api/review/{row['id']}/caption", json={"text": "Two girls   sit together."})).json()
-    assert (dataset / "clash_nl.txt").read_text() == "Two girls sit together.\n"
-    assert edited["history"][0]["old"] == old
-
-    # Fixing the tag clears the contradiction.
-    fixed = (await api.put(f"/api/review/{row['id']}/tags", json={"text": "2girls, blue_hair"})).json()
-    assert (dataset / "clash.txt").read_text().strip() == "2girls, blue_hair"
-    assert not [r for r in fixed["reasons"] if r["signal"] == "tags"]
-
-    # Editing a field recomposes the description.
-    recomposed = (await api.put(f"/api/review/{row['id']}/fields", json={"fields": {"setting": "a rooftop at night"}})).json()
-    assert "rooftop at night" in recomposed["caption"].lower()
-    assert "rooftop" in (dataset / "clash_nl.txt").read_text().lower()
-
-
-async def test_review_chat_accept_and_promote_to_rule(api, dataset):
-    await run_batch(api)
-    row = (await api.get("/api/review", params={"q": "file:unsure"})).json()["rows"][0]
-    before = (dataset / "unsure_nl.txt").read_text()
-    proposal = (await api.post(f"/api/review/{row['id']}/chat", json={"messages": [{"role": "user", "content": "The scarf is orange, not red."}]})).json()
-    assert "orange scarf" in proposal["fields"]["clothing"] and "orange scarf" in proposal["caption"].lower()
-    assert (dataset / "unsure_nl.txt").read_text() == before        # nothing is saved until you accept
-
-    accepted = (await api.post(f"/api/review/{row['id']}/chat/accept", json=proposal)).json()
-    assert "orange scarf" in (dataset / "unsure_nl.txt").read_text().lower()
-    assert accepted["signals"]["checks"]["available"] and "clothing" in accepted["signals"]["checks"]["values"]
-    assert not [r for r in accepted["reasons"] if r["signal"] == "uncertain"]   # the wavering word is gone
-
-    rule = "Scarves in this set are orange, never red."
-    promoted = (await api.post("/api/rules/promote", json={"line": rule})).json()
-    assert rule in promoted["settings"]["extra_instructions"]
-    matches = (await api.post("/api/rules/matches", json={"word": "scarf"})).json()["matches"]
-    assert len(matches) == 3
-    status = await run_batch(api, image_ids=[m["id"] for m in matches])
-    assert status["done"] == 3
-    assert rule in server.state.project.store.snapshot(status["run_id"])["extra_instructions"]
-
-
-async def test_regenerate_one_image_with_extra_instructions(api, dataset, mock_url):
-    make_image(dataset / "flaky.png", (3, 3, 3), tags="mock_bad_json")
-    await api.post("/api/dataset/rescan")
-    status = await run_batch(api)
-    assert status["failed"] == 1
-    failed = (await api.get("/api/review", params={"q": "status:failed"})).json()["rows"][0]
-    assert (await api.post(f"/api/review/{failed['id']}/regenerate", json={})).status_code == 422
-    (dataset / "flaky.txt").write_text("1girl")
-    again = (await api.post(f"/api/review/{failed['id']}/regenerate", json={"extra": "Mention the hat."})).json()
-    assert again["status"] == "done" and again["caption"]
-    requests = [r["body"] for r in mock_url[1].state.mock["requests"]]
-    look = [b for b in requests if "caption_fields" in str(b.get("response_format"))][-1]
-    compose = [b for b in requests if "Notes:" in str(b["messages"][-1]["content"])][-1]
-    # What you say about one image reaches both steps as a known fact, and is kept with the image.
-    assert "Known facts about this image" in look["messages"][1]["content"][0]["text"]
-    assert "Mention the hat." in look["messages"][1]["content"][0]["text"]
-    assert "Mention the hat." in compose["messages"][0]["content"]
-    assert again["note"] == "Mention the hat."
-    mock_url[1].state.mock["requests"].clear()
-    await run_batch(api, image_ids=[failed["id"]])
-    assert "Mention the hat." in str(mock_url[1].state.mock["requests"][0]["body"])      # used again on a later run
-
-
-async def test_prefill_variants_reset_and_sharing(api):
-    made = (await api.post("/api/prefills/character/duplicate", json={"name": "Character, chibi"})).json()
-    assert made["id"] == "character-chibi"
-    variant = next(p for p in made["prefills"] if p["id"] == made["id"])
-    variant["fields"][0]["key"] = "Bad Key"
-    assert (await api.put(f"/api/prefills/{made['id']}", json=variant)).status_code == 422
-
-    style = next(p for p in made["prefills"] if p["id"] == "style")
-    style["banned_words"].append("sparkly")
-    await api.put("/api/prefills/style", json=style)
-    exported = (await api.get("/api/share/export")).json()
-    assert "sparkly" in next(p for p in exported["prefills"] if p["id"] == "style")["banned_words"]
-    style["max_words"] = 160
-    await api.put("/api/prefills/style", json=style)
-    reset = (await api.post("/api/prefills/style/reset")).json()["prefills"]
-    assert "sparkly" not in next(p for p in reset if p["id"] == "style")["banned_words"]
-    assert next(p for p in reset if p["id"] == "style")["max_words"] == 160      # a reset keeps the word range you chose
-    imported = (await api.post("/api/share/import", json=exported)).json()["prefills"]
-    assert "sparkly" in next(p for p in imported if p["id"] == "style")["banned_words"]
-    assert (await api.delete("/api/prefills/style")).status_code == 409
-    assert (await api.delete(f"/api/prefills/{made['id']}")).status_code == 200
-
-
 async def test_plain_errors_without_a_dataset_or_model(api):
     server.state.project = None
-    response = await api.get("/api/review")
+    response = await api.get("/api/sorting")
     assert response.status_code == 409 and "Point me at a folder" in response.json()["detail"]
     assert (await api.post("/api/dataset/open", json={"path": "/no/such/folder"})).status_code == 404
-
-
-async def test_review_trusts_a_description_on_disk_over_a_stale_failure(api, dataset):
-    await run_batch(api)
-    image = server.state.project.store.image_by_rel("plain.png")
-    server.state.project.store.update_image(image["id"], status="failed", error="The model returned an empty caption.")
-    data = (await api.get("/api/review")).json()
-    assert data["totals"]["failed"] == 0 and len(data["rows"]) == 3
-    assert server.state.project.store.image(image["id"])["status"] == "done"
 
 
 async def test_folder_picker_opens_at_the_start_folder(api, dataset):
@@ -178,16 +65,15 @@ async def test_lists_sort_by_name_in_natural_order(api, dataset):
     names = [i["rel"] for i in (await api.get("/api/dataset")).json()["images"]]
     assert [n for n in names if n.startswith("ta")] == ["ta (2).png", "ta (10).png", "ta (16).png"]
     await run_batch(api)
-    by_name = [r["rel"] for r in (await api.get("/api/review")).json()["rows"]]
+    by_name = [r["rel"] for r in (await api.get("/api/sorting", params={"order": "name"})).json()["rows"]]
     assert by_name == ["clash.png", "plain.png", "ta (2).png", "ta (10).png", "ta (16).png", "unsure.png"]
-    by_score = (await api.get("/api/review", params={"sort": "score"})).json()["rows"]
-    assert [r["score"] for r in by_score] == sorted((r["score"] for r in by_score), reverse=True)
 
 
 async def test_an_image_replaced_under_the_same_name_starts_fresh(api, dataset, tmp_path):
     await run_batch(api)
     store = server.state.project.store
     old = store.image_by_rel("plain.png")
+    assert old["captionrun"]
     await api.post("/api/test/pin", json={"id": old["id"], "pinned": True})
     old_caption = (dataset / "plain_nl.txt").read_text()
     old_thumb = await api.get(f"/api/image/{old['id']}")
@@ -196,19 +82,18 @@ async def test_an_image_replaced_under_the_same_name_starts_fresh(api, dataset, 
     make_image(dataset / "plain.png", (10, 200, 240), size=(700, 1100))        # a new picture, same name
     data = (await api.post("/api/dataset/rescan")).json()
     fresh = store.image_by_rel("plain.png")
-    assert fresh["id"] == old["id"] and fresh["fields"] is None and fresh["status"] == "pending" and not fresh["note"]
+    assert fresh["id"] == old["id"] and not fresh["note"] and not fresh["captionrun"] and not fresh["tagcheck"]
     assert (fresh["width"], fresh["height"]) == (700, 1100) and old["id"] not in store.testset()
     badge = next(i for i in data["images"] if i["rel"] == "plain.png")["health"]
     assert "stale_caption" in [b["check"] for b in badge]
     new_thumb = await api.get(f"/api/image/{old['id']}", headers={"If-None-Match": old_thumb.headers["etag"]})
     assert new_thumb.status_code == 200 and new_thumb.content != old_thumb.content      # the browser gets the new picture
 
-    # The next run rewrites the old description even with Overwrite off, and keeps the old one in history.
+    # Candy Factory writes it again (it has no caption from the run now), and saving keeps the old one in history.
+    await api.put(f"/api/image/{old['id']}/note", json={"text": "A blue picture."})
     status = await run_batch(api)
-    assert status["done"] == 1 and status["skipped"] == 2
-    assert (dataset / "plain_nl.txt").read_text() != old_caption
+    assert status["done"] == 1
     assert store.history(old["id"])[0]["old"] == old_caption.strip()
-    assert store.image(old["id"])["status"] == "done" and store.image(old["id"])["fields"]
     after = (await api.get("/api/dataset")).json()
     assert "stale_caption" not in [b["check"] for i in after["images"] if i["rel"] == "plain.png" for b in i["health"]]
 
@@ -272,29 +157,14 @@ async def test_the_page_always_loads_its_current_scripts(api):
     assert order == sorted(order)
 
 
-async def test_a_batch_names_its_models(api, dataset):
-    status = await run_batch(api)
-    assert status["model"] == "mock-captioner" and status["verifier_model"] == "mock-captioner"
-
-
-async def test_review_can_filter_by_health_badge(api, dataset):
-    from PIL import Image
-
-    Image.new("RGBA", (900, 900), (0, 0, 0, 0)).save(dataset / "see_through.png")
-    (dataset / "see_through.txt").write_text("1girl")
-    await api.post("/api/dataset/rescan")
-    await run_batch(api)
-    rows = (await api.get("/api/review", params={"q": "health:transparency"})).json()["rows"]
-    assert [r["rel"] for r in rows] == ["see_through.png"]
-    assert len((await api.get("/api/review", params={"q": "NOT health:transparency"})).json()["rows"]) == 3
-
-
 async def test_hint_with_braces_and_quotes_is_sent_as_written(api, dataset, mock_url):
     images = (await api.get("/api/dataset")).json()["images"]
     hint = 'The sign reads "{OPEN}" and 100% of it is {visible}.'
     await api.put(f"/api/image/{images[0]['id']}/note", json={"text": hint})
     requests = mock_url[1].state.mock["requests"]
     requests.clear()
-    status = await run_batch(api, image_ids=[images[0]["id"]])
+    status = await run_batch(api, save=False, ids=[images[0]["id"]])
     assert status["done"] == 1 and status["failed"] == 0
-    assert hint in requests[0]["body"]["messages"][1]["content"][0]["text"]
+    assert hint in requests[0]["body"]["messages"][1]["content"][1]["text"]
+
+

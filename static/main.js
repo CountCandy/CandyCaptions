@@ -13,8 +13,8 @@
     $('#datasetPill').addEventListener('click', () => showTab('dataset'));
 
     try {
-        const [settings, , dataset] = await Promise.all([api('/api/settings'), App.loadPrefills(), api('/api/dataset')]);
-        Object.assign(App, { settings: settings.settings, backends: settings.backends, caps: settings.caps, defaultSampling: settings.default_sampling, dataset });
+        const [settings, dataset] = await Promise.all([api('/api/settings'), api('/api/dataset')]);
+        Object.assign(App, { settings: settings.settings, backends: settings.backends, caps: settings.caps, dataset });
     } catch (err) {
         toast(err.message, true);
         return;

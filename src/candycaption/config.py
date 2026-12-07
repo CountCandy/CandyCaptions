@@ -53,12 +53,12 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "long_side": 1536,             # the picture is scaled so its longer side is this many pixels
 }
 
-# Score weights are a starting point (design doc, open question "Score weights").
 DEFAULT_SETTINGS: dict[str, Any] = {
     "backend": "lmstudio",
     "base_url": "http://localhost:1234/v1",
     "api_key": "",
     "model": "",
+    # The Taste Tester: a second model for the Flavor Profile style check's yes-or-no questions. Empty: the model above.
     "verifier_model": "",
     # What the connected server was seen to support. Filled by Test connection.
     "caps": {},
@@ -82,10 +82,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tagger_general": 0.35,
     "tagger_character": 0.85,
     "tagger_device": "auto",      # auto: the graphics card when it works, otherwise the CPU. cpu: always the CPU.
-    "score_weights": {"uncertain": 0.3, "checks": 0.4, "tags": 0.2, "template": 0.1},
-    "settings_version": 2,
-    "uncertain_min_alt": 0.25,
-    "check_threshold": 0.6,
     "recent": [],
     # Where the folder picker opens, so it does not start from the drive list every time.
     "start_folder": "",
@@ -100,11 +96,6 @@ def load_settings() -> dict[str, Any]:
             settings[key].update(value)
         else:
             settings[key] = value
-    if saved and saved.get("settings_version", 1) < 2:
-        # The first default flagged a word when an alternative reached 15%, which flagged too much.
-        if settings.get("uncertain_min_alt") == 0.15:
-            settings["uncertain_min_alt"] = 0.25
-        settings["settings_version"] = 2
     return settings
 
 

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from candycaption import factory, recipes, sorting
 
 from conftest import make_image
-from test_factory import open_project, run
+from test_factory import open_project
 
 
 @pytest.fixture

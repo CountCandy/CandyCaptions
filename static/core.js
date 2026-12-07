@@ -109,9 +109,9 @@ Element.prototype.replaceChildren = function (...children) {
 const candy = (name, plain) => [name, h('span', { class: 'plain' }, plain)];
 
 const App = {
-    settings: null, backends: {}, caps: {}, defaultSampling: {},
+    settings: null, backends: {}, caps: {},
     dataset: { open: false, recent: [] },
-    prefills: [], presets: [], wordlists: null,
+    wordlists: null,
     run: null, tab: null, tabs: {},
 };
 
@@ -148,11 +148,9 @@ function patchDataset(patch) {
     datasetSaveTimer = setTimeout(() => flushDatasetSettings().catch((err) => toast(err.message, true)), 350);
 }
 
-// The old field prefills, presets and word lists the old Candy Factory (Run) still reads until build piece 5
-// replaces it. They are no longer edited anywhere: recipes are written in Recipe Box (Prompts).
-App.loadPrefills = async function () {
-    const data = await api('/api/prefills');
-    Object.assign(App, { prefills: data.prefills, presets: data.presets, wordlists: data.wordlists });
+// The word lists: the Leave-Out Jars' tags and the tag groups. Edited at the bottom of Recipe Box (Prompts).
+App.loadWordlists = async function () {
+    App.wordlists = (await api('/api/wordlists')).wordlists;
 };
 
 async function api(path, method = 'GET', body) {
@@ -219,27 +217,10 @@ function keepSaved(area, save) {
 }
 
 // --- Flags and health badges: each has an icon as well as a color ---
-const FLAGS = {
-    uncertain: { candy: 'Mixed Flavors', plain: 'uncertain words', icon: '◐' },
-    checks: { candy: 'Taste Check', plain: 'field checks', icon: '?' },
-    tags: { candy: 'Flavor Clash', plain: 'tag contradictions', icon: '≠' },
-    template: { candy: 'Same Old Flavor', plain: 'template repetition', icon: '↻' },
-};
 const HEALTH_ICONS = {
     too_small: '▫', unreadable: '✗', sideways: '⟳', transparency: '◌', extreme_shape: '▭',
-    stale_caption: '⌛', exact_duplicate: '⧉', near_duplicate: '≈', missing_files: '∅', too_many_tokens: '⇥', name_clash: '⚑', opening_missing: '🎀',
+    stale_caption: '⌛', exact_duplicate: '⧉', near_duplicate: '≈', missing_files: '∅', too_many_tokens: '⇥', name_clash: '⚑',
 };
-
-function flagChip(signal, withPlain = true) {
-    const flag = FLAGS[signal];
-    return h('span', { class: `chip ${signal}`, title: `${flag.plain}: ${FLAG_MEANING[signal]}` }, flag.icon, ' ', flag.candy,
-        withPlain ? h('span', { class: 'plain' }, flag.plain) : null);
-}
-
-function flagIcons(signals) {
-    return h('span', { class: 'icons' }, signals.map((s) =>
-        h('i', { style: `color: var(--flag-${s})`, title: `${FLAGS[s].candy} (${FLAGS[s].plain}): ${FLAG_MEANING[s]}` }, FLAGS[s].icon)));
-}
 
 function healthChip(check, detail, withPlain = false) {
     const info = (App.dataset.health_checks || {})[check] || { name: check, candy: check, why: '' };
@@ -317,23 +298,6 @@ function markWavered(text, items) {
     return out;
 }
 
-// What the four flags mean, in plain words. Shown wherever the flag icons appear on their own.
-const FLAG_MEANING = {
-    uncertain: 'While writing a word, the model nearly wrote a different fact instead, such as orange where it wrote red. Check that one word against the image.',
-    checks: 'Asked "is this field accurate?" about the image, the model or the Taste Tester would not say yes.',
-    tags: 'A field says one thing and the tag file says another, such as blonde hair against red_hair.',
-    template: 'The caption shares long stretches of wording with many other captions in this run.',
-};
-
-function flagLegend() {
-    return h('details', { class: 'legend' },
-        h('summary', null, 'What the flag symbols mean'),
-        h('table', null, Object.keys(FLAGS).map((signal) => h('tr', null,
-            h('td', { style: 'white-space:nowrap' }, flagChip(signal)),
-            h('td', null, FLAG_MEANING[signal])))),
-        h('p', { class: 'hint', style: 'margin-top:6px' }, 'A flag is a reason to look, not a verdict. Captions with no symbol raised none of these. Click a caption to open it in the Sorting Table (review).'));
-}
-
 function overlay(content, { center = false, onclose } = {}) {
     const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); if (onclose) onclose(); };
     const onKey = (event) => { if (event.key === 'Escape') { event.stopPropagation(); close(); } };
@@ -360,20 +324,6 @@ function viewImage(id, rel, actions = [], hint = null) {
 
 // The Hint box: one line telling the model what is in this image. It is sent to the model as fact
 // whenever the image is captioned, and saved the moment you click away.
-// What the model changed in an image's tags. Click a change to undo it. `after` gets the server's reply.
-function tagChanges(id, tagging, after) {
-    if (!tagging || !((tagging.removed || []).length || (tagging.replaced || []).length || (tagging.added || []).length || tagging.refused)) return null;
-    const undo = (tag) => act(null, async () => { const reply = await api(`/api/review/${id}/tags/undo`, 'POST', { tag }); if (after) after(reply); });
-    return h('div', { class: 'tag-changes' },
-        (tagging.removed || []).length ? [h('span', { class: 'hint' }, 'Model struck:'),
-            tagging.removed.map((tag) => h('span', { class: 'chip neutral clickable struck', title: 'Click to put this tag back', onclick: () => undo(tag) }, tag))] : null,
-        (tagging.replaced || []).length ? [h('span', { class: 'hint' }, 'Model corrected:'),
-            tagging.replaced.map(([from, to]) => h('span', { class: 'chip neutral clickable', title: `Click to change it back to ${from}`, onclick: () => undo(from) }, h('s', null, from), ' → ', to))] : null,
-        (tagging.added || []).length ? [h('span', { class: 'hint' }, 'Model added:'),
-            tagging.added.map((tag) => h('span', { class: 'chip neutral clickable', title: 'The tagger nearly wrote this tag and the model confirmed it. Click to take it out again.', onclick: () => undo(tag) }, '+ ', tag))] : null,
-        tagging.refused ? h('span', { class: 'chip health', title: tagging.refused }, '⚠ tags not checked: hover for why') : null);
-}
-
 function hintBox(id, value, onsave, attrs = {}) {
     const status = h('span', { class: 'plain' }, 'one line telling the model what is in this image');
     const area = keepSaved(h('textarea', {
@@ -536,14 +486,6 @@ function watchJob(name, url, read) {
 const pollingNote = () => (App.polling ? h('p', { class: 't-meta', style: 'margin-top:8px' },
     'Live updates are not reaching this page, so it checks every 2 seconds. Some security software holds them back.') : null);
 
-// Fields as they stream in: read whatever key/value pairs are complete enough to show.
-function partialFields(text) {
-    const out = {};
-    const re = /"([a-z0-9_]+)"\s*:\s*"((?:[^"\\]|\\.)*)("?)/gi;
-    let match;
-    while ((match = re.exec(text || '')) !== null) out[match[1]] = match[2].replace(/\\"/g, '"').replace(/\\n/g, ' ');
-    return out;
-}
 
 // --- Rock-candy crust, from Candy Echo: a deterministic crystal field drawn once as inline SVG,
 // then revealed left to right by growing the clip window. ---

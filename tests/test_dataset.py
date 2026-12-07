@@ -88,22 +88,6 @@ def test_store_lives_outside_the_dataset_folder(dataset):
     assert project.store.path.is_relative_to(data_dir())
 
 
-def test_find_and_replace_previews_then_keeps_history(dataset):
-    project = Project(dataset)
-    project.scan()
-    for name in ("plain", "unsure"):
-        (dataset / f"{name}_nl.txt").write_text("A girl stands. A Girl waves at the girlfriend.")
-    changes = project.replace_preview("girl", "woman", whole=True)
-    assert len(changes) == 2 and changes[0]["after"] == "A woman stands. A woman waves at the girlfriend."
-    assert (dataset / "plain_nl.txt").read_text().startswith("A girl")       # preview writes nothing
-    assert project.replace_preview("girl", "woman", whole=True, case=True)[0]["after"] == "A woman stands. A Girl waves at the girlfriend."
-    assert project.replace_preview(r"A (\w+) stands\. ", "", regex=True)[0]["after"] == "A Girl waves at the girlfriend."
-    assert project.replace_apply(changes, only={changes[0]["id"]}) == 1
-    image = project.store.image(changes[0]["id"])
-    assert project.read_caption(image).startswith("A woman")
-    assert project.store.history(image["id"])[0]["reason"] == "find and replace"
-
-
 def test_a_dataset_without_any_tag_files_is_not_covered_in_missing_file_badges(tmp_path):
     folder = tmp_path / "tagless"
     folder.mkdir()
@@ -119,3 +103,14 @@ def test_a_dataset_without_any_tag_files_is_not_covered_in_missing_file_badges(t
     (folder / "img0.txt").write_text("1girl")
     project.refresh_expectations()
     assert "missing_files" in checks(project, "img2.png", settings)
+
+
+def test_a_store_saved_by_the_first_design_still_opens(dataset):
+    """Datasets saved before piece 6 hold the old settings; they are dropped when read, and the rest is kept."""
+    project = Project(dataset)
+    project.store.set_meta("settings", {"sampling": {"temperature": 0.3}, "preset": "Balanced", "parallel": 4, "auto": {},
+                                        "caption_opening": "Kandy.", "trigger": "kandy", "prefill_id": "character"})
+    settings = project.store.settings()
+    assert settings["trigger"] == "kandy" and settings["prefill_id"] == "character"
+    assert not {"sampling", "preset", "parallel", "auto", "caption_opening"} & set(settings)
+    project.scan()

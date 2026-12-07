@@ -52,26 +52,15 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - Every candy name in the UI shows its plain name next to it. Errors say what is wrong in plain words.
 - TagGUI is GPL-3.0: borrow ideas, not code.
 
-## The old design, still in the code
+## Where the code lives
 
-The first version filled in a form of fields and wrote the paragraph from the form. That path keeps working
-until build piece 6 removes it, so the app runs at every point. Until then these rules still hold for it:
+The first design (a form of fields, prefills, the autopilot, doubt scores and the old run) was removed in build
+piece 6. Each step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`,
+`checks.py`, `factory.py`, `sorting.py` and `sweettalk.py`. The tagger is `tagger.py`, Flavor Profile is
+`style.py` and `similar.py`, and live progress is `events.py`.
 
-- Fields are data: prefills carry their own field list and the JSON schema is built from it.
-- Nudity handling lives only in prefill text (`prefills.py`). No other module mentions it; a test checks this.
-- Review chat covers one image and is discarded on close. Promote-to-rule is the only way information moves
-  between images.
-- Two features summarize across a dataset, and both are started and approved by the user: the Flavor Profile
-  style check, and "Suggest style words" for the caption opening. Neither feeds back into captioning by itself.
-- The autopilot (`autopilot.py`) settles a doubt with `Captioner.revise`: one request, one image, no
-  conversation. It never fails a finished caption, and it approves with `reviewed = 2`; `1` is a person's.
-- The caption opening is added by code in `Captioner.compose`. The model never sees or writes it, and
-  comparisons between captions (`Project.body`) leave it out.
-
-New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`,
-`tagcheck.py`, `checks.py`, `factory.py`, `sorting.py`). The old Candy Factory and Sorting Table screens are gone
-(pieces 5 and 6); their backend (`runner.py`, the autopilot, the field form, the `/api/run` and `/api/review` routes)
-is removed later in piece 6, after Sweet Talk.
+Flavor Profile is the one feature that summarizes across a dataset. The owner starts it and approves what it finds,
+and it feeds nothing into the tags or captions by itself.
 
 ## Frontend
 

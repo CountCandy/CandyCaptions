@@ -1,6 +1,6 @@
-"""Command-line mode. It shares the captioning core with the web GUI.
+"""Command-line mode. It runs the same steps as the web GUI.
 
-    candycaption caption <folder> --model gemma-4-31b --prefill style
+    candycaption caption <folder> --model gemma-4-31b --kind character [--recipe writing-v2] [--all] [--save]
     candycaption health <folder>
     candycaption review <folder>
     candycaption serve
@@ -17,8 +17,6 @@ from typing import Any
 from .backends import BACKENDS, profile
 from .config import load_settings
 from .dataset import HEALTH_CHECKS, Project
-from .prefills import get_prefill, load_prefills, load_presets
-from .signals import combine
 
 
 def _connection(args: argparse.Namespace) -> dict[str, Any]:
@@ -34,84 +32,63 @@ def _connection(args: argparse.Namespace) -> dict[str, Any]:
         if args.base_url != settings["base_url"]:
             settings["caps"] = {}
         settings["base_url"] = args.base_url
-    for key in ("api_key", "model", "verifier_model"):
+    for key in ("api_key", "model"):
         if getattr(args, key, None):
             settings[key] = getattr(args, key)
     return settings
 
 
-def _duration(seconds: float | None) -> str:
-    if seconds is None:
-        return "?"
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds}s"
-    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds < 3600 else f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
-
-
 async def _caption(args: argparse.Namespace) -> int:
-    from .runner import Runner
+    """Candy Factory (Run), step 5: write the captions with the reviewed tags and hints, then, with --save,
+    step 7: write them into the _nl.txt files. The tag check and its review are done in the web GUI first."""
+    from . import factory, recipes
+    from .wordlists import leave_out_phrases, load_wordlists
 
     settings = _connection(args)
     if not settings.get("model"):
         print("No model is chosen. Pass --model, or pick one in the web GUI first.", file=sys.stderr)
         return 2
     project = Project(args.folder)
+    project.scan()
     ds = project.store.settings()
-    if args.prefill:
-        prefill = next((p for p in load_prefills() if args.prefill.lower() in (p["id"].lower(), p["name"].lower())), None)
-        if prefill is None:
-            print(f"No prefill called {args.prefill}. Choose from: {', '.join(p['id'] for p in load_prefills())}", file=sys.stderr)
+    if args.kind:
+        ds["prefill_id"] = args.kind
+    if args.recipe is not None:
+        if args.recipe and not any(r["id"] == args.recipe and r["step"] == "caption" for r in recipes.load_recipes()):
+            names = ", ".join(r["id"] for r in recipes.load_recipes() if r["step"] == "caption")
+            print(f"No caption recipe called {args.recipe}. Choose from: {names}", file=sys.stderr)
             return 2
-        ds["prefill_id"] = prefill["id"]
-    if args.preset:
-        preset = next((p for p in load_presets() if p["name"].lower() == args.preset.lower()), None)
-        if preset is None:
-            print(f"No preset called {args.preset}.", file=sys.stderr)
-            return 2
-        ds["preset"] = preset["name"]
-        ds["sampling"].update(preset["sampling"])
-    for key in ("trigger", "parallel", "field_checks"):
-        if getattr(args, key) is not None:
-            ds[key] = getattr(args, key)
-    if args.extra is not None:
-        ds["extra_instructions"] = args.extra
-    if args.overwrite:
-        ds["overwrite"] = True
-    if args.seed is not None:
-        ds["sampling"]["seed"] = args.seed
+        ds["caption_recipe"] = args.recipe
     project.store.save_settings(ds)
+    recipe = factory.caption_recipe(ds)
 
     def show(event: dict[str, Any]) -> None:
-        if event["type"] == "image_done":
-            flags = f"  [{', '.join(event['flags'])}]" if event["flags"] else ""
-            print(f"  wrapped   {event['rel']}{flags}")
-        elif event["type"] == "image_failed":
-            print(f"  misshape  {event['rel']}: {event['error']}")
-        elif event["type"] == "state" and event["state"] in ("paused", "done", "stopped") and event["message"]:
-            print(event["message"])
-        elif event["type"] == "state" and event["done"] and event["done"] % 10 == 0 and not event["in_flight"]:
-            print(f"  {event['done'] + event['failed']}/{event['total'] - event['skipped']} done, "
-                  f"{event['seconds_per_image']}s per image, about {_duration(event['eta_seconds'])} left")
+        if event["type"] == "factory_progress" and event["state"] == "running" and not event["in_flight"] and event["done"]:
+            print(f"  {event['done']}/{event['total']} written")
 
-    runner = Runner(project, settings, publish=show)
-    prefill = get_prefill(ds["prefill_id"])
-    print(f"Captioning {project.folder} with {settings['model']} ({prefill['name']} prefill, {ds['parallel']} at a time)")
-    mode = "compose" if args.compose_only else "retry" if args.retry else "caption"
-    runner.start(mode=mode)
+    run = factory.CaptionRun(project, settings, show)
+    images = factory.todo(project, "all" if args.all else "new")
+    print(f"Captioning {len(images)} images in {project.folder} with {settings['model']} ({recipe['name']})")
     try:
-        while runner._task and not runner._task.done():
-            await asyncio.sleep(0.2)
-            if runner.state == "paused":
-                # No one to press resume here, so a server that stops answering ends the run.
-                runner.stop()
-        await runner.wait()
+        run.start(images, recipe)
+        await run.wait()
+    except factory.FactoryError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     except (KeyboardInterrupt, asyncio.CancelledError):
-        runner.stop()
-        await runner.wait()
-    if runner.skipped:
-        print(f"Skipped {runner.skipped} already captioned (use --overwrite to redo them).")
-    return 0 if runner.state == "done" and not runner.failed else 1
+        run.stop()
+        await run.wait()
+    print(run.message)
+    if args.save:
+        result = factory.save_files(project)
+        print(f"Saved {result['captions']} caption files and {result['tags']['saved']} tag files.")
+        for why, names in result["skipped"].items():
+            if names:
+                print(f"  left alone, {why}: {', '.join(names)}")
+    flagged = [r for r in factory.rows(project, leave_out_phrases(load_wordlists(), ds)) if r["flags"]]
+    if flagged:
+        print(f"{len(flagged)} caption{'s' if len(flagged) != 1 else ''} flagged by the code checks; see `candycaption review`.")
+    return 0 if run.state == "done" and not run.failed else 1
 
 
 def _health(args: argparse.Namespace) -> int:
@@ -129,25 +106,29 @@ def _health(args: argparse.Namespace) -> int:
 
 
 def _review(args: argparse.Namespace) -> int:
+    """The Sorting Table (Review) in text: the captions worth a look first, each with why."""
+    from . import sorting
+    from .wordlists import leave_out_phrases, load_wordlists
+
     project = Project(args.folder)
-    weights = load_settings().get("score_weights") or {}
-    rows = []
-    for image in project.store.images():
-        score, reasons = combine(image["signals"] or {}, weights)
-        if image["status"] == "failed":
-            rows.append((2.0, image["rel"], [f"failed: {image['error']}"]))
-        elif reasons:
-            rows.append((score, image["rel"], [r["message"] for r in reasons]))
-    for score, rel, messages in sorted(rows, reverse=True)[: args.limit]:
-        print(f"{rel}  (score {score:.2f})" if score <= 1 else rel)
-        for message in messages:
-            print(f"    {message}")
-    print(f"{len(rows)} image{'s' if len(rows) != 1 else ''} to look at.")
+    table = [r for r in sorting.rows(project, leave_out_phrases(load_wordlists(), project.store.settings()))
+             if not r["looked"] and set(r["reasons"]) - {"no hint"}]
+    for row in table[: args.limit]:
+        print(f"{row['rel']}  ({', '.join(row['reasons'])})")
+        if row["flag_line"]:
+            print(f"    {row['flag_line']}")
+        for flag in row["flags"]:
+            print(f"    \"{flag['sentence']}\"")
+        if row["stale"]:
+            print(f"    out of date: {row['stale']}")
+        if row["error"]:
+            print(f"    {row['error']}")
+    print(f"{len(table)} caption{'s' if len(table) != 1 else ''} worth a look.")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="candycaption", description="Caption a LoRA dataset and review the doubtful captions.")
+    parser = argparse.ArgumentParser(prog="candycaption", description="Caption a LoRA dataset and review the captions worth a look.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     cap = sub.add_parser("caption", help="caption every image in a folder")
@@ -156,17 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     cap.add_argument("--base-url")
     cap.add_argument("--api-key")
     cap.add_argument("--model")
-    cap.add_argument("--verifier-model")
-    cap.add_argument("--prefill", help="style, character, concept, or one of your variants")
-    cap.add_argument("--preset", help="Faithful, Balanced, Varied, or one of your own")
-    cap.add_argument("--trigger")
-    cap.add_argument("--extra", help="extra instructions for this dataset")
-    cap.add_argument("--parallel", type=int, help="1 to 8 images in flight at once")
-    cap.add_argument("--field-checks", dest="field_checks", choices=["off", "flagged", "all"])
-    cap.add_argument("--seed", type=int)
-    cap.add_argument("--overwrite", action="store_true", help="redo images that already have a description")
-    cap.add_argument("--retry", action="store_true", help="only redo the images on the retry list")
-    cap.add_argument("--compose-only", action="store_true", help="rewrite captions from stored fields, without looking at images again")
+    cap.add_argument("--kind", choices=["style", "character", "concept"], help="the kind of dataset; picks its default recipe")
+    cap.add_argument("--recipe", help="a caption recipe's id from Recipe Box, such as writing-v2 ("" for the kind's default)")
+    cap.add_argument("--all", action="store_true", help="write every caption again, not only the new, failed or out-of-date ones")
+    cap.add_argument("--save", action="store_true", help="then write the captions and reviewed tags into the files")
 
     health = sub.add_parser("health", help="run the dataset health checks")
     health.add_argument("folder")
