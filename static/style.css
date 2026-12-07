@@ -622,6 +622,17 @@ tr.taste-row-on td { background: var(--input-bg); }
 .taste-tiles { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
 .taste-tiles .tile .name { font-size: var(--text-xs); }
 .taste-flights .taste-flight { border-top: 0; }
+/* Taste Test's tag-check arms: the prompt, its two thinking switches, and remove. */
+.taste-arm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--s2) var(--s3); align-items: center; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.taste-arm select { grid-column: 1 / 3; }
+.taste-arm .icon { grid-column: 3; grid-row: 1; }
+.taste-arm:first-child { padding-top: 0; }
+.taste-arm:last-of-type + button { margin-top: var(--s2); }
+.taste-result .tagrev-row { margin-top: var(--s2); }
+.taste-result pre.payload { max-height: 160px; }
+td.taste-now { color: var(--accent); font-weight: 600; }
+.tag.taste-below { opacity: 0.55; }
+
 /* Recipe Box (Prompts): the list of recipes, one row each; the open one is filled */
 .recipe-list { display: grid; gap: var(--s1); }
 .recipe-list button { justify-content: space-between; width: 100%; text-align: left; }

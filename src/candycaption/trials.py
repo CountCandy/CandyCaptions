@@ -24,7 +24,7 @@ from .config import model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import RecipeError, get_recipe, ready, split_tags, user_text
-from . import checks, tagcheck
+from . import checks, tagcheck, tagtests
 from .store import natural_key
 
 logger = logging.getLogger(__name__)
@@ -36,8 +36,69 @@ class TrialError(Exception):
     """A test cannot be started. The message says why, in plain words."""
 
 
+# What two arms can differ in, in plain words. A fair test changes one of them (design doc 4, section 9).
+ARM_PARTS = {"system": "the system prompt", "request": "the request", "tags_line": "the tags line",
+             "facts_line": "the dataset hint line", "note_line": "the hint line"}
+
+
+def arm_differences(arms: list[dict[str, Any]]) -> list[str]:
+    """A warning for each two arms that differ in more than one thing: their prompt parts, and their thinking."""
+    def parts(arm: dict[str, Any]) -> dict[str, Any]:
+        out = {name: " ".join((arm.get(key) or "").split()) for key, name in ARM_PARTS.items()}
+        thinking = arm.get("thinking") or {}
+        if arm.get("step") == "tags":
+            # Thinking for the check and for the notes count as one setting: on for both against off for both is
+            # the thinking test itself (design doc 4, section 9).
+            out["thinking"] = (bool(thinking.get("check")), bool(thinking.get("notes")))
+        else:
+            out["thinking"] = bool(thinking.get("caption"))
+        return out
+
+    warnings = []
+    for n, one in enumerate(arms):
+        for other in arms[n + 1:]:
+            a, b = parts(one), parts(other)
+            differ = [name for name in a if a[name] != b.get(name)]
+            if len(differ) > 1:
+                warnings.append(f"\"{one['name']}\" and \"{other['name']}\" differ in {len(differ)} things ({', '.join(differ)}), "
+                                "so the test cannot say which of them made a difference.")
+    return warnings
+
+
+def warnings_for(body: dict[str, Any]) -> list[str]:
+    """The one-change warnings for the arms picked so far, before a test is started."""
+    arms = []
+    if body.get("kind") == "tags":
+        for n, wanted in enumerate(body.get("tag_arms") or [], start=1):
+            try:
+                recipe = get_recipe(str(wanted.get("recipe") or ""))
+            except RecipeError:
+                continue
+            thinking = {"check": bool(wanted.get("check", True)), "notes": bool(wanted.get("notes", True))}
+            arms.append({**tagcheck.recipe_part(recipe), "id": f"arm{n}", "step": "tags", "thinking": thinking,
+                         "name": tagtests.arm_name(recipe["name"], thinking["check"], thinking["notes"])})
+    else:
+        for recipe_id in body.get("arms") or []:
+            try:
+                arms.append(get_recipe(str(recipe_id)))
+            except RecipeError:
+                continue
+    return arm_differences(arms)
+
+
 def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
     """Check what was asked for and turn it into a test's fixed configuration."""
+    if body.get("kind") == "tags":
+        earlier = None
+        if str(body.get("notes", "now")).isdigit():
+            earlier = project.store.trial(int(body["notes"]))
+            if earlier is None or (earlier["config"].get("kind") != "tags"):
+                raise TrialError("The test whose notes were chosen is gone. Pick the notes again.")
+            body = {**body, "notes": "test"}
+        try:
+            return tagtests.plan(project, body, earlier)
+        except tagtests.TagTestError as exc:
+            raise TrialError(str(exc)) from None
     arms = []
     for recipe_id in body.get("arms") or []:
         try:
@@ -83,7 +144,7 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
     if tags_from not in ("files", "reviewed"):
         raise TrialError("Tags come from the tag files or from the review in Label Maker (Tags).")
     # The dataset's known facts go to every arm the same way, whatever the hints setting.
-    return {"arms": arms, "hints": hints, "seeds": seeds, "limit": limit, "tags": tags_from,
+    return {"kind": "caption", "arms": arms, "hints": hints, "seeds": seeds, "limit": limit, "tags": tags_from,
             "facts": tagcheck.known_facts(project),
             "image_ids": [image["id"] for image in images], "images": "pins" if body.get("images") == "pins" else "all"}
 
@@ -116,6 +177,7 @@ class TrialJob:
         self.client_factory, self.image_base_url = client_factory, image_base_url
         self.state, self.message = "idle", ""
         self.trial_id: int | None = None
+        self.kind = "caption"
         self.done = self.total = self.failed = 0
         self.at_once = requests_at_once(app_settings)
         # The requests being written right now, by their place in the test's order.
@@ -135,7 +197,7 @@ class TrialJob:
                 "thinking": card["thinking"][-TEXT_TAIL:], "seconds": round(time.monotonic() - card["started"], 1)}
 
     def status(self) -> dict[str, Any]:
-        return {"state": self.state, "message": self.message, "trial_id": self.trial_id, "done": self.done,
+        return {"state": self.state, "message": self.message, "trial_id": self.trial_id, "kind": self.kind, "done": self.done,
                 "total": self.total, "failed": self.failed, "at_once": self.at_once,
                 "in_flight": [self._card(card) for _, card in sorted(self.in_flight.items())],
                 "stopping": self._stop and self.busy}
@@ -158,6 +220,7 @@ class TrialJob:
                   "not_sent": [key for key in ("temperature", "top_k", "top_p", "min_p", "repeat_penalty")
                                if key not in profile(self.app.get("backend") or "other")["sampling"]]}
         self.trial_id = self.project.store.add_trial(label, config)
+        self.kind = config.get("kind") or "caption"
         self.state, self._stop, self.message = "running", False, ""
         self.done = self.failed = 0
         self.in_flight = {}
@@ -191,6 +254,7 @@ class TrialJob:
         finished: dict[int, dict[str, Any]] = {}
         client = self.client_factory(self.app)
         trouble: list[BaseException] = []        # what stopped the test early, if anything did
+        noun = "tag checks" if config.get("kind") == "tags" else "captions"
 
         # The picture sent with each request is made once and shared by the requests that use it (the seeds
         # and arms of one image), then let go once the last of them has started.
@@ -232,10 +296,19 @@ class TrialJob:
                     self.publish({"type": "trial_text", **self._card(card)})
 
             try:
-                tags, tags_from = image_tags(project, image, config.get("tags", "files"))
-                note = (image.get("note") or "") if with_hints else ""
                 url = await picture(image, long_side)
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
+                if config.get("kind") == "tags":
+                    result = await tagtests.run_one(client, config["model"], config, arm, project, image, url, http_url,
+                                                    with_hints, seed, settings, live)
+                    finished[order] = result
+                    self.done += 1
+                    self.failed += 1 if result["error"] else 0
+                    store.update_trial(self.trial_id, results=keep())
+                    self._tell()
+                    return
+                tags, tags_from = image_tags(project, image, config.get("tags", "files"))
+                note = (image.get("note") or "") if with_hints else ""
                 result = await write_caption(
                     client, config["model"], arm, url, tags, note, seed, http_url=http_url,
                     on_text=lambda text: live("text", text), on_think=lambda text: live("thinking", text),
@@ -269,14 +342,14 @@ class TrialJob:
             if trouble:
                 raise trouble[0]
             if self._stop and len(finished) < self.total:
-                self.state, self.message = "stopped", f"Stopped. {len(finished)} of {self.total} captions were written and kept."
+                self.state, self.message = "stopped", f"Stopped. {len(finished)} of {self.total} {noun} were done and kept."
             else:
-                self.state, self.message = "done", f"Test done: {len(finished)} captions" + (f", {self.failed} failed." if self.failed else ".")
+                self.state, self.message = "done", f"Test done: {len(finished)} {noun}" + (f", {self.failed} need a look." if self.failed else ".")
         except ModelServerError as exc:
-            self.state, self.message = "failed", f"{exc} {len(finished)} captions were written before that and kept."
+            self.state, self.message = "failed", f"{exc} {len(finished)} {noun} were done before that and kept."
         except Exception as exc:  # noqa: BLE001 - whatever went wrong, what was written is kept
             logger.error("Recipe test failed", exc_info=exc)
-            self.state, self.message = "failed", f"Unexpected error ({type(exc).__name__}: {exc}). {len(finished)} captions were kept."
+            self.state, self.message = "failed", f"Unexpected error ({type(exc).__name__}: {exc}). {len(finished)} {noun} were kept."
         finally:
             await client.close()
             store.update_trial(self.trial_id, state=self.state, results=keep())
@@ -309,6 +382,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
     code checks' flags (`banned` is the dataset's leave-out words). The flags are worked out when the test is
     read, so a test saved before the checks existed gets them too."""
     config = trial["config"]
+    if config.get("kind") == "tags":
+        return tagtests.detail(trial, arm_differences(config["arms"]))
     arms = [{"id": arm["id"], "name": arm["name"], "thinking": bool((arm.get("thinking") or {}).get("caption"))}
             for arm in config["arms"]]
     by_image: dict[int, dict[str, Any]] = {}
@@ -348,8 +423,9 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
                 "thought": sum(1 for r in asked if r["thought"]),
                 "flagged": sum(1 for r in mine if checks.check(r["caption"], banned)),
             })
-    return {"id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
+    return {"kind": "caption", "id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
             "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"], "arms": arms,
+            "warnings": arm_differences(config["arms"]),
             "thinking_control": config.get("thinking_control"),
             "hint_modes": ["with" if h else "without" for h in HINT_MODES[config["hints"]]],
             "images": sorted(by_image.values(), key=lambda block: natural_key(block["rel"])),
@@ -359,6 +435,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
 def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, Any]:
     """Everything about a test, for a model or a script to read, with the code checks' flags."""
     config = trial["config"]
+    if config.get("kind") == "tags":
+        return tagtests.export_json(trial, arm_differences(config["arms"]))
     return {
         "test": trial["label"], "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(trial["created"])),
         "state": trial["state"], "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"],
@@ -367,7 +445,8 @@ def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[
                 "given besides the image. Nothing was scored by the app.",
         # Tests run before the model settings moved to Candy Shop (Connect) kept them with each arm instead.
         "model_settings": config.get("model_settings"),
-        "known_facts": config.get("facts") or "",
+        "dataset_hint": config.get("facts") or "",
+        "one_change_warnings": arm_differences(config["arms"]),
         "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line", "thinking",
                                            "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
         "tags_from": config.get("tags", "files"),
@@ -390,6 +469,8 @@ def settings_line(settings: dict[str, Any]) -> str:
 def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> str:
     """The same test as one page a person or a model can read top to bottom."""
     config = trial["config"]
+    if config.get("kind") == "tags":
+        return tagtests.export_markdown(trial, arm_differences(config["arms"]), settings_line)
     arms = {arm["id"]: arm for arm in config["arms"]}
     lines = [f"# CandyCaption test: {trial['label']}", "",
              f"- Date: {time.strftime('%Y-%m-%d %H:%M', time.localtime(trial['created']))}",
@@ -399,6 +480,7 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
              f"- Tags from: {'the review in Label Maker (Tags)' if config.get('tags') == 'reviewed' else 'the tag files'}",
              f"- Dataset hint: {config.get('facts') or '(none)'}",
              f"- State: {trial['state']}",
+             *[f"- Warning: {w}" for w in arm_differences(config["arms"])],
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
              *([f"- Model settings (Candy Shop): {settings_line(config['model_settings'])}"] if config.get("model_settings") else []),

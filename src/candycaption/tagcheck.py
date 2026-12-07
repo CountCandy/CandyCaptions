@@ -375,10 +375,12 @@ async def ask(client: ModelClient, model: str, messages: list[dict[str, Any]], t
               settings: dict[str, Any] | None = None,
               on_text: Callable[[str], Awaitable[None]] | None = None,
               on_think: Callable[[str], Awaitable[None]] | None = None, limit: float = LIMIT,
-              cut_off: str = "The reply was cut off at the token limit before the four lines were finished.") -> dict[str, Any]:
-    """Send one tag request. Never raises for one image's trouble, except when the server itself is gone."""
+              cut_off: str = "The reply was cut off at the token limit before the four lines were finished.",
+              seed: int | None = None) -> dict[str, Any]:
+    """Send one tag request. Never raises for one image's trouble, except when the server itself is gone.
+    A seed is sent only by tag-check tests in Taste Test (Test bench); the tag check itself sends none."""
     settings = model_settings({"model_settings": settings or {}})
-    route, body = client.build(model, messages, sampling=sampling_for(settings, thinking, None),
+    route, body = client.build(model, messages, sampling=sampling_for(settings, thinking, seed),
                                max_tokens=int(settings["max_tokens"]), stream=True, think=True)
     out: dict[str, Any] = {"at": time.time(), "model": model, "thinking": thinking, "thought": False, "seconds": 0.0,
                            "reply": "", "reasoning": "", "error": "", "request": redact(body)}

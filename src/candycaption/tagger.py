@@ -266,6 +266,17 @@ def status(settings: dict[str, Any]) -> dict[str, Any]:
             "general": float(settings.get("tagger_general", 0.35)), "character": float(settings.get("tagger_character", 0.85))}
 
 
+def categories(settings: dict[str, Any]) -> dict[str, int] | None:
+    """Each tag's category (GENERAL or CHARACTER), by its name as tags are compared, read from the tagger's tag list without
+    loading the model. None if the tagger is not on disk."""
+    folder, _ = tagger_folder(settings)
+    try:
+        with open(folder / TAGS_FILE, newline="", encoding="utf-8") as handle:
+            return {_same(tidy(row["name"])): int(row["category"]) for row in csv.DictReader(handle) if int(row["category"]) != RATING}
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def known_tags(settings: dict[str, Any]) -> set[str] | None:
     """Every tag the tagger knows, read from its tag list without loading the model. None if it is not on disk."""
     folder, _ = tagger_folder(settings)

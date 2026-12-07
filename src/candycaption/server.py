@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import natural_key
-from . import factory, recipes, sorting, sweettalk, tagcheck, trials
+from . import factory, recipes, sorting, sweettalk, tagcheck, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -658,6 +658,17 @@ async def recipes_delete(recipe_id: str):
     return recipes_payload()
 
 
+def short_arms(config: dict[str, Any]) -> list[str]:
+    """The arms as the list of tests names them. A tag-check test's arms are grouped by prompt, with their thinking."""
+    if config.get("kind") != "tags":
+        return [arm["name"] for arm in config["arms"]]
+    grouped: dict[str, list[str]] = {}
+    for arm in config["arms"]:
+        check, notes = arm["thinking"]["check"], arm["thinking"]["notes"]
+        grouped.setdefault(arm["recipe_name"], []).append(("on" if check else "off") if check == notes else f"{'on' if check else 'off'}/{'on' if notes else 'off'}")
+    return [f"{name}, thinking {' and '.join(ways)}" for name, ways in grouped.items()]
+
+
 def trials_payload() -> dict[str, Any]:
     proj = project()
     pinned = set(proj.store.testset())
@@ -667,15 +678,17 @@ def trials_payload() -> dict[str, Any]:
             continue
         images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
                        "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image))),
-                       "reviewed": bool((image.get("tagcheck") or {}).get("check"))})
+                       "reviewed": bool((image.get("tagcheck") or {}).get("check")),
+                       "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip())})
     images.sort(key=lambda image: natural_key(image["rel"]))
     listed = []
     for trial in proj.store.trials():
         config = trial["config"]
         listed.append({"id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
                        "count": trial["count"], "model": config.get("model"), "hints": config["hints"],
-                       "seeds": config["seeds"], "arms": [arm["name"] for arm in config["arms"]],
-                       "images": len(config["image_ids"])})
+                       "seeds": config["seeds"], "arms": short_arms(config),
+                       "images": len(config["image_ids"]), "kind": config.get("kind") or "caption",
+                       "notes": len(config.get("notes") or {})})
     job = state.trial_job
     return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"}}
 
@@ -697,6 +710,12 @@ async def trials_start(body: dict = Body(default={})):
     return {"trial_id": trial_id, **trials_payload()}
 
 
+@app.post("/api/trials/warnings")
+async def trials_warnings(body: dict = Body(default={})):
+    """Whether the arms picked so far differ in more than one thing, before the test is run."""
+    return {"warnings": trials.warnings_for(body)}
+
+
 @app.get("/api/trials/status")
 async def trials_status():
     """Only the running test's progress: what the page asks for when live updates are not reaching it."""
@@ -714,6 +733,9 @@ async def trials_stop():
 async def trials_request(body: dict = Body(...)):
     image = image_or_404(int(body["id"]))
     recipe = recipes.get_recipe(str(body.get("recipe") or ""))
+    if recipe.get("step") == "tags":
+        return await tagtests.preview(project(), load_settings(), image, recipe, bool(body.get("hints")), bool(body.get("thinking", True)),
+                                      int(body.get("seed") or 1))
     return await trials.preview(project(), load_settings(), image, recipe, bool(body.get("hints")), int(body.get("seed") or 1),
                                 "reviewed" if body.get("tags") == "reviewed" else "files")
 
@@ -959,6 +981,27 @@ async def trials_export(trial_id: int, format: str = "md"):
         text, kind, suffix = json.dumps(trials.export_json(trial, banned_words()), indent=2, ensure_ascii=False), "application/json", "json"
     else:
         text, kind, suffix = trials.export_markdown(trial, banned_words()), "text/markdown", "md"
+    return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
+
+
+# -- Taste Test (Test bench): the tagger's threshold lists (piece 7) ----------------------------------
+
+@app.get("/api/thresholds")
+async def thresholds_get(images: str = "all"):
+    """Every image's tags at the tagger's other thresholds, from the confidences already recorded."""
+    return thresholds.view(project(), load_settings(), "pins" if images == "pins" else "all")
+
+
+@app.get("/api/thresholds/export")
+async def thresholds_export(images: str = "all", format: str = "md"):
+    proj = project()
+    data = thresholds.view(proj, load_settings(), "pins" if images == "pins" else "all")
+    name = re.sub(r"[^A-Za-z0-9 ._-]+", "", f"{proj.folder.name} tagger thresholds").strip() or "tagger thresholds"
+    if format == "json":
+        text, kind, suffix = json.dumps(data, indent=2, ensure_ascii=False), "application/json", "json"
+    else:
+        text, kind, suffix = thresholds.export_markdown(data, proj.folder.name), "text/markdown", "md"
     return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
 
