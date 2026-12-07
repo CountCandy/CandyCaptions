@@ -147,7 +147,9 @@
                 h('button', { class: 'quiet small', title: 'Plays even when the sound is switched off', onclick: () => playGumdrops(true) }, 'Test sound')),
             h('p', { class: 'hint' }, 'Kept in this browser. The bell in the header also switches it on and off.'));
 
-        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, tokenizer, advanced)));
+        const reference = h('p', { class: 't-meta' }, 'For whoever builds the screens: ',
+            h('a', { href: '/styleguide', target: '_blank', rel: 'noopener' }, 'the style and layout reference'), ', every part drawn in both themes.');
+        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, tokenizer, advanced, reference)));
     }
 
     App.tabs.connect = { show: render };
