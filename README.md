@@ -257,8 +257,8 @@ It prints a report and saves `probe_report.json`.
 ## Token counter
 
 The health checks count tags plus description against a token limit you set in the Candy Shop
-tab (Wrapper Size). It starts at 512, BluFlow's default; that is the trainer's setting, not a limit of the
-model, so raise it if you raise it in the trainer. The
+tab (Wrapper Size). It starts at 1024, the limit your trainer is set to (BluFlow's own default is 512); it is
+the trainer's setting, not a limit of the model, so match it to the trainer. The
 tokenizer is looked for in this order: the local folder set in the Candy Shop tab (BluFlow bundles the
 MOSS/Qwen tokenizer), the cached download in `data/tokenizer`, a first-run download from Hugging Face.
 Only if none of those works is the count approximate, and the page says so.

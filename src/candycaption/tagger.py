@@ -213,7 +213,7 @@ class Tagger:
             square = square.resize((self.size, self.size), Image.BICUBIC)
         return np.asarray(square, dtype=np.float32)[:, :, ::-1][None]
 
-    def tag(self, path: Path, general: float = 0.35, character: float = 0.85, background: str = "#ffffff") -> dict[str, Any]:
+    def tag(self, path: Path, general: float = 0.35, character: float = 0.80, background: str = "#ffffff") -> dict[str, Any]:
         """{"tags": [...], "scores": {tag: confidence}, "rating": "..."} with characters first, then by confidence."""
         with self._lock:
             scores = self.session.run(None, {self.input_name: self._prepare(path, background)})[0][0]
@@ -261,7 +261,7 @@ def status(settings: dict[str, Any]) -> dict[str, Any]:
     return {"ready": ready, "device_setting": device,
             # Known only once the tagger has been loaded: which of the two it is really running on.
             "device": loaded.device if loaded else None, "source": source, "folder": str(folder), "local": bool((settings.get("tagger_path") or "").strip()),
-            "general": float(settings.get("tagger_general", 0.35)), "character": float(settings.get("tagger_character", 0.85))}
+            "general": float(settings.get("tagger_general", 0.35)), "character": float(settings.get("tagger_character", 0.80))}
 
 
 def categories(settings: dict[str, Any]) -> dict[str, int] | None:
@@ -351,7 +351,7 @@ class TagJob:
         project, store = self.project, self.project.store
         ds = store.settings()
         background = ds.get("background", "#ffffff")
-        general, character = float(self.app.get("tagger_general", 0.35)), float(self.app.get("tagger_character", 0.85))
+        general, character = float(self.app.get("tagger_general", 0.35)), float(self.app.get("tagger_character", 0.80))
         first, never = tag_rules(ds)
         images = self._images()
         # "missing" also takes an image whose picture was replaced after it was tagged: those tags describe the old one.

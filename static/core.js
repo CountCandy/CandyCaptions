@@ -485,6 +485,22 @@ function _crystal(cx, cy, size, rot, base, rng) {
     return g + '</g>';
 }
 
+// The rock-candy progress bar, from Candy Echo (style guide: kept for Candy Factory, where a whole batch runs).
+// `fraction` is 0 to 1. The candy is drawn once the bar knows its width, and kept for that width.
+const crustCache = new Map();
+function rockCandy(fraction) {
+    const percent = Math.max(0, Math.min(100, (fraction || 0) * 100));
+    const reveal = h('div', { class: 'gen-reveal', style: `width:${percent}%` });
+    const track = h('div', { class: 'gen-track', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(percent) }, reveal);
+    requestAnimationFrame(() => {
+        const width = Math.round(track.clientWidth);
+        if (!width) return;
+        if (!crustCache.has(width)) crustCache.set(width, buildCrustSVG(width, 42));
+        reveal.innerHTML = crustCache.get(width);
+    });
+    return track;
+}
+
 function buildCrustSVG(W, H) {
     const rng = mulberry32(0x1F5A2C);       // fixed seed -> stable crust for a given width
     const cy = H / 2, stickH = 5;

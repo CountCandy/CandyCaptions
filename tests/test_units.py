@@ -78,3 +78,20 @@ def test_the_first_designs_code_is_gone():
 
     for name in ("autopilot", "pipeline", "prefills", "signals", "filters", "runner"):
         assert importlib.util.find_spec(f"candycaption.{name}") is None, name
+
+
+def test_old_defaults_move_once_and_chosen_values_stay(data_dir):
+    """7 December: the character threshold went from 85% to 80% and the token limit from 512 to 1024."""
+    from candycaption.config import load_settings, save_json, save_settings
+
+    assert load_settings()["tagger_character"] == 0.80 and load_settings()["token_limit"] == 1024
+    # A settings file saved before stores the old defaults: they move.
+    save_json("settings.json", {"tagger_character": 0.85, "token_limit": 512, "tagger_general": 0.4})
+    settings = load_settings()
+    assert (settings["tagger_character"], settings["token_limit"], settings["tagger_general"]) == (0.80, 1024, 0.4)
+    # Once saved, a value set back to 85% by hand stays.
+    save_settings({**settings, "tagger_character": 0.85})
+    assert load_settings()["tagger_character"] == 0.85
+    # A value that was not the old default never moves.
+    save_json("settings.json", {"tagger_character": 0.9, "token_limit": 768})
+    assert (load_settings()["tagger_character"], load_settings()["token_limit"]) == (0.9, 768)

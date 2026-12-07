@@ -85,7 +85,7 @@
             h('details', null, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
                 h('div', { class: 'fields' },
                     field('General tags', bar('tagger_general', 0.35), { help: 'How sure the tagger must be.' }),
-                    field('Character tags', bar('tagger_character', 0.85), { help: 'Higher: a wrong name does more harm.' })),
+                    field('Character tags', bar('tagger_character', 0.80), { help: 'Higher: a wrong name does more harm.' })),
                 choice('checkbox', 'Lock the tag files that are already here', {
                     checked: !!lists.tags_locked, disabled: running,
                     help: 'Nothing automatic changes a tag file that exists: not the tagger, not the lists.',

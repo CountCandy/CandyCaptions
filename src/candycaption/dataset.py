@@ -240,7 +240,7 @@ class Project:
             out.append({"check": "missing_files", "detail": "no " + " or ".join(missing) + " file"})
         if self.caption_is_stale(image):
             out.append({"check": "stale_caption", "detail": "the image was replaced after this description was written"})
-        limit = int(app_settings.get("token_limit", 512))
+        limit = int(app_settings.get("token_limit", 1024))
         count = self.token_count(image, app_settings)
         if count > limit:
             out.append({"check": "too_many_tokens", "detail": f"{count} tokens, over the {limit}-token limit"})

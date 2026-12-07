@@ -187,7 +187,7 @@
             h('div', { class: 'card-head' }, h('h2', null, 'Now writing', h('span', { class: 't-plain' }, job.recipe || ''))),
             h('div', { class: 'progress' },
                 h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} captions written`, job.failed ? `, ${job.failed} failed` : ''), h('span', { class: 't-meta' }, what)),
-                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
+                rockCandy(job.total ? job.done / job.total : 0)),
             cards.length ? h('div', { class: 'taste-flights', style: 'margin-top:12px' }, cards.map(flightBox)) : null,
             pollingNote());
     }

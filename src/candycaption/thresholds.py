@@ -71,7 +71,7 @@ def view(project: Project, app_settings: dict[str, Any], which: str = "all") -> 
             "known_kinds": kinds is not None, "images": rows, "which": which,
             "missing": [r["rel"] for r in rows if not r["recorded"]],
             "partial": [r["rel"] for r in done if r["partial"]],
-            "now": {"general": float(app_settings.get("tagger_general", 0.35)), "character": float(app_settings.get("tagger_character", 0.85))},
+            "now": {"general": float(app_settings.get("tagger_general", 0.35)), "character": float(app_settings.get("tagger_character", 0.80))},
             "general_totals": [sum(r["general_counts"][n] for r in done) for n in range(len(GENERAL_LEVELS))],
             "character_totals": [sum(r["character_counts"][n] for r in done) for n in range(len(CHARACTER_LEVELS))]}
 

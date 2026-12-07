@@ -75,12 +75,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "sweet_talk_thinking": False,
     "tokenizer_path": "",
     "tokenizer_repo": "Qwen/Qwen3.5-27B",
-    "token_limit": 512,
+    # The trainer's caption limit in tokens: the owner's trainer takes 1024 (goals, 2 December). BluFlow's own default is 512.
+    "token_limit": 1024,
     # Label Maker (auto-tagger): a local folder wins over the download.
     "tagger_path": "",
     "tagger_repo": "SmilingWolf/wd-eva02-large-tagger-v3",
     "tagger_general": 0.35,
-    "tagger_character": 0.85,
+    "tagger_character": 0.80,      # the decided method (design doc 4): 80% for character tags
     "tagger_device": "auto",      # auto: the graphics card when it works, otherwise the CPU. cpu: always the CPU.
     "recent": [],
     # Where the folder picker opens, so it does not start from the drive list every time.
@@ -91,6 +92,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 # App settings the first design saved (its scoring and doubt scores). They are dropped when the settings are read,
 # so they leave the file the next time it is saved.
 OLD_KEYS = {"check_threshold", "score_weights", "uncertain_min_alt", "settings_version"}
+# Defaults that changed on 7 December. The settings file stores every value, so a value still at the old default is
+# moved to the new one, once; a value the owner chose is left alone. "defaults_moved" records that it was done.
+MOVED_DEFAULTS = {"tagger_character": (0.85, 0.80), "token_limit": (512, 1024)}
 
 
 def load_settings() -> dict[str, Any]:
@@ -103,6 +107,11 @@ def load_settings() -> dict[str, Any]:
             settings[key].update(value)
         else:
             settings[key] = value
+    if saved and not saved.get("defaults_moved"):
+        for key, (old, new) in MOVED_DEFAULTS.items():
+            if key in saved and saved[key] == old:
+                settings[key] = new
+    settings["defaults_moved"] = True
     return settings
 
 
