@@ -287,7 +287,7 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 .switch:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 
 /* ---- Segmented control: switching between views or 2 to 4 options ---- */
-.seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--surface-well); border: 1px solid var(--line); border-radius: 10px; }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 3px; gap: 2px; background: var(--surface-well); border: 1px solid var(--line); border-radius: 10px; }
 .seg button { height: 28px; padding: 0 var(--s3); border-radius: 7px; background: transparent; border: 1px solid transparent; box-shadow: none; color: var(--text-secondary); font-weight: 500; font-size: var(--text-sm); }
 .seg button:hover:not(:disabled) { background: transparent; color: var(--text-primary); }
 .seg button[aria-pressed="true"] { background: var(--input-bg-focus); border-color: var(--line-strong); color: var(--text-primary); font-weight: 600; }
@@ -320,6 +320,13 @@ input[type="range"]:disabled { opacity: .5; cursor: not-allowed; }
 /* A tag is a plain fact: gray, a thin border, no color. The old "neutral" chip is one. */
 .tag, .chip.neutral { display: inline-flex; align-items: center; gap: var(--s1); height: 22px; padding: 0 var(--s2); border-radius: 6px; font-size: var(--text-xs); font-weight: 400; color: var(--text-secondary); background: var(--surface-well); border: 1px solid var(--line); white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: center; }
+/* A chip or tag you can click is a button, with the same look and a hover. */
+button.chip, button.tag { height: 22px; padding: 0 var(--s2); box-shadow: none; font-family: inherit; line-height: 1; gap: var(--s1); }
+button.tag { font-weight: 400; }
+button.chip { font-weight: 600; }
+button.tag:hover:not(:disabled) { background: var(--input-bg-focus); color: var(--text-primary); border-color: var(--focus-color); }
+button.chip:hover:not(:disabled) { background: color-mix(in srgb, var(--c, var(--text-secondary)) 26%, transparent); }
+button.chip:focus-visible, button.tag:focus-visible { box-shadow: 0 0 0 3px var(--focus-glow); }
 
 /* ---- Notice: every message the app gives sits in one of these. Without a kind it is a note. ---- */
 .notice { --c: var(--info); --icon: "i"; position: relative; display: block; padding: var(--s3) var(--s3) var(--s3) calc(var(--s3) + 18px + var(--s2)); border-radius: var(--r-control);
@@ -553,7 +560,7 @@ pre.payload { max-height: 60vh; overflow: auto; padding: var(--s3); border-radiu
 [data-theme="candy"] h1 { background: linear-gradient(90deg, #ff8cc6 0%, #c69bff 55%, #7fe3d4 100%); -webkit-background-clip: text; background-clip: text; color: transparent; display: inline-block; }
 [data-theme="candy"] .card { border-top-color: rgba(238, 111, 176, 0.30); }
 [data-theme="candy"] .tab.active { box-shadow: 0 4px 18px rgba(208, 77, 143, 0.35); }
-[data-theme="candy"] button:not(.quiet):not(.ghost):not(.danger):not(.tab):not(.pin):not(.theme-toggle):not(.sound-toggle):not(:disabled):not(.seg button) { box-shadow: 0 3px 14px rgba(208, 77, 143, 0.28); }
+[data-theme="candy"] button:not(.quiet):not(.ghost):not(.danger):not(.tab):not(.pin):not(.theme-toggle):not(.sound-toggle):not(.chip):not(.tag):not(:disabled):not(.seg button) { box-shadow: 0 3px 14px rgba(208, 77, 143, 0.28); }
 
 /* Taste Test (Test bench), new design: recipe tests */
 button.taste-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -582,3 +589,33 @@ button.taste-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accen
 .taste-result p { margin: 6px 0 2px; line-height: 1.6; }
 .taste-result.failed { border-color: var(--error-border); }
 tr.taste-row-on td { background: var(--input-bg); }
+
+/* Label Maker (Tags): the batch review, one block per image */
+.tagrev-list { display: grid; }
+.tagrev { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--s4); padding: var(--s5) 0; border-top: 1px solid var(--line); }
+.tagrev:first-child { border-top: 0; padding-top: var(--s2); }
+.tagrev-pic { width: 160px; height: auto; border-radius: var(--r-control); cursor: zoom-in; background: var(--surface-well); }
+.tagrev-body { min-width: 0; display: grid; gap: var(--s3); align-content: start; }
+.tagrev-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+.tagrev-meta { gap: var(--s2); min-height: var(--h-small); }
+.tagrev-meta:empty { display: none; }
+.tagrev-hint label { font-size: var(--text-md); }
+.tagrev-fields { display: grid; gap: var(--s2); }
+.tagrev-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: var(--s2); align-items: start; }
+.tagrev-name { font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); letter-spacing: 0.04em; line-height: 22px; }
+.tagrev-body > .notice { margin: 0; }
+.tagrev-add input { width: auto; flex: 1 1 200px; height: var(--h-small); font-size: var(--text-sm); }
+.tagrev-notes { margin-bottom: 0; }
+.tagrev-notes textarea { min-height: 64px; }
+.tagrev-foot { position: sticky; bottom: 0; z-index: 2; margin: var(--s5) calc(-1 * var(--s5)) calc(-1 * var(--s5)); padding: var(--s4) var(--s5);
+    background: var(--select-option-bg); border-top: 1px solid var(--line); border-radius: 0 0 var(--r-card) var(--r-card); }
+.labels-flight { padding: var(--s2) 0 0; border-top: 1px solid var(--line); margin-top: var(--s2); min-width: 0; }
+.labels-flight pre { white-space: pre-wrap; font-family: inherit; font-size: var(--text-xs); color: var(--text-secondary); max-height: 6em; overflow: hidden; margin: var(--s1) 0 0; }
+@media (max-width: 700px) { .tagrev { grid-template-columns: 1fr; } .tagrev-pic { width: min(320px, 100%); } }
+@media (min-width: 1100px) and (max-width: 1300px) { .tagrev { grid-template-columns: 112px minmax(0, 1fr); } .tagrev-pic { width: 112px; } }
+.labels-flight pre.labels-thinking { color: var(--text-muted); font-style: italic; }
+.tagrev-search { display: flex; align-items: center; gap: var(--s3); margin: var(--s4) 0 var(--s2); }
+.tagrev-search input { flex: 1 1 auto; }
+.tagrev-search .t-meta { white-space: nowrap; }
+.tagrev-progress { flex-basis: 100%; }
+.tag.hit, .chip.hit { box-shadow: 0 0 0 2px var(--accent); }

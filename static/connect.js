@@ -54,7 +54,7 @@
                 h('div', { class: 'field' }, h('label', null, candy('Taste Tester', 'verifier model for field checks')), modelSelect('verifier_model', 'same as the captioner'))),
             h('p', { class: 'hint', style: 'margin:-4px 0 12px' }, 'The Taste Tester re-checks doubtful fields with short yes or no questions. A second model gives a real second opinion; left on "same as the captioner", the captioner checks its own work.'),
             h('div', { class: 'field' },
-                h('label', { for: 'requestsAtOnce', title: 'Used by the new steps, starting with Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
+                h('label', { for: 'requestsAtOnce', title: 'Used by the new steps: the tag check and tag notes in Label Maker (Tags), and Taste Test (Test bench). The old Candy Factory (Run) keeps its own Batch Size until it is rebuilt.' },
                     'Requests at once', h('span', { class: 'plain' }, 'images sent to the server at the same time')),
                 h('div', { class: 'row' },
                     h('input', { id: 'requestsAtOnce', type: 'number', min: 1, max: 8, step: 1, value: s.requests_at_once || 4, style: 'width:96px',
@@ -90,25 +90,52 @@
                 ? 'Mixed Flavors (uncertain words) and measured Taste Check (field check) scores are on.'
                 : 'Without them, Mixed Flavors (uncertain words) is off and Taste Check (field checks) falls back to plain yes or no.'));
 
+        // The model settings every new step uses. Recipes hold only the prompts and thinking.
+        const ms = s.model_settings || {};
+        const sent = profile.sampling || [];
+        const MODEL_FIELDS = [
+            ['temperature', 'Temperature', null, 'any'], ['top_k', 'Top K', null, 1], ['top_p', 'Top P', null, 'any'], ['min_p', 'Min P', null, 'any'],
+            ['repeat_penalty', 'Repeat penalty', null, 'any'], ['max_tokens', 'Longest answer', 'tokens', 1],
+            ['max_tokens_thinking', 'Thinking room', 'tokens', 1], ['long_side', 'Image long side', 'pixels', 1],
+        ];
+        const modelField = ([key, label, unit, step]) => {
+            const ignored = ['temperature', 'top_k', 'top_p', 'min_p', 'repeat_penalty'].includes(key) && !sent.includes(key);
+            const input = h('input', { type: 'number', step, value: ms[key] == null ? '' : ms[key], disabled: ignored,
+                placeholder: key === 'repeat_penalty' ? "server's own" : '',
+                title: ignored ? 'This model server is not sent this setting. Set it in the server itself.' : '',
+                onchange: (e) => act(null, async () => {
+                    try {
+                        await save({ model_settings: { [key]: e.target.value === '' ? null : Number(e.target.value) } });
+                    } catch (err) {
+                        e.target.value = ms[key] == null ? '' : ms[key];
+                        throw err;
+                    }
+                }) });
+            return field(label, unit ? h('div', { class: 'with-unit' }, input, h('span', null, unit)) : input);
+        };
+        const modelCard = h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Model settings', h('span', { class: 't-plain' }, 'for every step of the new design'))),
+            h('p', { class: 't-help' }, 'Used by Label Maker (Tags) and Taste Test (Test bench); every run keeps a copy of the values it used.'),
+            h('div', { class: 'fields', style: '--cols: 4' }, MODEL_FIELDS.map(modelField)),
+            !sent.includes('min_p') && ms.min_p != null ? notice('info', `${profile.name || 'This server'} is not sent Min P.`,
+                `To use Min P ${ms.min_p}, set it in the model's own settings there (in LM Studio: My Models, the gear next to the model, Inference).`) : null,
+            h('p', { class: 't-meta' }, 'Thinking is set in each recipe and in Label Maker (Tags). The old Candy Factory (Run) keeps its own settings.'));
+
         const tokenizerStatus = h('span', { class: 'hint' }, 'checking…');
         api('/api/tokenizer').then((t) => {
             tokenizerStatus.replaceChildren(h('span', { class: 'chip ' + (t.exact ? 'good' : 'health') }, t.exact ? '✓ exact' : '≈ approximate'), ' ', t.source);
         }).catch(() => {});
         const labelMaker = h('div', { class: 'card' },
             h('h2', null, candy('Label Maker', 'auto-tagger: writes a tag file for each image')),
-            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'A small tagger model that reads an image and lists Danbooru-style tags. It runs inside CandyCaption, not on your model server, and is downloaded once (about 1.3 GB) the first time you tag. Run it from the Pantry tab.'),
+            h('p', { class: 'hint', style: 'margin-bottom:10px' }, 'A small tagger model that reads an image and lists Danbooru-style tags. It runs inside CandyCaption, not on your model server, and is downloaded once (about 1.3 GB) the first time you tag. Run it from the Label Maker (Tags) tab.'),
             h('div', { class: 'field' }, h('label', null, 'Local tagger folder', h('span', { class: 'plain' }, 'optional: a folder holding model.onnx and selected_tags.csv')),
                 h('input', { type: 'text', value: s.tagger_path, placeholder: 'leave empty to download', onchange: (e) => act(null, () => save({ tagger_path: e.target.value.trim() }).then(render)) })),
             h('div', { class: 'field' }, h('label', { title: 'The tagger needs about 2 GB of video memory. Choose the CPU if the graphics card is full with your models; it is slower but always works.' }, 'Runs on'),
                 h('select', { onchange: (e) => act(null, () => save({ tagger_device: e.target.value })) },
                     [['auto', 'The graphics card when it can be used, otherwise the CPU'], ['cpu', 'Always the CPU']].map(([value, label]) => h('option', { value, selected: (s.tagger_device || 'auto') === value }, label)))),
-            h('div', { class: 'grid3' },
-                h('div', { class: 'field' }, h('label', null, 'Download from', h('span', { class: 'plain' }, 'Hugging Face repo')),
-                    h('input', { type: 'text', value: s.tagger_repo, onchange: (e) => act(null, () => save({ tagger_repo: e.target.value.trim() }).then(render)) })),
-                h('div', { class: 'field' }, h('label', { title: 'A general tag is written when the tagger is at least this sure. Lower gives more tags and more wrong ones.' }, 'General tags', h('span', { class: 'plain' }, 'how sure, 0 to 1')),
-                    h('input', { type: 'number', min: 0.05, max: 0.99, step: 0.05, value: s.tagger_general, onchange: (e) => act(null, () => save({ tagger_general: Math.min(0.99, Math.max(0.05, Number(e.target.value) || 0.35)) })) })),
-                h('div', { class: 'field' }, h('label', { title: 'Character names need a higher bar, because a wrong name does more harm than a wrong detail.' }, 'Character tags', h('span', { class: 'plain' }, 'how sure, 0 to 1')),
-                    h('input', { type: 'number', min: 0.05, max: 0.99, step: 0.05, value: s.tagger_character, onchange: (e) => act(null, () => save({ tagger_character: Math.min(0.99, Math.max(0.05, Number(e.target.value) || 0.85)) })) }))));
+            h('div', { class: 'field' }, h('label', null, 'Download from', h('span', { class: 'plain' }, 'Hugging Face repo')),
+                h('input', { type: 'text', value: s.tagger_repo, onchange: (e) => act(null, () => save({ tagger_repo: e.target.value.trim() }).then(render)) })),
+            h('p', { class: 'hint' }, 'How sure the tagger must be to write a tag is set in the Label Maker (Tags) tab.'));
 
         const tokenizer = h('div', { class: 'card' },
             h('h2', null, candy('Wrapper Size', 'token counter: does each caption fit the trainer\'s limit')),
@@ -149,7 +176,7 @@
 
         const reference = h('p', { class: 't-meta' }, 'For whoever builds the screens: ',
             h('a', { href: '/styleguide', target: '_blank', rel: 'noopener' }, 'the style and layout reference'), ', every part drawn in both themes.');
-        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, tokenizer, advanced, reference)));
+        panel.replaceChildren(h('div', { class: 'grid2' }, h('div', null, server, labelMaker, sounds), h('div', null, honors, modelCard, tokenizer, advanced, reference)));
     }
 
     App.tabs.connect = { show: render };

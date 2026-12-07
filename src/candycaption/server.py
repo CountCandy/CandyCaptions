@@ -26,7 +26,7 @@ from PIL import Image
 from . import tokens
 from .backends import BACKENDS, effective_caps
 from .client import ModelClient, ModelServerError, normalize_base_url
-from .config import STATIC_DIR, data_dir, load_settings, requests_at_once, save_settings
+from .config import STATIC_DIR, data_dir, load_settings, model_settings, requests_at_once, save_settings
 from .connect import test_connection
 from .dataset import HEALTH_CHECKS, Project
 from .filters import FilterError, compile_filter
@@ -42,8 +42,8 @@ from . import style as flavor
 from .signals import combine, parse_tags, unmentioned_tags
 from .store import natural_key
 from .testbench import promote, request_preview, run_bench, summarize
-from . import recipes, trials
-from .wordlists import DEFAULT_WORDLISTS, load_wordlists, save_wordlists
+from . import recipes, tagcheck, trials
+from .wordlists import DEFAULT_WORDLISTS, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="CandyCaption")
@@ -74,6 +74,7 @@ class State:
     tag_job: "tagger.TagJob | None" = None
     auto_run: "AutoRun | None" = None
     trial_job: "trials.TrialJob | None" = None
+    tag_work: "tagcheck.TagWorkJob | None" = None
 
 
 state = State()
@@ -111,7 +112,9 @@ def something_running() -> str | None:
     if state.style_job and state.style_job.busy:
         return "The style check is running in the Flavor Profile tab."
     if state.tag_job and state.tag_job.busy:
-        return "Tagging is running in the Pantry tab."
+        return "Tagging is running in the Label Maker (Tags) tab."
+    if state.tag_work and state.tag_work.busy:
+        return "The tag check is running in the Label Maker (Tags) tab."
     if state.auto_run and state.auto_run.busy:
         return "The Conveyor Belt is running in the Candy Factory tab."
     return None
@@ -175,16 +178,19 @@ async def events(request: Request):
                 yield f"data: {json.dumps({'type': 'state', **state.runner.status()})}\n\n"
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                    event = await asyncio.wait_for(queue.get(), timeout=3)
                     yield f"data: {json.dumps(event)}\n\n"
                 except asyncio.TimeoutError:
-                    yield ": keep-alive\n\n"
+                    # A ping the page can see, so it knows live updates are arriving. When they stop arriving (some
+                    # security software holds back a stream like this one), the page asks for progress itself.
+                    yield 'data: {"type": "ping"}\n\n'
                 if await request.is_disconnected():
                     break
         finally:
             state.broadcaster.unsubscribe(queue)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # -- connect ---------------------------------------------------------------
@@ -205,7 +211,10 @@ async def put_settings(body: dict = Body(...)):
     connection_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("backend", "base_url"))
     tokenizer_changed = any(body.get(k, settings.get(k)) != settings.get(k) for k in ("tokenizer_path", "tokenizer_repo"))
     for key, value in body.items():
-        if key in settings and key != "caps":
+        if key == "model_settings":
+            # Only the settings named change, each checked; the rest keep their values.
+            settings[key] = recipes.check_model_settings(value or {}, model_settings(settings))
+        elif key in settings and key != "caps":
             settings[key] = value
     settings["base_url"] = normalize_base_url(settings["base_url"])
     settings["requests_at_once"] = requests_at_once(settings)
@@ -435,6 +444,7 @@ async def open_dataset(body: dict = Body(...)):
     state.runner = Runner(proj, load_settings(), publish=state.broadcaster.publish, image_base_url=state.base_url)
     state.style_job = None
     state.tag_job = None
+    state.tag_work = None
     state.auto_run = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
@@ -454,7 +464,7 @@ async def put_dataset_settings(body: dict = Body(...)):
     settings = proj.store.settings()
     rescan = body.get("recursive", settings["recursive"]) != settings["recursive"]
     for key, value in body.items():
-        if key in ("sampling", "auto") and isinstance(value, dict):
+        if key in ("sampling", "auto", "leave_out") and isinstance(value, dict):
             settings[key] = {**(settings.get(key) or {}), **value}
         elif key in settings:
             settings[key] = value
@@ -1326,7 +1336,8 @@ def recipes_payload() -> dict[str, Any]:
     sent = set(BACKENDS.get(settings.get("backend"), BACKENDS["other"])["sampling"])
     return {"recipes": [dict(r, not_ready=recipes.ready(r)) for r in recipes.load_recipes()],
             # Which settings this server is sent, and whether the app can switch thinking for each request.
-            "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend")}
+            "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend"),
+            "model_settings": model_settings(settings)}
 
 
 @app.get("/api/recipes")
@@ -1360,7 +1371,8 @@ def trials_payload() -> dict[str, Any]:
         if (image.get("health") or {}).get("unreadable"):
             continue
         images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
-                       "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image)))})
+                       "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image))),
+                       "reviewed": bool((image.get("tagcheck") or {}).get("check"))})
     images.sort(key=lambda image: natural_key(image["rel"]))
     listed = []
     for trial in proj.store.trials():
@@ -1390,6 +1402,12 @@ async def trials_start(body: dict = Body(default={})):
     return {"trial_id": trial_id, **trials_payload()}
 
 
+@app.get("/api/trials/status")
+async def trials_status():
+    """Only the running test's progress: what the page asks for when live updates are not reaching it."""
+    return state.trial_job.status() if state.trial_job else {"state": "idle"}
+
+
 @app.post("/api/trials/stop")
 async def trials_stop():
     if state.trial_job and state.trial_job.busy:
@@ -1401,7 +1419,8 @@ async def trials_stop():
 async def trials_request(body: dict = Body(...)):
     image = image_or_404(int(body["id"]))
     recipe = recipes.get_recipe(str(body.get("recipe") or ""))
-    return await trials.preview(project(), load_settings(), image, recipe, bool(body.get("hints")), int(body.get("seed") or 1))
+    return await trials.preview(project(), load_settings(), image, recipe, bool(body.get("hints")), int(body.get("seed") or 1),
+                                "reviewed" if body.get("tags") == "reviewed" else "files")
 
 
 def trial_or_404(trial_id: int) -> dict[str, Any]:
@@ -1432,5 +1451,146 @@ async def trials_export(trial_id: int, format: str = "md"):
         text, kind, suffix = json.dumps(trials.export_json(trial), indent=2, ensure_ascii=False), "application/json", "json"
     else:
         text, kind, suffix = trials.export_markdown(trial), "text/markdown", "md"
+    return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})
+
+
+# -- Label Maker (Tags): the tag check, tag notes and the batch review (the new design, piece 2) ----
+
+@app.exception_handler(tagcheck.TagWorkError)
+async def tag_work_error(_: Request, exc: tagcheck.TagWorkError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+def tags_payload() -> dict[str, Any]:
+    proj, settings = project(), load_settings()
+    ds = proj.store.settings()
+    rows = tagcheck.review_rows(proj)
+    return {
+        "images": rows,
+        "job": state.tag_work.status() if state.tag_work else {"state": "idle"},
+        "tag_job": state.tag_job.status() if state.tag_job else None,
+        "thinking": {"check": bool(settings.get("tag_thinking_check", True)), "notes": bool(settings.get("tag_thinking_notes", True))},
+        "thinking_control": effective_caps(settings).get("thinking_control"),
+        "at_once": requests_at_once(settings),
+        "tagger": tagger.status(settings),
+        "jars": [{k: p.get(k) for k in ("id", "name", "why", "tags", "active")} for p in presets_for(load_wordlists(), ds)],
+        "lists": {k: ds.get(k) for k in ("trigger", "tags_trigger_first", "tags_first", "tags_never", "tags_drop_general",
+                                         "tags_locked", "tags_trusted")},
+        "counts": {"images": len(rows), "tagged": sum(1 for r in rows if r["tags_now"]),
+                   "checked": sum(1 for r in rows if r["checked"]),
+                   "to_check": sum(1 for r in rows if r["tags_now"] and (not r["checked"] or r.get("stale"))),
+                   "notes_waiting": sum(1 for r in rows if r["checked"] and r["notes_state"] in ("unsent", "changed")),
+                   "need_look": sum(1 for r in rows if r["checked"] and (r["failed"] or r["notes_failed"] or r["unplaced"])),
+                   "stale": sum(1 for r in rows if r.get("stale")),
+                   "to_save": sum(1 for r in rows if r["checked"] and not r.get("stale") and not r.get("in_file"))},
+    }
+
+
+@app.get("/api/tags")
+async def tags_get():
+    return await asyncio.to_thread(tags_payload)
+
+
+@app.put("/api/tags/settings")
+async def tags_settings(body: dict = Body(...)):
+    settings = load_settings()
+    for key, name in (("check", "tag_thinking_check"), ("notes", "tag_thinking_notes")):
+        if key in body:
+            settings[name] = bool(body[key])
+    save_settings(settings)
+    return await asyncio.to_thread(tags_payload)
+
+
+def _tag_work(kind: str, scope: str = "new") -> dict[str, Any]:
+    proj, settings = project(), load_settings()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    job = tagcheck.TagWorkJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    images = job.check_todo(scope) if kind == "check" else job.notes_todo()
+    job.start(kind, images)
+    state.tag_work = job
+    return tags_payload()
+
+
+@app.post("/api/tags/check")
+async def tags_check(body: dict = Body(default={})):
+    """Step 2: the model checks every image's tags. scope "new" (not checked yet, or out of date) or "all"."""
+    return _tag_work("check", "all" if body.get("scope") == "all" else "new")
+
+
+@app.post("/api/tags/adjust")
+async def tags_adjust():
+    """Step 3: "Review and adjust tags" sends each image's new tag notes to that image's own tag-check chat."""
+    return _tag_work("notes")
+
+
+@app.get("/api/tags/status")
+async def tags_status():
+    """Only the progress of the tag check or tag notes, and of the tagger."""
+    return {"job": state.tag_work.status() if state.tag_work else {"state": "idle"},
+            "tag_job": state.tag_job.status() if state.tag_job else {"state": "idle"}}
+
+
+@app.post("/api/tags/stop")
+async def tags_stop():
+    if state.tag_work and state.tag_work.busy:
+        state.tag_work.stop()
+    return await asyncio.to_thread(tags_payload)
+
+
+def _record(image_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    image = image_or_404(image_id)
+    return image, dict(image.get("tagcheck") or {})
+
+
+@app.put("/api/tags/{image_id}/notes")
+async def tags_notes(image_id: int, body: dict = Body(...)):
+    image, record = _record(image_id)
+    record["notes"] = str(body.get("text") or "").replace("\r\n", "\n").strip()
+    project().store.update_image(image_id, tagcheck=record)
+    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
+
+
+@app.post("/api/tags/{image_id}/hand")
+async def tags_hand(image_id: int, body: dict = Body(...)):
+    """Undo one of the model's changes, take a tag out, or add one by hand. No tag file changes."""
+    image, record = _record(image_id)
+    if not record.get("check"):
+        raise fail(409, "Check this image's tags first. Hand edits are made on top of the model's check.")
+    record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""))
+    project().store.update_image(image_id, tagcheck=record)
+    return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()))
+
+
+@app.post("/api/tags/save")
+async def tags_save(body: dict = Body(default={})):
+    """Write the reviewed lists into the tag files: every reviewed image, or only the ones named in "ids"."""
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    result = await asyncio.to_thread(tagcheck.save_tags, project(), ids)
+    return {**result, **(await asyncio.to_thread(tags_payload))}
+
+
+@app.get("/api/tags/{image_id}/request")
+async def tags_request(image_id: int, which: str = "check"):
+    """The exact request of an image's tag check or tag notes, as it was sent, with the model's thinking."""
+    _, record = _record(image_id)
+    sent = record.get("notes_round" if which == "notes" else "check")
+    if not sent:
+        raise fail(404, "That request has not been sent yet.")
+    return {"body": sent.get("request") or {}, "reply": sent.get("reply") or "", "reasoning": sent.get("reasoning") or "",
+            "thinking": sent.get("thinking"), "thought": sent.get("thought")}
+
+
+@app.get("/api/tags/export")
+async def tags_export(format: str = "md"):
+    proj, settings = project(), load_settings()
+    name = f"tag review {time.strftime('%Y-%m-%d %H-%M')}"
+    if format == "json":
+        text, kind, suffix = json.dumps(tagcheck.export_json(proj, settings), indent=2, ensure_ascii=False), "application/json", "json"
+    else:
+        text, kind, suffix = tagcheck.export_markdown(proj, settings), "text/markdown", "md"
     return Response(text.encode("utf-8"), media_type=f"{kind}; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}.{suffix}"'})

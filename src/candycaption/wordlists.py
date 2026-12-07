@@ -56,6 +56,46 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
             ["smiling", "smile", "grinning"], ["frowning", "frown"], ["crying", "tears"],
         ],
     },
+    # Leave-out presets: things to keep out of the tag files, the descriptions, or both. Each dataset ticks the
+    # ones it wants. "on" says where a preset starts ticked: "all", or a list of the old prefill ids. "Style and medium"
+    # starts unticked: every dataset's old prefill id is "style" by default, and it would drop true tags unasked. "tags" are patterns
+    # for tags never to write (* stands for anything); "tag_groups" adds every pattern a tag group above holds;
+    # "phrases" are words a description may not use. Nothing here names anatomy: that wording lives in the recipes.
+    "leave_out": [
+        {"id": "marks", "name": "Watermarks and signatures", "on": "all",
+         "why": "you clean these off the images, so a stray mention should not come back in the words",
+         "tags": ["watermark", "signature", "artist name", "artist logo", "web address", "dated", "* username", "username",
+                  "logo", "character name", "copyright name", "company name"],
+         "phrases": ["watermark", "watermarks", "signature", "artist name", "web address"]},
+        {"id": "labels", "name": "Labels about the picture, not in it", "on": "all",
+         "why": "they say what kind of post it was, not what the image shows",
+         "tags": ["animification", "parody", "fanart", "derivative work", "alternate costume", "alternate hairstyle",
+                  "alternate hair length", "alternate hair color", "commentary*", "*request", "translated", "*translation",
+                  "official alternate costume", "adapted costume", "genderswap*", "cosplay", "virtual youtuber"],
+         "phrases": []},
+        {"id": "style", "name": "Style and medium", "on": [],
+         "why": "for a style LoRA, the style is what the trigger learns, so the words must not name it",
+         "tags": ["halftone", "halftone background", "screentone", "dithering", "crosshatching", "hatching (texture)",
+                  "linear hatching", "anime coloring", "impasto", "soft shading", "hard shading", "outline", "* outline"],
+         "tag_groups": ["style"],
+         "phrases": ["halftone", "screentone", "cel shading", "cel-shaded", "line work", "linework", "lineart",
+                     "brushstrokes", "brush strokes", "art style", "hatching", "cross-hatching", "crosshatching"]},
+        {"id": "camera", "name": "Camera and lighting terms", "on": [],
+         "why": "for sets of flat illustrations, where these are almost always made up",
+         "tags": ["depth of field", "blurry background", "blurry foreground", "bokeh", "lens flare", "chromatic aberration",
+                  "film grain", "motion blur"],
+         "phrases": ["depth of field", "bokeh", "color temperature", "soft shadows", "studio lighting", "frontal lighting",
+                     "diffuse lighting", "diffused lighting", "even lighting", "evenly lit", "flat lighting"]},
+        {"id": "praise", "name": "Praise and quality words", "on": "all",
+         "why": "they describe an opinion, not the image",
+         "tags": ["masterpiece", "best quality", "high quality", "highres", "absurdres", "incredibly absurdres", "lowres",
+                  "official art", "game cg"],
+         "phrases": ["masterpiece", "best quality", "high quality", "stunning", "breathtaking", "beautifully"]},
+        {"id": "text", "name": "Text and speech bubbles", "on": [],
+         "why": "these are in the image, so leave this off unless you have removed all text",
+         "tags": ["english text", "* text", "speech bubble", "thought bubble", "text focus", "sound effects"],
+         "phrases": []},
+    ],
     "tag_map": {
         # <color>_<attribute> tags are checked against the words near these nouns.
         "attributes": {
@@ -236,6 +276,9 @@ def load_wordlists() -> dict[str, Any]:
     for key in ("opposites", "absence_skip", "people_tag", "tag_groups"):
         if key not in saved["tag_map"]:
             saved["tag_map"][key] = copy.deepcopy(default[key])
+    # Lists saved before the Leave-Out Jars (leave-out presets) came over from the first design get them.
+    if "leave_out" not in saved:
+        saved["leave_out"] = copy.deepcopy(DEFAULT_WORDLISTS["leave_out"])
     if saved["tag_map"].get("attributes_version", 1) < 2:
         for name, spec in default["attributes"].items():
             saved["tag_map"].setdefault("attributes", {}).setdefault(name, copy.deepcopy(spec))
@@ -255,3 +298,37 @@ def word_index(wordlists: dict[str, Any]) -> dict[str, tuple[str, int]]:
             for word in group:
                 index.setdefault(str(word).lower(), (category, number))
     return index
+
+
+# -- leave-out presets -------------------------------------------------------
+
+def presets_for(wordlists: dict[str, Any], ds: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every leave-out preset with an "active" flag for this dataset: its own tick, or else where the preset starts on."""
+    chosen = ds.get("leave_out") or {}
+    recipe = str(ds.get("prefill_id") or "")
+    out = []
+    for preset in wordlists.get("leave_out") or []:
+        starts = preset.get("on")
+        default = starts == "all" or any(recipe == r or recipe.startswith(r + "-") for r in (starts if isinstance(starts, list) else []))
+        out.append(dict(preset, active=bool(chosen.get(preset.get("id"), default))))
+    return out
+
+
+def leave_out_tags(wordlists: dict[str, Any], ds: dict[str, Any]) -> list[str]:
+    """Tag patterns the ticked presets keep out of the tag files."""
+    groups = (wordlists.get("tag_map") or {}).get("tag_groups") or []
+    patterns: list[str] = []
+    for preset in presets_for(wordlists, ds):
+        if not preset["active"]:
+            continue
+        patterns += list(preset.get("tags") or [])
+        for field in preset.get("tag_groups") or []:
+            patterns += [p for group in groups if group.get("field") == field for p in group.get("patterns") or []]
+    return list(dict.fromkeys(patterns))
+
+
+def leave_out_phrases(wordlists: dict[str, Any], ds: dict[str, Any]) -> list[str]:
+    """Words the ticked presets, and the dataset's own list, keep out of the descriptions."""
+    phrases = [p for preset in presets_for(wordlists, ds) if preset["active"] for p in preset.get("phrases") or []]
+    own = [p.strip() for p in str(ds.get("caption_never") or "").replace("\n", ",").split(",") if p.strip()]
+    return list(dict.fromkeys(phrases + own))

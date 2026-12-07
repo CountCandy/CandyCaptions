@@ -223,6 +223,32 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
         if schema_name:
             return 200, json.dumps({"answer": "ok"}), {}
 
+        if lower.startswith("you check the tags of one image"):
+            # Prompt C. In the tag list: mock_wrong is removed, mock_unsure is kept but doubted, mock_skip is left
+            # out of every line (not placed), and mock_lines makes the reply something other than the four lines.
+            # Tag notes (the next user turn) understand "remove X", "add X" and "keep X", one per sentence or line.
+            listed = [t.strip() for t in re.search(r"^Tags: (.*)$", text, re.M).group(1).split(",") if t.strip()]
+            if "mock_lines" in listed:
+                return 200, "Here is what I think about these tags: most of them look fine.", {}
+            keep = [t for t in listed if t not in ("mock_wrong", "mock_skip")]
+            remove = [t for t in listed if t == "mock_wrong"]
+            add: list[str] = []
+            notes = [m for m in messages if m.get("role") == "user"][1:]
+            if notes:
+                said = notes[-1]["content"] if isinstance(notes[-1]["content"], str) else notes[-1]["content"][-1]["text"]
+                for verb, tag in re.findall(r"\b(remove|add|keep)\s+([^.;\n]+)", said, re.I):
+                    tag = tag.strip()
+                    if verb.lower() == "remove":
+                        keep, remove = [t for t in keep if t != tag], remove + ([tag] if tag not in remove else [])
+                    elif verb.lower() == "add":
+                        add.append(tag)
+                    else:
+                        remove = [t for t in remove if t != tag]
+                        keep += [tag] if tag not in keep else []
+            unsure = [t for t in keep if t == "mock_unsure"]
+            line = lambda items: ", ".join(items) if items else "none"      # noqa: E731
+            return 200, f"KEEP: {line(keep)}\nREMOVE: {line(remove)}\nADD: {line(add)}\nUNSURE: {line(unsure)}", {}
+
         if lower.startswith("you are shown one part of a larger image"):
             return 200, "a tiny brass key; one girl", {}
 

@@ -3,6 +3,9 @@
 A recipe says exactly what the model is sent. A test result is tied to a full copy of the recipe it ran
 with, so a later edit never changes what an old result means.
 
+A recipe holds the prompts and thinking for each step, nothing else. The model settings (temperature and
+the rest) are set once in Candy Shop (Connect) and shared by every recipe; a test records the copy it ran with.
+
 Two recipes come built in:
 
 - "Writing prompt v2" is the decided caption prompt (design doc 4, section 10.2). It is locked: to try a
@@ -19,13 +22,15 @@ from pathlib import Path
 from typing import Any
 
 from .client import image_part, text_part
-from .config import load_json, save_json
+from .config import MODEL_DEFAULTS, load_json, save_json
 
 PROMPTS = Path(__file__).parent / "prompts"
 FILE = "recipes.json"
 
 STEPS = ("caption",)        # the model steps a recipe can switch thinking for; later pieces add to this
 SAMPLING_KEYS = ("temperature", "top_k", "top_p", "min_p", "repeat_penalty")
+# What recipes held before the model settings moved to Candy Shop (Connect). Dropped when a recipe is read.
+MOVED_KEYS = ("sampling", "max_tokens", "max_tokens_thinking", "long_side")
 
 
 def _prompt(name: str) -> str:
@@ -33,9 +38,6 @@ def _prompt(name: str) -> str:
 
 
 def builtin_recipes() -> list[dict[str, Any]]:
-    # Temperature 0.4, Top K 40, Top P 0.95, Min P 0.05: the settings every hand test used.
-    # No repeat penalty is set, so the server's own value applies, as it did in the hand tests.
-    sampling = {"temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None}
     return [
         {
             "id": "writing-v2", "name": "Writing prompt v2", "builtin": True, "locked": True,
@@ -44,8 +46,7 @@ def builtin_recipes() -> list[dict[str, Any]]:
             "request": "Write the caption for this image.",
             "tags_line": "Tags: {tags}",
             "note_line": "Note from the owner: {note}",
-            "sampling": dict(sampling), "thinking": {"caption": True},
-            "max_tokens": 700, "max_tokens_thinking": 4096, "long_side": 1536,
+            "thinking": {"caption": True},
         },
         {
             "id": "old-baseline", "name": "Old baseline (prompt writer)", "builtin": True, "locked": False,
@@ -56,8 +57,7 @@ def builtin_recipes() -> list[dict[str, Any]]:
                        "subject is doing and wearing.",
             "tags_line": "The image is associated with the following tags: {tags}",
             "note_line": "Note from the owner: {note}",
-            "sampling": dict(sampling), "thinking": {"caption": False},
-            "max_tokens": 900, "max_tokens_thinking": 4096, "long_side": 1536,
+            "thinking": {"caption": False},
         },
     ]
 
@@ -96,24 +96,14 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         raise RecipeError("The tags line needs {tags} where the tag list goes. Leave the line empty to send no tags.")
     if out["note_line"] and "{note}" not in out["note_line"]:
         raise RecipeError("The hint line needs {note} where the hint goes. Leave the line empty to send no hint.")
-    sampling = dict(out.get("sampling") or {})
-    given = data.get("sampling") or {}
-    limits = {"temperature": (0, 2, False), "top_k": (0, 1000, True), "top_p": (0, 1, False), "min_p": (0, 1, False),
-              "repeat_penalty": (0.5, 2, False)}
-    for key in SAMPLING_KEYS:
-        if key in given:
-            low, high, whole = limits[key]
-            sampling[key] = _number(given[key], low, high, key.replace("_", " ").capitalize(), whole)
-    out["sampling"] = {key: sampling.get(key) for key in SAMPLING_KEYS}
+    for key in MOVED_KEYS:
+        out.pop(key, None)
     thinking = dict(out.get("thinking") or {})
     for step in STEPS:
         if step in (data.get("thinking") or {}):
             thinking[step] = bool(data["thinking"][step])
         thinking.setdefault(step, False)
     out["thinking"] = thinking
-    for key, low, high in (("max_tokens", 50, 8000), ("max_tokens_thinking", 256, 32000), ("long_side", 256, 4096)):
-        if key in data:
-            out[key] = _number(data[key], low, high, key.replace("_", " ").capitalize(), True) or out[key]
     return out
 
 
@@ -130,7 +120,7 @@ def load_recipes() -> list[dict[str, Any]]:
                 pass          # a saved edit that no longer passes the checks: the built-in text stands
             recipe["edited"] = True
         out.append(recipe)
-    return out + [dict(r, builtin=False, locked=False) for r in custom]
+    return out + [dict({k: v for k, v in r.items() if k not in MOVED_KEYS}, builtin=False, locked=False) for r in custom]
 
 
 def get_recipe(recipe_id: str) -> dict[str, Any]:
@@ -157,8 +147,7 @@ def save_recipe(recipe_id: str, data: dict[str, Any]) -> dict[str, Any]:
     if current["builtin"]:
         base = next(r for r in builtin_recipes() if r["id"] == recipe_id)
         new = clean({**data, "name": base["name"]}, current)
-        edited[recipe_id] = {key: new[key] for key in ("system", "request", "tags_line", "note_line", "sampling",
-                                                       "thinking", "max_tokens", "max_tokens_thinking", "long_side")}
+        edited[recipe_id] = {key: new[key] for key in ("system", "request", "tags_line", "note_line", "thinking")}
     else:
         new = clean(data, current)
         custom = [new if r["id"] == recipe_id else r for r in custom]
@@ -222,12 +211,28 @@ def caption_messages(recipe: dict[str, Any], image_url: str, tags: str = "", not
     return messages
 
 
-def sampling_for(recipe: dict[str, Any], step: str, seed: int | None) -> dict[str, Any]:
-    """The recipe's settings in the shape the request builder takes."""
-    sampling = {key: value for key, value in (recipe.get("sampling") or {}).items() if value is not None}
-    sampling.update(thinking=bool((recipe.get("thinking") or {}).get(step)),
-                    max_tokens_thinking=int(recipe.get("max_tokens_thinking") or 4096),
-                    long_side=int(recipe.get("long_side") or 1536))
+def check_model_settings(data: dict[str, Any], base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The Candy Shop's model settings from `data`, checked. An empty box means the server's own value."""
+    out = dict(base or MODEL_DEFAULTS)
+    limits = {"temperature": (0, 2, False, "Temperature"), "top_k": (0, 1000, True, "Top K"), "top_p": (0, 1, False, "Top P"),
+              "min_p": (0, 1, False, "Min P"), "repeat_penalty": (0.5, 2, False, "Repeat penalty"),
+              "max_tokens": (50, 8000, True, "Longest answer"), "max_tokens_thinking": (256, 32000, True, "Thinking room"),
+              "long_side": (256, 4096, True, "Image long side")}
+    for key, (low, high, whole, what) in limits.items():
+        if key in data:
+            value = _number(data[key], low, high, what, whole)
+            if value is None and key not in SAMPLING_KEYS:
+                raise RecipeError(f"{what} cannot be empty.")
+            out[key] = value
+    return {key: out.get(key) for key in MODEL_DEFAULTS}
+
+
+def sampling_for(settings: dict[str, Any] | None, thinking: bool, seed: int | None) -> dict[str, Any]:
+    """The model settings in the shape the request builder takes, with thinking for this one request."""
+    settings = {**MODEL_DEFAULTS, **(settings or {})}
+    sampling = {key: settings[key] for key in SAMPLING_KEYS if settings.get(key) is not None}
+    sampling.update(thinking=bool(thinking), max_tokens_thinking=int(settings["max_tokens_thinking"]),
+                    long_side=int(settings["long_side"]))
     if seed is not None:
         sampling["seed"] = int(seed)
     return sampling

@@ -203,12 +203,15 @@ def test_the_dataset_lists_decide_what_leads_and_what_is_left_out():
 
     ds = {"trigger": "kandrevel", "tags_trigger_first": True, "tags_first": "best quality, Kandrevel", "tags_never": "* hair, blue_eyes, hat"}
     first, never = tag_rules(ds)
-    assert first == ["kandrevel", "best quality"] and never == ["* hair", "blue_eyes", "hat"]
+    # The dataset's own list comes first, then what the ticked Leave-Out Jars (leave-out presets) add.
+    assert first == ["kandrevel", "best quality"] and never[:3] == ["* hair", "blue_eyes", "hat"] and "watermark" in never
     tags = ["1girl", "red hair", "Long_Hair", "blue eyes", "hat", "straw hat", "best quality", "hairband", "kandrevel"]
     # Patterns match whole tags: "* hair" takes the hair tags but not hairband, and "hat" does not take straw hat.
     assert arrange(tags, first, never) == ["kandrevel", "best quality", "1girl", "straw hat", "hairband"]
     assert arrange(["hat"], ["hat"], ["hat"]) == ["hat"]                    # a first tag wins over a never pattern
-    assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False}) == ([], [])
+    assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False})[0] == []
+    off = {"marks": False, "labels": False, "praise": False}
+    assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False, "leave_out": off}) == ([], [])
     assert arrange(tags, [], []) == tags
 
 

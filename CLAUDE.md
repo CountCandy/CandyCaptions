@@ -62,9 +62,14 @@ until build piece 6 removes it, so the app runs at every point. Until then these
 - The caption opening is added by code in `Captioner.compose`. The model never sees or writes it, and
   comparisons between captions (`Project.body`) leave it out.
 
-New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`).
+New code does not build on the old path. It goes in its own modules (`recipes.py`, `capstep.py`, `trials.py`,
+`tagcheck.py`).
 
 ## Frontend
 
 Plain HTML, CSS and JS in `static/`, no build step. `core.js` has the helpers (`h()` builds DOM nodes);
 each tab has its own file and registers itself in `App.tabs`.
+
+New screens follow the project doc "Style and layout guide": build controls with the helpers in `core.js`
+(`field`, `choice`, `toggle`, `segmented`, `notice`, `chip`, `tag`), use only the fixed values at the top of
+`static/style.css`, and check them against the reference page at `/styleguide` in both themes.

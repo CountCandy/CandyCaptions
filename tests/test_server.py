@@ -296,15 +296,16 @@ async def test_the_page_always_loads_its_current_scripts(api):
     version = (await api.get("/health")).json()["page_version"]
     assert page.headers["cache-control"] == "no-store"
     assert f'/static/core.js?v={version}"' in page.text and f'/static/style.css?v={version}"' in page.text
-    assert page.text.count(f"?v={version}") == 12          # eleven scripts and the stylesheet
+    assert page.text.count(f"?v={version}") == 13          # twelve scripts and the stylesheet
     script = await api.get("/static/bench.js")
     assert script.headers["cache-control"] == "no-cache" and "hintBox" in script.text
     # The style and layout reference loads the same stylesheet and helpers as the app.
     reference = await api.get("/styleguide")
     assert reference.status_code == 200 and f'/static/style.css?v={version}"' in reference.text
     assert f'/static/core.js?v={version}"' in reference.text and 'data-theme="dark"' in reference.text
-    # Pantry comes before Taste Test, left to right.
-    assert page.text.index('data-tab="dataset"') < page.text.index('data-tab="bench"')
+    # The tabs in design doc 4's order, left to right, with Recipe Box (Prompts) at the far right.
+    order = [page.text.index(f'data-tab="{tab}"') for tab in ("connect", "dataset", "style", "labels", "bench", "run", "review", "prefills")]
+    assert order == sorted(order)
 
 
 async def test_versions_tried_are_capped_at_eight_name_their_model_and_can_be_cleared(api, dataset):

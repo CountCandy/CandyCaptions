@@ -40,6 +40,9 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_drop_general": False,
     # Tag files that were already there are never changed by the Label Maker, the lists or the model's check.
     "tags_locked": False,
+    # Leave-Out Jars (leave-out presets) ticked or unticked for this dataset: {preset id: true or false}. A jar
+    # not listed here is ticked or not as wordlists.py starts it.
+    "leave_out": {},
     # The captioner is told the tags were checked by a person and can be relied on.
     "tags_trusted": False,
     # Words the code puts at the start of every description, as one sentence. The model never writes them.
@@ -55,7 +58,8 @@ CREATE TABLE IF NOT EXISTS images (
     size INTEGER, mtime REAL, sha TEXT, phash TEXT, health TEXT,
     status TEXT DEFAULT 'pending', error TEXT, fields TEXT, caption TEXT,
     snapshot_id INTEGER, run_id INTEGER, signals TEXT, score REAL DEFAULT 0,
-    reviewed INTEGER DEFAULT 0, seconds REAL, check_seconds REAL, raw TEXT, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT
+    reviewed INTEGER DEFAULT 0, seconds REAL, check_seconds REAL, raw TEXT, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT,
+    tagcheck TEXT
 );
 CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, created REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS history (
@@ -67,7 +71,7 @@ CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY, created REAL, label T
 """
 
 MAX_TEST_RUNS = 8
-JSON_COLUMNS = {"fields", "signals", "health", "style", "tagging"}
+JSON_COLUMNS = {"fields", "signals", "health", "style", "tagging", "tagcheck"}
 
 
 def natural_key(name: str) -> list:
@@ -93,7 +97,7 @@ class Store:
             self._db.executescript(SCHEMA)
             # Stores made before per-image notes existed get the column added.
             have = {row["name"] for row in self._db.execute("PRAGMA table_info(images)")}
-            for column in ("note", "style", "tagging"):
+            for column in ("note", "style", "tagging", "tagcheck"):
                 if column not in have:
                     self._db.execute(f"ALTER TABLE images ADD COLUMN {column} TEXT")
             self._db.commit()

@@ -1,0 +1,573 @@
+// Label Maker (Tags): the tagger (step 1), the model's tag check (step 2), and your review with tag notes (step 3).
+// The tagger and "Apply the lists" write tag files. Nothing the model decides does: the reviewed lists stay in
+// the app until the export.
+
+(function () {
+    const panel = $('#panel-labels');
+    let page = null;                                       // what /api/tags returned
+    let scope = 'new';                                     // which images the tag check takes
+    let tagScope = 'missing';                              // which images the tagger takes
+    let showing = ['all', 'look', 'notes'].includes(localStorage.getItem('labelsShow')) ? localStorage.getItem('labelsShow') : 'all';
+    const blocks = new Map();                              // image id -> { el, sig }
+    const pendingSaves = new Set();                        // tag notes still on their way to the app
+    const drafts = new Map();                              // tag notes typed but not saved yet, by image id
+    let query = '';                                        // what the search box holds, as tags are compared
+    let listSlot = null, footSlot = null, checkSlot = null, taggerSlot = null, filterSlot = null;
+
+    const BY = { check: 'by the check', notes: 'by your notes', you: 'by you' };
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+    async function load() { page = await api('/api/tags'); watch(); }
+
+    // Whenever a job here is running, its progress is also asked for when live updates go quiet.
+    function watch() {
+        if (!page) return;
+        if ((page.job || {}).state === 'running') watchJob('tags', '/api/tags/status', (status) => [{ type: 'tags_progress', ...status.job }]);
+        if ((page.tag_job || {}).state === 'running') watchJob('tagger', '/api/tags/status', (status) => [{ type: 'tag_progress', ...status.tag_job }]);
+    }
+
+    // An image's tag notes state, counting what you have typed and not saved yet.
+    function notesState(row) {
+        if (!drafts.has(row.id)) return row.notes_state;
+        const text = drafts.get(row.id).trim(), sent = ((row.notes_round || {}).notes || '').trim();
+        return !text ? 'empty' : !sent ? 'unsent' : text === sent ? 'sent' : 'changed';
+    }
+
+    // Counted here as well as on the server, so the button and the filters follow your typing at once.
+    function counts() {
+        const rows = page.images;
+        return {
+            ...page.counts,
+            checked: rows.filter((r) => r.checked).length,
+            notes_waiting: rows.filter((r) => r.checked && ['unsent', 'changed'].includes(notesState(r))).length,
+            with_notes: rows.filter((r) => r.checked && notesState(r) !== 'empty').length,
+            need_look: rows.filter(needsLook).length,
+            to_save: rows.filter((r) => r.checked && !r.stale && !r.in_file).length,
+        };
+    }
+    const needsLook = (r) => r.checked && (r.failed || r.notes_failed || (r.unplaced || []).length || r.stale || (r.problems || []).length
+        || (r.notes_round && !r.notes_failed && r.changed_by_notes && !r.changed_by_notes.added.length && !r.changed_by_notes.removed.length));
+
+    // ---- The left column: the tagger, the tag check, the Leave-Out Jars ------------------------------------
+
+    function taggerCard() {
+        const job = page.tag_job || {}, running = job.state === 'running', c = page.counts;
+        const untagged = c.images - c.tagged;
+        const lists = page.lists;
+        const select = h('select', { disabled: running, onchange: (e) => { tagScope = e.target.value; } },
+            [['missing', `Images with no tag file (${untagged})`], ['all', `Every image again (${c.images})`], ['scores', 'Only record how sure the tagger is']]
+                .map(([value, label]) => h('option', { value, selected: tagScope === value }, label)));
+        const bar = (key, fallback) => h('div', { class: 'with-unit' },
+            h('input', { type: 'number', class: 'narrow', min: 0.05, max: 0.99, step: 0.05, value: App.settings[key], disabled: running,
+                onchange: (e) => act(null, async () => {
+                    const value = Math.min(0.99, Math.max(0.05, Number(e.target.value) || fallback));
+                    const data = await api('/api/settings', 'PUT', { [key]: value });
+                    Object.assign(App, { settings: data.settings, caps: data.caps });
+                    e.target.value = value;
+                    const summary = e.target.closest('details') && $('summary', e.target.closest('details'));
+                    if (summary) summary.textContent = `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`;
+                }) }),
+            h('span', null, '0 to 1'));
+        const go = running
+            ? h('button', { class: 'quiet', onclick: (e) => act(e.target, () => api('/api/tagger/stop', 'POST')) }, 'Stop')
+            : h('button', { class: untagged ? '' : 'quiet', onclick: (e) => act(e.target, async () => {
+                if (tagScope === 'all' && c.tagged && !confirm(`Replace the tag files of all ${c.images} images? The old tags stay in each image's history, and every tag check is marked out of date.`)) return;
+                page.tag_job = await api('/api/tagger/run', 'POST', { scope: tagScope, check: false });
+                watch();
+                renderLeft();
+            }) }, 'Tag the images');
+        taggerSlot = h('div', { id: 'labelsTagger' }, taggerLine());
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Label Maker', h('span', { class: 't-plain' }, 'the tagger'))),
+            h('p', { class: 't-help' }, `Step 1. The tagger reads each image and writes its tags next to it, minus what the Leave-Out Jars and your lists keep out. ${c.tagged} of ${c.images} images have a tag file.`),
+            field('Which images', select),
+            lists.tags_locked ? notice('info', 'The tag files that are here are locked.', 'Only images with no tag file get one. Untick the lock under Settings to change that.') : null,
+            h('details', null, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
+                h('div', { class: 'fields' },
+                    field('General tags', bar('tagger_general', 0.35), { help: 'How sure the tagger must be.' }),
+                    field('Character tags', bar('tagger_character', 0.85), { help: 'Higher: a wrong name does more harm.' })),
+                choice('checkbox', 'Lock the tag files that are already here', {
+                    checked: !!lists.tags_locked, disabled: running,
+                    help: 'Nothing automatic changes a tag file that exists: not the tagger, not the lists.',
+                    onchange: (e) => saveDataset({ tags_locked: e.target.checked }).then(renderLeft) })),
+            page.tagger.ready ? null : notice('info', 'The tagger is downloaded the first time you tag.',
+                page.tagger.local ? `The folder ${page.tagger.folder} needs model.onnx and selected_tags.csv.` : `It comes from ${page.tagger.source}, about 1.3 GB, and needs the internet once.`),
+            taggerSlot,
+            h('div', { class: 'card-foot' }, go));
+    }
+
+    function taggerLine() {
+        const job = page.tag_job || {};
+        if (job.state === 'running') {
+            return h('div', { class: 'progress', style: 'margin-top:8px' },
+                h('div', { class: 'progress-top' }, h('span', null, job.step || 'Getting ready'), h('span', { class: 't-meta' }, job.step_total ? `${job.step_done} of ${job.step_total}` : '')),
+                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.step_total ? (job.step_done / job.step_total) * 100 : 0}%` })));
+        }
+        if (!job.message) return null;
+        return h('div', null, notice(job.state === 'failed' ? 'error' : 'ok', job.message), job.note ? notice('info', job.note) : null);
+    }
+
+    function checkCard() {
+        const job = page.job || {}, running = job.state === 'running', c = counts();
+        const go = running
+            ? h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/stop', 'POST'); refreshLive(); }) },
+                job.stopping ? 'Stopping after the ones in flight…' : 'Stop')
+            : h('button', { disabled: !c.tagged, onclick: (e) => act(e.target, async () => {
+                const again = scope === 'all' ? c.checked : page.images.filter((r) => r.checked && r.stale).length;
+                if (again && !confirm(`Check the tags of ${plural(again, 'image')} again? The model's earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again.`)) return;
+                page = await api('/api/tags/check', 'POST', { scope });
+                watch();
+                refreshAll();
+            }) }, 'Check the tags');
+        checkSlot = h('div', { id: 'labelsLive' }, liveView());
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Tag check', h('span', { class: 't-plain' }, 'the model looks at each list'))),
+            h('p', { class: 't-help' }, 'Step 2. One request per image, with its tags and its hint (Prompt C).'),
+            h('div', { class: 'stack', style: 'margin-bottom:8px' },
+                toggle('Think during the tag check', { checked: page.thinking.check, disabled: running, onchange: (e) => saveThinking({ check: e.target.checked }) }),
+                toggle('Think when applying tag notes', { checked: page.thinking.notes, disabled: running, onchange: (e) => saveThinking({ notes: e.target.checked }) })),
+            h('p', { class: 't-help', style: 'margin-bottom:16px' }, 'Both on is the decided method; both off is the middle option, the fallback.'),
+            page.thinking_control ? null : notice('warn', 'The app cannot switch thinking for each request yet.',
+                'Click "Test connection" in Candy Shop (Connect) with the model loaded. Until then the model thinks or not as LM Studio is set; each result says whether thinking was seen.'),
+            field('Which images', segmented([['new', `New or out of date (${c.to_check})`], ['all', `Every tagged image (${c.tagged})`]], scope, (value) => { scope = value; }, { label: 'Which images', disabled: running })),
+            checkSlot,
+            h('div', { class: 'card-foot' }, go,
+                h('span', { class: 'push' },
+                    h('a', { href: '/api/tags/export', title: 'Every image\'s tags, the replies, your notes and the final lists, for you or another model to read' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                    h('a', { href: '/api/tags/export?format=json', title: 'The same, with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))));
+    }
+
+    // One small box per request in flight, like the Taste Test's.
+    function liveView() {
+        const job = page.job || {};
+        if (job.state !== 'running') return job.message ? notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message) : null;
+        const what = job.kind === 'notes' ? 'tag notes applied' : 'images checked';
+        return h('div', { class: 'well', role: 'status', style: 'margin-bottom:8px' },
+            h('div', { class: 'progress' },
+                h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} ${what}`), h('span', { class: 't-meta' }, `${(job.in_flight || []).length} in flight, up to ${job.at_once} at once`)),
+                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
+            (job.in_flight || []).map((card) => h('div', { class: 'labels-flight' },
+                h('div', { class: 't-meta' }, h('b', null, card.rel), ` · ${card.seconds} s`, card.thinking && !card.text ? ' · thinking' : ''),
+                card.text ? h('pre', null, card.text.slice(-300)) : card.thinking ? h('pre', { class: 'labels-thinking' }, card.thinking.slice(-300)) : null)),
+            pollingNote());
+    }
+
+    function refreshLive() {
+        if (checkSlot && checkSlot.isConnected) checkSlot.replaceChildren(liveView());
+        updateFoot();
+    }
+
+    function jarsCard() {
+        const lists = page.lists;
+        const busy = (page.tag_job || {}).state === 'running';
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Leave-Out Jars', h('span', { class: 't-plain' }, 'leave-out presets'))),
+            h('p', { class: 't-help' }, 'Tags these keep out of every tag file the tagger writes. Hover over a jar to see its tags.'),
+            page.jars.map((jar) => choice('checkbox', jar.name, { checked: jar.active, help: jar.why, title: (jar.tags || []).join(', '),
+                onchange: (e) => saveDataset({ leave_out: { [jar.id]: e.target.checked } }) })),
+            h('div', { class: 'card-section' },
+                h('h3', null, 'This dataset\'s own lists'),
+                choice('checkbox', 'Put the trigger word first', { checked: lists.tags_trigger_first !== false,
+                    help: lists.trigger ? `Currently "${lists.trigger}".` : 'No trigger word is set yet.',
+                    onchange: (e) => saveDataset({ tags_trigger_first: e.target.checked }) }),
+                field('Other tags to always put first', h('input', { type: 'text', value: lists.tags_first || '', placeholder: 'such as: masterpiece, best quality',
+                    onchange: (e) => saveDataset({ tags_first: e.target.value }) })),
+                field('Tags never to write', h('textarea', { rows: 2, value: lists.tags_never || '', placeholder: '* hair, * eyes',
+                    onchange: (e) => saveDataset({ tags_never: e.target.value }) }), { help: '* stands for anything, so "* hair" leaves out every hair tag.' }),
+                choice('checkbox', 'Drop the plain tag when a specific one is there', { checked: !!lists.tags_drop_general, help: 'dress, blue dress → blue dress',
+                    onchange: (e) => saveDataset({ tags_drop_general: e.target.checked }) })),
+            h('details', { style: 'margin-top:8px' }, h('summary', null, 'For the old field captions'),
+                choice('checkbox', 'I have checked the tags', { checked: !!lists.tags_trusted, help: 'Only the old Candy Factory (Run) reads this.',
+                    onchange: (e) => saveDataset({ tags_trusted: e.target.checked }) })),
+            h('div', { class: 'card-foot' },
+                h('button', { class: 'quiet', disabled: busy || !page.counts.tagged || lists.tags_locked,
+                    title: lists.tags_locked ? 'The tag files are locked. Untick the lock to apply the lists.' : 'Takes out what the jars and lists keep out, in every tag file. This does not save your review: that is "Save to the tag files" under the review. The old tags stay in each image\'s history.',
+                    onclick: (e) => act(e.target, async () => {
+                        const result = await api('/api/tagger/apply', 'POST');
+                        toast(result.changed ? `${plural(result.changed, 'tag file')} brought in line. Their tag checks are now out of date.` : 'Every tag file already follows the jars and lists.');
+                        await load();
+                        refreshAll();
+                    }) }, 'Apply the jars and lists to the tag files')));
+    }
+
+    async function saveDataset(change) {
+        await act(null, async () => {
+            const saved = (await api('/api/dataset/settings', 'PUT', change)).settings;
+            if (App.dataset.open) App.dataset.settings = saved;
+            for (const key of Object.keys(page.lists)) if (key in saved) page.lists[key] = saved[key];
+            if (change.leave_out) page.jars.forEach((jar) => { if (jar.id in change.leave_out) jar.active = change.leave_out[jar.id]; });
+        });
+    }
+
+    async function saveThinking(change) {
+        await act(null, async () => {
+            const data = await api('/api/tags/settings', 'PUT', change);
+            page.thinking = data.thinking;
+            App.settings.tag_thinking_check = data.thinking.check;
+            App.settings.tag_thinking_notes = data.thinking.notes;
+        });
+    }
+
+    // ---- The right column: the batch review --------------------------------------------------------
+
+    // How tags are compared: "Red_Hair" and "red hair" are the same.
+    const same = (text) => String(text).toLowerCase().replace(/_/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+    const hit = (tagText) => !!query && same(tagText).includes(query);
+    function rowTags(row) {
+        return [...row.tags_now, ...(row.final || []), ...(row.remove || []).map((r) => r.tag), ...(row.add || []).map((a) => a.tag), ...(row.unsure || [])];
+    }
+    function found(row) {
+        return !query || same(row.rel).includes(query) || rowTags(row).some(hit);
+    }
+
+    function shown(row) {
+        if (!found(row)) return false;
+        if (showing === 'look') return needsLook(row);
+        if (showing === 'notes') return row.checked && row.notes_state !== 'empty';
+        return true;
+    }
+
+    function filterBar() {
+        const c = counts();
+        return segmented([['all', `All (${c.images})`], ['look', `Need a look (${c.need_look})`], ['notes', `With tag notes (${c.with_notes})`]], showing, (value) => {
+            showing = value;
+            localStorage.setItem('labelsShow', value);
+            drawList(true);
+        }, { label: 'Which images to show' });
+    }
+
+    // Find the images that have a tag (or part of one), or by file name. The tags it finds are marked.
+    let searchCount = null;
+    function searchBox() {
+        const input = h('input', { type: 'search', value: query, placeholder: 'Find images by tag or file name, such as apron or floof',
+            'aria-label': 'Find images by tag or file name', spellcheck: 'false',
+            oninput: debounce((e) => { query = same(e.target.value); drawList(true); }, 150) });
+        searchCount = h('span', { class: 't-meta' });
+        return h('div', { class: 'tagrev-search' }, input, searchCount);
+    }
+
+    function reviewCard() {
+        listSlot = h('div', { class: 'tagrev-list' });
+        footSlot = h('div', { class: 'card-foot tagrev-foot' }, ...footParts());
+        filterSlot = h('div', null, filterBar());
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Tag review', h('span', { class: 't-plain' }, 'step 3, every image as the model sorted its tags')), filterSlot),
+            h('p', { class: 't-help' }, 'Click a kept tag to take it out, a removed one to put it back. Where the model got it wrong, write tag notes under the hint, then send them all with the button at the bottom.'),
+            searchBox(),
+            listSlot, footSlot);
+    }
+
+    // The send button is made once and only updated after that: a save that lands between pressing and
+    // releasing the mouse must not swap the button out from under the click.
+    let sendButton = null, saveButton = null, footText = null, footProgress = null;
+    function footParts() {
+        sendButton = h('button', { onclick: () => act(null, async () => {
+            sendButton.disabled = true;
+            try {
+                await flushNotes();
+                page = await api('/api/tags/adjust', 'POST');
+                watch();
+                refreshAll();
+            } finally { updateFoot(); }
+        }) }, 'Review and adjust tags');
+        saveButton = h('button', { class: 'quiet', onclick: () => saveTags(null) }, 'Save to the tag files');
+        footText = h('span', { class: 't-help' });
+        footProgress = h('div', { class: 'tagrev-progress' });
+        updateFoot();
+        return [footProgress, sendButton, saveButton, footText,
+            h('span', { class: 'push' },
+                h('a', { href: '/api/tags/export', title: 'Every image\'s tags, the replies, your notes, what they changed and the final lists, for you or another model to read' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                h('a', { href: '/api/tags/export?format=json', title: 'The same, with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))];
+    }
+
+    // The button, its line and, while the model works, a progress bar: the foot stays in view while you scroll.
+    function updateFoot() {
+        if (!sendButton) return;
+        const c = counts(), job = page.job || {};
+        const running = job.state === 'running';
+        sendButton.disabled = running || !c.notes_waiting;
+        // One main button: sending tag notes while there are some, then saving the reviewed tags.
+        sendButton.className = c.notes_waiting || !c.to_save ? '' : 'quiet';
+        saveButton.className = c.notes_waiting || !c.to_save ? 'quiet' : '';
+        saveButton.disabled = running || !c.to_save;
+        saveButton.textContent = c.to_save ? `Save to the tag files (${c.to_save})` : 'Save to the tag files';
+        footText.textContent = running ? (job.stopping ? 'Stopping after the ones in flight…' : '')
+            : c.notes_waiting ? `${plural(c.notes_waiting, 'image')} with new tag notes. Each goes to that image's own chat; the rest stay as they are.`
+                : c.to_save ? `${plural(c.to_save, 'reviewed list')} not in the tag files yet.`
+                    : job.kind === 'notes' && job.message ? job.message
+                        : 'Write tag notes under an image\'s hint, then press "Review and adjust tags" to send them all at once.';
+        if (!running) { footProgress.replaceChildren(); footProgress.hidden = true; return; }
+        footProgress.hidden = false;
+        const flying = (job.in_flight || []).map((card) => card.rel).join(', ');
+        footProgress.replaceChildren(h('div', { class: 'progress' },
+            h('div', { class: 'progress-top' },
+                h('span', null, `${job.kind === 'notes' ? 'Applying tag notes' : 'Checking tags'}: ${job.done} of ${job.total}`),
+                h('span', { class: 't-meta' }, flying ? `now: ${flying}` : 'getting ready…')),
+            h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
+            App.polling ? h('p', { class: 't-meta', style: 'margin-top:4px' }, 'Live updates are not reaching this page, so it checks every 2 seconds.') : null);
+    }
+
+    // Save every tag notes box that has changed and wait for all of them, so nothing typed is left behind.
+    async function flushNotes() {
+        for (const area of $$('textarea[data-notes]', panel)) {
+            const id = Number(area.dataset.notes), row = page.images.find((r) => r.id === id);
+            if (row && area.value.trim() !== (row.notes || '').trim()) await saveNotes(id, area.value);
+        }
+        await Promise.all([...pendingSaves]);
+    }
+
+    function saveNotes(id, text) {
+        const saving = api(`/api/tags/${id}/notes`, 'PUT', { text }).then((view) => {
+            if ((drafts.get(id) || '').trim() === (view.notes || '').trim()) drafts.delete(id);
+            updateRow(view);
+        }).catch((err) => toast(err.message, true));
+        pendingSaves.add(saving);
+        saving.finally(() => pendingSaves.delete(saving));
+        return saving;
+    }
+
+    function updateRow(view) {
+        const at = page.images.findIndex((r) => r.id === view.id);
+        if (at >= 0) page.images[at] = view;
+        drawList(false);
+        updateFoot();
+        if (filterSlot) filterSlot.replaceChildren(filterBar());
+    }
+
+    // Write reviewed lists into the tag files: all of them, or one image's.
+    function saveTags(ids) {
+        return act(null, async () => {
+            const n = ids ? ids.length : counts().to_save;
+            const locked = page.lists.tags_locked ? ' Your tag files are locked against automatic changes; saving your review is your own step, so it writes them anyway.' : '';
+            if (!ids && !confirm(`Write the reviewed tags of ${plural(n, 'image')} into ${n === 1 ? 'its tag file' : 'their tag files'} (picture.txt)? Each old tag file stays in that image's history.${locked}`)) return;
+            const result = await api('/api/tags/save', 'POST', ids ? { ids } : {});
+            const { saved, unchanged, out_of_date: stale } = result;
+            page = result;
+            refreshAll();
+            toast(`${plural(saved, 'tag file')} saved` + (unchanged ? `, ${unchanged} already up to date` : '')
+                + (stale.length ? `. Left alone because they are out of date: ${stale.join(', ')}. Check those again first.` : '.'), stale.length > 0);
+        });
+    }
+
+    function hand(id, action, tag) {
+        act(null, async () => updateRow(await api(`/api/tags/${id}/hand`, 'POST', { action, tag })));
+    }
+
+    // A tag you can click. Enter and Space work too, because it is a button.
+    const mark = (el, tagText) => { if (hit(tagText)) el.classList.add('hit'); return el; };
+    const kept = (row, item) => mark(keptTag(row, item), item.tag);
+    const keptTag = (row, item) => {
+        const out = () => hand(row.id, 'out', item.tag);
+        if (item.how === 'unsure') return chip('info', `? ${item.tag}`, { title: 'Kept, but the model is unsure of it. Click to take it out.', onclick: out });
+        if (item.how === 'unplaced') return chip('warn', item.tag, { title: 'The model did not place this tag, so it was kept. Click to take it out.', onclick: out });
+        if (item.how === 'back') return chip('ok', item.tag, { title: 'You put this back. Click to take it out again.', onclick: out });
+        return tag(item.tag, { class: 'clickable', title: 'Click to take this tag out', onclick: out });
+    };
+
+    function fieldsView(row) {
+        const line = (name, items, title) => h('div', { class: 'tagrev-row' },
+            h('span', { class: 'tagrev-name', title }, name),
+            h('div', { class: 'chips' }, items.length ? items : h('span', { class: 't-meta' }, 'none')));
+        return h('div', { class: 'tagrev-fields' },
+            line('KEEP', row.keep.map((item) => kept(row, item)), 'The tags that stay'),
+            line('ADD', row.add.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to take this tag out', onclick: () => hand(row.id, 'out', item.tag) }), item.tag)), 'New tags'),
+            line('REMOVE', row.remove.map((item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to put this tag back', onclick: () => hand(row.id, 'back', item.tag) }), item.tag)), 'The tags that go'),
+            line('UNSURE', row.unsure.map((t) => mark(tag(t), t)), 'Tags the model kept but is unsure of'));
+    }
+
+    function notesChanged(row) {
+        if (!row.notes_round || row.notes_failed || !row.changed_by_notes) return null;
+        const { added, removed } = row.changed_by_notes;
+        if (!added.length && !removed.length) return notice('warn', 'Your tag notes changed nothing.', 'Read the reply with "Notes request", or change the notes and send them again.');
+        return h('div', { class: 'tagrev-row' }, h('span', { class: 'tagrev-name', title: 'What the reply to your tag notes changed, against the first check' }, 'NOTES'),
+            h('div', { class: 'chips' }, added.map((t) => chip('ok', `added ${t}`)), removed.map((t) => chip('bad', `removed ${t}`))));
+    }
+
+    function problems(row) {
+        const out = [];
+        if (row.check && row.check.error) out.push(notice('warn', 'The tag check needs a look.', row.check.error));
+        if (row.notes_failed) out.push(notice('warn', 'The reply to your tag notes needs a look.', `${row.notes_round.error || ''} The first check's answer is still in force.`));
+        if ((row.unplaced || []).length) out.push(notice('warn', 'Not placed by the model, so kept:', row.unplaced.join(', ')));
+        if ((row.problems || []).length) out.push(notice('info', 'What the app did with the reply:', row.problems.join(' ')));
+        if (row.stale) out.push(notice('warn', `Out of date: ${row.stale} since the check.`, 'Check the tags again to bring it up to date. Nothing is redone by itself.'));
+        return out;
+    }
+
+    function roundMeta(row, which) {
+        const sent = which === 'notes' ? row.notes_round : row.check;
+        if (!sent) return null;
+        const followed = !!sent.thinking === !!sent.thought;
+        return [h('span', { class: 't-meta' }, `${which === 'notes' ? 'Notes' : 'Check'}: ${sent.seconds} s, thinking ${sent.thinking ? 'on' : 'off'}`),
+            followed ? null : chip('warn', sent.thinking ? 'no thinking seen' : 'thought anyway', { title: 'Thinking did not follow the switch. Click "Test connection" in Candy Shop (Connect), or set thinking in LM Studio.' }),
+            h('button', { class: 'ghost small', onclick: () => showRequest(row, which) }, which === 'notes' ? 'Notes request' : 'Request')];
+    }
+
+    function statusChips(row) {
+        if (!row.checked) return [tag(row.tags_now.length ? 'not checked' : 'no tag file')];
+        const out = [];
+        if (row.failed || row.notes_failed) out.push(chip('warn', 'needs a look'));
+        else out.push(chip('ok', row.notes_round ? 'notes applied' : 'checked'));
+        if (row.stale) out.push(chip('warn', 'out of date'));
+        if (row.notes_state === 'unsent') out.push(chip('info', 'notes not sent'));
+        if (row.notes_state === 'changed') out.push(chip('info', 'notes changed'));
+        if (!row.stale) out.push(row.in_file ? tag('in the tag file', { title: row.saved_at ? `Saved ${new Date(row.saved_at * 1000).toLocaleString()}` : 'The tag file already holds this list.' })
+            : chip('info', 'not saved yet', { title: 'The tag file still holds the old list. Save to write this one into it.' }));
+        out.push(tag(plural(row.final.length, 'tag')));
+        return out;
+    }
+
+    function notesBox(row) {
+        const status = { empty: 'what to change, in plain words', unsent: 'not sent yet', changed: 'changed since sent: sending again redoes the correction', sent: 'sent' }[row.notes_state];
+        const area = keepSaved(h('textarea', { rows: 2, value: drafts.has(row.id) ? drafts.get(row.id) : row.notes || '', 'data-notes': row.id, 'data-focus': `notes-${row.id}`,
+            placeholder: 'remove apron, she wears a shrine maiden outfit; add slit pupils',
+            // The button below counts what you type at once; the notes themselves are saved when you click away.
+            oninput: (e) => { drafts.set(row.id, e.target.value); updateFoot(); } }), (text) => saveNotes(row.id, text));
+        return field('Tag notes', area, { plain: status, attrs: { class: 'tagrev-notes' } });
+    }
+
+    function addByHand(row) {
+        const input = h('input', { type: 'text', placeholder: 'add a tag by hand', 'data-focus': `add-${row.id}`, 'aria-label': `Add a tag to ${row.rel}`,
+            onkeydown: (e) => { if (e.key === 'Enter') add(); } });
+        const add = () => { if (input.value.trim()) hand(row.id, 'add', input.value); };
+        return h('div', { class: 'row tagrev-add' }, input, h('button', { class: 'quiet small', onclick: add }, 'Add'));
+    }
+
+    function pictureSize(id) {
+        const image = ((App.dataset || {}).images || []).find((i) => i.id === id);
+        return image && image.width && image.height ? { width: image.width, height: image.height } : {};
+    }
+
+    function imageBlock(row) {
+        return h('div', { class: 'tagrev', 'data-id': row.id },
+            h('img', { class: 'tagrev-pic', src: thumbUrl(row.id), loading: 'lazy', alt: row.rel, title: 'Click to see the image at full size', onclick: () => viewImage(row.id, row.rel), ...pictureSize(row.id) }),
+            h('div', { class: 'tagrev-body' },
+                h('div', { class: 'tagrev-head' }, h('b', null, row.rel), h('div', { class: 'chips' }, statusChips(row))),
+                h('div', { class: 'row tagrev-meta' }, roundMeta(row, 'check'), roundMeta(row, 'notes'),
+                    row.checked && !row.stale && !row.in_file ? h('button', { class: 'ghost small', title: 'Write this image\'s reviewed tags into its tag file', onclick: () => saveTags([row.id]) }, 'Save to tag file') : null),
+                hintBox(row.id, row.note, () => refreshSoon(), { class: 'tagrev-hint', 'data-focus': `hint-${row.id}` }),
+                row.checked ? fieldsView(row)
+                    : h('div', null, h('p', { class: 't-help', style: 'margin-bottom:8px' }, row.tags_now.length ? 'Not checked yet. Its tag file:' : 'No tag file yet. Tag the images first.'),
+                        h('div', { class: 'chips' }, row.tags_now.map((t) => mark(tag(t), t)))),
+                row.checked ? notesChanged(row) : null,
+                row.checked ? problems(row) : null,
+                row.checked ? addByHand(row) : null,
+                row.checked ? notesBox(row) : null));
+    }
+
+    // Redraw only the images that changed. A box you are typing in is never redrawn under you; if focus was
+    // in a redrawn image, it comes back to the same box.
+    function drawList(all) {
+        if (!listSlot) return;
+        const rows = page.images.filter(shown);
+        const active = document.activeElement;
+        // Only a text box you are writing in holds its image back; a clicked tag or the add box may be redrawn.
+        const holder = active && active.tagName === 'TEXTAREA' && listSlot.contains(active) ? active.closest('.tagrev') : null;
+        const keep = new Set();
+        const nodes = rows.map((row) => {
+            keep.add(row.id);
+            const sig = JSON.stringify(row) + query;
+            const known = blocks.get(row.id);
+            if (known && known.sig === sig && !all) return known.el;
+            if (known && holder === known.el && !all) return known.el;      // being typed in: leave it be for now
+            const el = imageBlock(row);
+            blocks.set(row.id, { el, sig });
+            return el;
+        });
+        for (const id of [...blocks.keys()]) if (!keep.has(id)) blocks.delete(id);
+        const focusKey = active && active.closest && active.closest('[data-focus]') ? active.closest('[data-focus]').dataset.focus || active.dataset.focus : active && active.dataset ? active.dataset.focus : null;
+        const y = window.scrollY;
+        listSlot.replaceChildren(...(nodes.length ? nodes : [h('p', { class: 't-help' },
+            query ? 'No image here has a tag or file name with those words.' : showing === 'all' ? 'No images in this folder.' : 'No image here right now.')]));
+        if (searchCount) searchCount.textContent = query ? `${plural(rows.length, 'image')} found` : '';
+        if (window.scrollY !== y) window.scrollTo(0, y);
+        if (focusKey && !listSlot.contains(active)) {
+            const again = $(`[data-focus="${focusKey}"]`, listSlot);
+            const target = again && (again.matches('input, textarea') ? again : $('textarea, input', again));
+            if (target) target.focus();
+        }
+    }
+
+    function showRequest(row, which) {
+        act(null, async () => {
+            const data = await api(`/api/tags/${row.id}/request?which=${which}`);
+            const said = (data.body.messages || []).map((m) => {
+                const text = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '[the image]')).join('\n');
+                return h('div', { style: 'margin-bottom:12px' }, h('div', { class: 't-meta' }, m.role === 'system' ? 'System prompt' : m.role === 'assistant' ? 'The model\'s first reply' : 'You (the app)'), h('pre', { class: 'payload' }, text));
+            });
+            overlay(h('div', { class: 'modal' },
+                h('div', { class: 'card-head' }, h('h2', null, `${which === 'notes' ? 'Tag notes' : 'Tag check'}: ${row.rel}`), h('span', { class: 't-meta' }, `thinking ${data.thinking ? 'on' : 'off'}, ${data.thought ? 'seen' : 'not seen'}`)),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Everything the model was sent for this one image, then its answer. Nothing from any other image is in it.'),
+                said,
+                h('h3', null, 'The model\'s answer'), h('pre', { class: 'payload' }, data.reply || '(no answer)'),
+                data.reasoning ? h('details', { style: 'margin-top:12px' }, h('summary', null, 'Thinking'), h('pre', { class: 'payload' }, data.reasoning)) : null,
+                h('details', { style: 'margin-top:12px' }, h('summary', null, 'The whole request, as sent'), h('pre', { class: 'payload' }, JSON.stringify(data.body, null, 2)))), { center: true });
+        });
+    }
+
+    // ---- Drawing the tab and keeping it live -------------------------------------------------------------
+
+    let leftSlot = null;
+    function renderLeft() {
+        if (leftSlot) leftSlot.replaceChildren(taggerCard(), checkCard(), jarsCard());
+    }
+
+    function render() {
+        if (needsDataset(panel)) return;
+        blocks.clear();
+        leftSlot = h('div', null);
+        panel.replaceChildren(h('div', { class: 'cols side-left' }, leftSlot, h('div', null, reviewCard())));
+        renderLeft();
+        drawList(true);
+    }
+
+    // After the batch moves on: new data, the counts on the left, and only the images that changed.
+    function refreshAll() {
+        if (!leftSlot || !leftSlot.isConnected) return;
+        const active = document.activeElement;
+        if (!(active && leftSlot.contains(active))) renderLeft();
+        else refreshLive();
+        drawList(false);
+        updateFoot();
+        if (filterSlot) filterSlot.replaceChildren(filterBar());
+    }
+    const refreshSoon = debounce(() => act(null, async () => { await load(); refreshAll(); }), 400);
+
+    on('tags_progress', (event) => {
+        if (!page) return;
+        const was = page.job && page.job.state, before = page.job && page.job.done;
+        page.job = event;
+        watch();
+        if (App.tab !== 'labels') return;
+        if (was === 'running' && event.state !== 'running') {
+            playGumdrops();
+            act(null, async () => { await load(); refreshAll(); });
+        } else {
+            refreshLive();
+            if (event.done !== before) refreshSoon();
+        }
+    });
+    on('tags_text', (event) => {
+        if (!page || !page.job || App.tab !== 'labels') return;
+        const card = (page.job.in_flight || []).find((c) => c.id === event.id);
+        if (!card) return;
+        Object.assign(card, event);
+        refreshLive();
+    });
+    on('tag_progress', (event) => {
+        if (!page) return;
+        const was = (page.tag_job || {}).state;
+        page.tag_job = event;
+        watch();
+        if (App.tab !== 'labels') return;
+        if (was === 'running' && event.state !== 'running') act(null, async () => { await load(); renderLeft(); drawList(true); });
+        else if (taggerSlot && taggerSlot.isConnected) taggerSlot.replaceChildren(taggerLine());
+    });
+
+    App.tabs.labels = {
+        show: () => act(null, async () => {
+            if (!App.dataset.open) { needsDataset(panel); return; }
+            await load();
+            render();
+        }),
+    };
+})();
