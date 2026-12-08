@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import logging
+import json
 import re
 import time
 from typing import Any, Awaitable, Callable
@@ -128,25 +129,53 @@ def chat(image_url: str, tags: list[str], hint: str, reply: str | None = None, n
 
 # -- reading the reply -----------------------------------------------------------
 
-_LINE = re.compile(r"^[\s>*_#-]*(KEEP|REMOVE|ADD|UNSURE)[\s*_]*:[\s*_]*(.*)$", re.I)
+# A line that starts one of the four fields. Models dress the label up in many ways: bold, a bullet, a number
+# ("1. KEEP:"), a heading ("### KEEP"), or the label alone with the tags on the next line.
+_LINE = re.compile(r"^[\s>*_#-]*(?:\d+[.)]\s*)?[\s*_#]*(KEEP|REMOVE|ADD|UNSURE)[\s*_]*(?::[\s*_]*(.*)|[\s*_#]*)$", re.I)
+
+
+def _tags(value: str) -> list[str]:
+    value = value.strip().strip("*_").strip()
+    if value.lower().strip(" .") in ("", "none", "n/a", "-"):
+        return []
+    return [t.strip().strip("*_`\"'").strip() for t in value.split(",") if t.strip().strip("*_`\"'").strip()]
 
 
 def parse(reply: str) -> tuple[dict[str, list[str]] | None, str]:
     """The four fields from a reply, or (None, why) when it is not the four lines."""
     found: dict[str, list[str]] = {}
+    waiting = ""                            # a label that had nothing after it: its tags may be on the next line
     for line in (reply or "").splitlines():
         match = _LINE.match(line)
         if not match:
+            if waiting and line.strip() and not line.strip().startswith("```"):
+                found[waiting] = _tags(line.strip().lstrip("-*> ").strip())
+                waiting = ""
             continue
         name = match.group(1).upper()
+        waiting = ""
         if name in found:
             continue                        # only the first of each counts
-        value = match.group(2).strip().strip("*_").strip()
-        found[name] = [] if value.lower().strip(" .") in ("", "none", "n/a", "-") else \
-            [t.strip().strip("*_`\"'").strip() for t in value.split(",") if t.strip().strip("*_`\"'").strip()]
+        found[name] = _tags(match.group(2) or "")
+        if not (match.group(2) or "").strip():
+            waiting = name
+    if not found:
+        # The same four fields written as JSON are still an answer.
+        start, end = (reply or "").find("{"), (reply or "").rfind("}")
+        if 0 <= start < end:
+            try:
+                data = json.loads(reply[start:end + 1])
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                for key, value in data.items():
+                    if str(key).upper() in FIELDS and isinstance(value, (list, str)):
+                        found[str(key).upper()] = _tags(", ".join(str(v) for v in value) if isinstance(value, list) else value)
     missing = [name for name in FIELDS if name not in found]
     if missing:
-        return None, f"The reply was not the four lines: {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing."
+        began = " ".join((reply or "").split())[:160]
+        return None, (f"The reply was not the four lines: {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing."
+                      + (f" The reply began: \"{began}{'…' if len(' '.join((reply or '').split())) > 160 else ''}\"" if began else " The reply was empty."))
     return found, ""
 
 

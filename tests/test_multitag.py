@@ -370,3 +370,17 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     assert "Taken out by a rule before the vote: " in text and "watermark (your never-write list" in text and "<summary>Prompt: Audit B" in text
     assert "- Cannot all be true (eye color): blue eyes, green eyes" in text
     assert any(r["final"] for r in trials.export_json(trial)["results"])
+
+
+def test_the_four_lines_are_read_however_the_model_dresses_them():
+    want = {"KEEP": ["a", "b"], "REMOVE": ["c"], "ADD": [], "UNSURE": []}
+    for reply in ("KEEP: a, b\nREMOVE: c\nADD: none\nUNSURE: none",
+                  "1. KEEP: a, b\n2. REMOVE: c\n3. ADD: none\n4. UNSURE: none",
+                  "### KEEP\na, b\n### REMOVE\nc\n### ADD\nnone\n### UNSURE\nnone",
+                  "**KEEP:**\na, b\n**REMOVE:**\nc\n**ADD:**\nnone\n**UNSURE:**\nnone",
+                  '```json\n{"keep": ["a", "b"], "remove": ["c"], "add": [], "unsure": "none"}\n```'):
+        assert tagcheck.parse(reply)[0] == want, reply
+    # A reply that is something else says how it began, so the cause shows without opening anything.
+    fields, why = tagcheck.parse("I looked at the image and the tags all seem fine to me.")
+    assert fields is None and "KEEP, REMOVE, ADD, UNSURE are missing" in why and 'The reply began: "I looked at the image' in why
+    assert tagcheck.parse("")[1].endswith("The reply was empty.")
