@@ -123,12 +123,13 @@
                 h('p', { class: 't-help', style: 'margin:8px 0' }, 'How sure each tagger must be for its vote to count. They start at the middle of each range in your specification; hover over a box to see that value. A change needs no new reading by the taggers.'),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     number(`${p}.pixai.general`, 'PixAI, general'), number(`${p}.canary.general`, 'Canary, general'), number(`${p}.convnext.general`, 'ConvNeXtV2, general'),
-                    number(`${p}.pixai.character`, 'PixAI, character'), number(`${p}.convnext.character`, 'ConvNeXtV2, character'),
-                    b ? number('b.consensus', 'All three lean') : null),
+                    number(`${p}.pixai.character`, 'PixAI, character'), number(`${p}.canary.character`, 'Canary, character'), number(`${p}.convnext.character`, 'ConvNeXtV2, character')),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A character name is kept when any one tagger is this sure of it; names are not voted on and not sent to the model. "Canary, character" is not in your specification: it starts at the Canary\'s own published threshold for Hybrid A, lower for Hybrid B.'),
+                b ? h('div', { class: 'fields', style: '--cols: 3' }, number('b.consensus', 'All three lean', 'All three at or above this agree, even below their own thresholds.')) : null,
                 b ? h('div', { class: 'fields', style: '--cols: 4' },
                     number('b.weak.pixai', 'Weak: PixAI'), number('b.weak.canary', 'Weak: Canary'), number('b.weak.convnext', 'Weak: ConvNeXtV2'), number('b.others', 'Others under')) : null,
                 b ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A tag only one tagger voted for is dropped when it scored under "Weak" there and the other two gave it less than "Others under". Hands, held things, the camera and scenes are never dropped this way.') : null,
-                h('h3', null, 'Kept without a vote', h('span', { class: 't-plain' }, 'from PixAI; never sent to the model')),
+                h('h3', null, 'Kept without a vote', h('span', { class: 't-plain' }, 'never sent to the model; all but characters come from PixAI alone')),
                 h('div', { class: 'choices-row', style: 'margin-bottom:12px' }, kinds.map(([key, label]) => choice('checkbox', label, { checked: cfg.keep_meta.includes(key), disabled: running,
                     onchange: (e) => act(null, async () => {
                         const keep = e.target.checked ? [...cfg.keep_meta, key] : cfg.keep_meta.filter((k) => k !== key);

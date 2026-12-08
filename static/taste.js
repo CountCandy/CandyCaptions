@@ -226,7 +226,7 @@
         const total = sysPicked.systems.size * set.length * seeds.length * modes;
         const pinned = page.images.filter((i) => i.pinned).length;
         const hybrid = [...sysPicked.systems].some((x) => x !== 'classic');
-        const unread = set.filter((i) => !i.scored).length, untagged = set.filter((i) => !i.tags).length;
+        const unread = set.filter((i) => !i.scored).length, untagged = set.filter((i) => !i.tags).length, reviewed = set.filter((i) => i.saved_review).length;
         const go = h('button', { disabled: busy || sysPicked.systems.size < 2 || !set.length, onclick: (e) => act(e.target, async () => {
             live.clear();
             const started = await api('/api/trials/start', 'POST', { kind: 'tagging', label: picked.label, systems: [...sysPicked.systems], images: picked.images,
@@ -248,6 +248,8 @@
                 'Close the app, run install-taggers.bat in the app folder, and start it again.') : null,
             hybrid && unread && page.hybrid_installed ? notice('info', `${plural(unread, 'image')} will be read by the three taggers first.`,
                 'That happens once per image and is kept, so the next test and Label Maker reuse it. The first run also downloads the taggers.') : null,
+            sysPicked.systems.has('classic') && reviewed ? notice('warn', `${plural(reviewed, 'tag file')} ${reviewed === 1 ? 'holds' : 'hold'} a reviewed list you saved.`,
+                'Classic starts from the tag file. For those images it would check a list that was already cleaned up, not the Classic tagger\'s own output, which flatters Classic. For a fair test, run the Classic tagger on them again in Label Maker (Tags) first. The export names them.') : null,
             sysPicked.systems.has('classic') && untagged ? notice('warn', `${plural(untagged, 'image')} ${untagged === 1 ? 'has' : 'have'} no tag file.`,
                 'Classic starts from the tag file, so for those it has nothing to check. Run the tagger in Label Maker (Tags) first for a fair comparison.') : null,
             field('Images', segmented([['all', `Every image (${page.images.length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); }, { label: 'Images', disabled: busy })),
@@ -258,7 +260,8 @@
                 field('Time limit', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 30, max: 3600, value: picked.limit, disabled: busy, onchange: (e) => { picked.limit = Number(e.target.value) || 600; } }), h('span', null, 'seconds')),
                     { help: 'For each request.' })),
             field('Name this test', h('input', { type: 'text', value: picked.label, disabled: busy, placeholder: 'such as "Classic against both hybrids, 16 images"', oninput: (e) => { picked.label = e.target.value; } })),
-            h('p', { class: 't-meta' }, App.settings.model ? `Model: ${App.settings.model} · ${App.settings.requests_at_once || 4} at once` : 'No model chosen yet: pick one in Candy Shop (Connect).'),
+            h('p', { class: 't-meta' }, App.settings.model ? `Model: ${App.settings.model} · thinking ${App.settings.tag_thinking_check === false ? 'off' : 'on'} for every system (set in Label Maker) · ${App.settings.requests_at_once || 4} at once` : 'No model chosen yet: pick one in Candy Shop (Connect).'),
+            (App.settings.requests_at_once || 4) > 1 ? h('p', { class: 't-meta' }, 'The model seconds are timed with several requests running at once, so they run long. For a clean speed number, set "Requests at once" to 1 in Candy Shop (Connect) for that test.') : null,
             h('div', { class: 'card-foot' }, go, busy ? stopButton() : null));
     }
 
@@ -492,9 +495,9 @@
     // One image through one tagging system: its final list, with what only this system kept marked, and what
     // was removed, added and left out.
     function systemCell(c, block, arm) {
-        const only = new Set((block.only[`${shownHints}|${arm.id}`] || []).map((t) => t.toLowerCase()));
+        const only = new Set((c.only || []).map((t) => t.toLowerCase()));
         const why = (t) => { const w = (c.by || {})[t] || (c.why || {})[t]; return w ? `${w[0].toUpperCase()}${w.slice(1)}` : ''; };
-        const line = (name, items, title) => (items.length ? h('div', { class: 'tagrev-row' }, h('span', { class: 'tagrev-name', title }, name), h('div', { class: 'chips' }, items)) : null);
+        const line = (name, items, title) => (items.length ? h('div', { class: 'taste-sys-line' }, h('span', { class: 'tagrev-name', title }, name), h('div', { class: 'chips' }, items)) : null);
         const check = c.check || {};
         const meta = [`seed ${c.seed}`, `${(c.final || []).length} tags`, c.asked ? `model ${c.seconds} s` : 'model not asked', arm.id === 'classic' ? null : `taggers ${c.tagger_seconds} s`,
             c.asked ? `thinking ${check.thought ? 'seen' : 'not seen'}` : null].filter(Boolean);
@@ -503,6 +506,8 @@
                 h('span', { class: 't-meta' }, meta.join(' · ')),
                 check.request ? h('button', { class: 'ghost small', onclick: () => requestOverlay(`${arm.name}, ${block.rel}`, check.request, ((check.request.messages || []).filter((m) => m.role === 'user').map((m) => (Array.isArray(m.content) ? m.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : m.content))[0]) || '') }, 'Request') : null),
             c.error ? notice('error', c.error) : null,
+            c.error && (c.final || []).length ? h('p', { class: 't-help' }, 'Left out of the "only here" comparison, because this result needs a look.') : null,
+            !c.error && c.compared === false ? h('p', { class: 't-help' }, 'Nothing to compare with: the other systems need a look on this image.') : null,
             line('FINAL', (c.final || []).map((t) => (only.has(t.toLowerCase()) ? chip('info', t, { title: `Only this system kept it. ${why(t)}` }) : tag(t, { title: why(t) }))), 'The list this system hands to your review. Highlighted: no other system kept it.'),
             line('REMOVED', (c.removed || []).map((t) => chip('bad', h('s', null, t), { title: why(t) })), 'Taken out by the model, or by a rule'),
             line('ADDED', (c.added || []).map((t) => chip('ok', `+ ${t}`, { title: why(t) })), arm.id === 'classic' ? 'Added by the tag check' : 'Picked by the model from the fixed menus'),
@@ -514,7 +519,7 @@
     }
 
     function systemsResultsCard(d) {
-        const columns = `120px repeat(${d.arms.length}, minmax(0, 1fr))`;
+        const columns = `96px repeat(${d.arms.length}, minmax(0, 1fr))`;
         const zero = (n) => n || h('span', { class: 'muted' }, '0');
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' },
@@ -524,17 +529,20 @@
                         : h('span', { class: 't-meta' }, d.hints === 'with' ? 'With hints' : 'Without hints'),
                     h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
                     h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request and every tagger\'s scores' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
-            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Tagging systems · ${d.model || 'model not recorded'} · seeds ${d.seeds.join(', ')} · ${d.count} results · ${d.state}. Nothing here is scored; export the test to hand it to your scoring model.`),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Tagging systems · ${shownHints === 'with' ? 'with' : 'without'} hints shown · ${d.model || 'model not recorded'} · thinking ${(d.arms[0] || {}).thinking ? 'on' : 'off'} · seeds ${d.seeds.join(', ')} · ${d.count} results · ${d.state}. Nothing here is scored; export the test to hand it to your scoring model.`),
+            d.classic_reviewed.length ? notice('warn', `Classic started from a reviewed list you had saved for ${plural(d.classic_reviewed.length, 'image')}, not from the tagger's own output.`, d.classic_reviewed.join(', ')) : null,
+            d.thresholds ? h('details', { style: 'margin-bottom:8px' }, h('summary', { class: 't-help' }, 'The hybrid thresholds this test ran with'),
+                h('p', { class: 't-meta', style: 'margin-top:4px' }, Object.entries(d.thresholds).filter(([k]) => k !== 'keep_meta').map(([k, v]) => `${k} ${v}`).join(' · '), ` · kept without a vote: ${(d.thresholds.keep_meta || []).join(', ') || 'none'}`)) : null,
             h('div', { class: 'table-wrap' }, h('table', null,
-                h('thead', null, h('tr', null, h('th', null, 'System'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Images'), h('th', { class: 'num' }, 'Need a look'),
+                h('thead', null, h('tr', null, h('th', null, 'System'), h('th', { class: 'num', title: 'Tag lists made: one per image and seed' }, 'Lists'), h('th', { class: 'num' }, 'Need a look'),
                     h('th', { class: 'num', title: 'Tags in the final list, per image' }, 'Tags each'),
-                    h('th', { class: 'num', title: 'Tags in the final list that no other system kept, in all' }, 'Only here'),
-                    h('th', { class: 'num', title: 'Kept without asking the model, per image' }, 'Agreed each'),
-                    h('th', { class: 'num', title: 'Sent to the model, per image' }, 'Sent each'),
+                    h('th', { class: 'num', title: 'Tags in the final list that no other system kept for the same image and seed, in all' }, 'Only here'),
+                    h('th', { class: 'num', title: 'Kept without asking the model, per image' }, 'Agreed'),
+                    h('th', { class: 'num', title: 'Sent to the model, per image' }, 'Sent'),
                     h('th', { class: 'num', title: 'Taken out by the model or a rule, in all' }, 'Removed'), h('th', { class: 'num', title: 'Added, in all' }, 'Added'),
                     h('th', { class: 'num', title: 'Left out by code as weak lone tags, in all' }, 'Left out'),
                     h('th', { class: 'num', title: 'Per image: the model request + the three taggers together' }, 'Seconds'))),
-                h('tbody', null, d.summary.map((s) => h('tr', null, h('td', null, s.name), h('td', null, s.hints ? 'with' : 'without'), h('td', { class: 'num' }, s.images), h('td', { class: 'num' }, zero(s.failed)),
+                h('tbody', null, d.summary.filter((s) => s.hints === (shownHints === 'with')).map((s) => h('tr', null, h('td', { style: 'white-space:nowrap' }, s.name), h('td', { class: 'num' }, s.images), h('td', { class: 'num' }, zero(s.failed)),
                     h('td', { class: 'num' }, s.tags), h('td', { class: 'num' }, zero(s.only)), h('td', { class: 'num' }, s.arm === 'classic' ? '–' : s.agreed), h('td', { class: 'num' }, s.audited),
                     h('td', { class: 'num' }, zero(s.removed)), h('td', { class: 'num' }, zero(s.added)), h('td', { class: 'num' }, s.arm === 'classic' ? '–' : zero(s.dropped)),
                     h('td', { class: 'num', title: s.arm === 'classic' ? 'The model request' : 'The model request + the three taggers' }, s.arm === 'classic' ? s.seconds : `${s.seconds} + ${s.tagger_seconds}`)))))),

@@ -67,10 +67,12 @@ META = ("character", "copyright", "style", "meta", "rating")
 
 # The thresholds, from the owner's specification: the middle of each range it gives. Every one can be changed
 # in Label Maker (Tags), and each run keeps a copy of the values it used.
+# The Canary's character thresholds are not in the specification (it took characters from PixAI and ConvNeXtV2
+# only); the owner asked for them on 8 December. A starts at the Canary's own published threshold.
 DEFAULTS: dict[str, float] = {
-    "a.pixai.general": 0.18, "a.pixai.character": 0.28, "a.canary.general": 0.42,
+    "a.pixai.general": 0.18, "a.pixai.character": 0.28, "a.canary.general": 0.42, "a.canary.character": 0.61,
     "a.convnext.general": 0.28, "a.convnext.character": 0.45,
-    "b.pixai.general": 0.13, "b.pixai.character": 0.25, "b.canary.general": 0.28,
+    "b.pixai.general": 0.13, "b.pixai.character": 0.25, "b.canary.general": 0.28, "b.canary.character": 0.50,
     "b.convnext.general": 0.18, "b.convnext.character": 0.35,
     # PixAI's own thresholds for the tags that are kept without a vote.
     "pixai.style": 0.15, "pixai.copyright": 0.24, "pixai.meta": 0.17, "pixai.rating": 0.41,
@@ -417,7 +419,7 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
     votes: dict[str, dict[str, float]] = {}
     kinds: dict[str, str] = {}
     # Metadata: kept without a vote, and never sent to the model. PixAI's artists, series, characters, medium and
-    # rating; and ConvNeXtV2's characters.
+    # rating; and the Canary's and ConvNeXtV2's characters.
     best_rating = max(((v["pixai"][0], k) for k, v in raw.items() if "pixai" in v and v["pixai"][1] == "rating"), default=None)
     for key, by in raw.items():
         px, cn = by.get("pixai"), by.get("convnext")
@@ -432,6 +434,9 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
         if px and px[1] == kind and px[0] >= floor:
             kept = kind != "rating" or (best_rating is not None and best_rating[1] == key)
         if kind == "character" and cn and cn[1] == "character" and cn[0] >= cfg[f"{p}.convnext.character"]:
+            kept = True
+        ca = by.get("canary")
+        if kind == "character" and ca and ca[1] == "character" and ca[0] >= cfg[f"{p}.canary.character"]:
             kept = True
         if kept:
             status[key], why[key] = "meta", kind

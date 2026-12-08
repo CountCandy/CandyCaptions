@@ -145,7 +145,8 @@ ConvNeXtV2-Huge dbv4) and record how sure each one is of each tag. That reading 
 versions, and any change to the thresholds, are worked out from it.
 
 - **Hybrid A.** A tag two taggers agree on, or a tag the third tagger does not know, is kept without asking the
-  model. Characters, series, artists, medium and rating come from PixAI and are kept. Everything else goes to
+  model. Series, artists, medium and rating come from PixAI and are kept; a character name is kept when any
+  one of the three taggers is sure enough of it. Everything else goes to
   the model in one request with the image, and it returns only the tags the image contradicts.
 - **Hybrid B.** Looser thresholds, so more tags come in. A tag only one tagger gave weakly is dropped by code
   (never hands, held things, the camera or scenes). Tags that cannot all be true (two eye colors, two hair

@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import natural_key
-from . import factory, multitag, recipes, sorting, sweettalk, tagcheck, tagtests, trials, thresholds
+from . import factory, multitag, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -679,7 +679,7 @@ def trials_payload() -> dict[str, Any]:
             continue
         images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
                        "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image))),
-                       "reviewed": bool((image.get("tagcheck") or {}).get("check")), "scored": multitag.recorded(image),
+                       "reviewed": bool((image.get("tagcheck") or {}).get("check")), "scored": multitag.recorded(image), "saved_review": tagsystems.saved_review(proj, image),
                        "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip())})
     images.sort(key=lambda image: natural_key(image["rel"]))
     listed = []

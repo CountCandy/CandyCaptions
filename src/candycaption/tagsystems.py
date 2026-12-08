@@ -31,6 +31,13 @@ class TagSystemError(Exception):
     """A tagging-system test cannot be started. The message says why, in plain words."""
 
 
+def saved_review(project: Project, image: dict[str, Any]) -> bool:
+    """True when the image's tag file holds a reviewed list the owner saved from Label Maker, not the Classic
+    tagger's own output. Classic would then be checking a list that was already cleaned up."""
+    saved = ((image.get("tagcheck") or {}).get("saved") or {}).get("tags") or []
+    return bool(saved) and [same(t) for t in saved] == [same(t) for t in split_tags(project.read_tags(image))]
+
+
 def plan(project: Project, body: dict[str, Any], app_settings: dict[str, Any]) -> dict[str, Any]:
     wanted = [s for s in SYSTEMS if s in (body.get("systems") or [])]
     if len(wanted) < 2:
@@ -70,6 +77,7 @@ def plan(project: Project, body: dict[str, Any], app_settings: dict[str, Any]) -
             "facts": tagcheck.known_facts(project), "held": tagcheck.held_tags(project),
             "never": tag_rules(project.store.settings())[1], "first": tagcheck.first_tags(project),
             "thresholds": multitag.config(app_settings) if hybrid else None,
+            "classic_reviewed": [i["rel"] for i in images if saved_review(project, i)] if "classic" in wanted else [],
             "image_ids": [i["id"] for i in images], "images": "pins" if body.get("images") == "pins" else "all"}
 
 
@@ -101,7 +109,9 @@ async def run_one(client: ModelClient, model: str, config: dict[str, Any], arm: 
                 "added": tagcheck.in_order(settled["add"], first), "dropped": [], "unsure": list(settled.get("unsure") or []),
                 "why": {}, "by": {t: "the tag check" for t in settled["remove"] + settled["add"]},
                 "seconds": check["seconds"], "tagger_seconds": 0.0, "asked": True, "error": check["error"],
-                "problems": list(settled.get("notes") or []) + ([f"Not placed by the model, so kept: {', '.join(settled['unplaced'])}."] if settled.get("unplaced") else []),
+                "problems": (["This tag file holds a reviewed list you saved in Label Maker (Tags), not the Classic tagger's own output, "
+                              "so Classic started from a list that was already cleaned up."] if image["rel"] in (config.get("classic_reviewed") or []) else [])
+                + list(settled.get("notes") or []) + ([f"Not placed by the model, so kept: {', '.join(settled['unplaced'])}."] if settled.get("unplaced") else []),
                 "check": {k: check.get(k) for k in ("reply", "reasoning", "thought", "thinking", "request")}}
     if not multitag.recorded(image):
         return {**base, "final": [], "agreed": [], "removed": [], "added": [], "dropped": [], "audited": [], "unsure": [], "why": {}, "by": {},
@@ -127,9 +137,11 @@ async def run_one(client: ModelClient, model: str, config: dict[str, Any], arm: 
 def _only(cells: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
     """For each arm of one image: the tags in its final list that no other arm kept."""
     keys = {arm: {same(t) for t in cell["final"]} for arm, cell in cells.items()}
+    if len(keys) < 2:        # nothing to compare with: every other system failed on this image
+        return {arm: [] for arm in cells}
     out = {}
     for arm, cell in cells.items():
-        others = set().union(*(k for a, k in keys.items() if a != arm)) if len(keys) > 1 else set()
+        others = set().union(*(k for a, k in keys.items() if a != arm))
         out[arm] = [t for t in cell["final"] if same(t) not in others]
     return out
 
@@ -153,11 +165,21 @@ def detail(trial: dict[str, Any]) -> dict[str, Any]:
     for block in by_image.values():
         for with_hints in modes:
             mode = "with" if with_hints else "without"
-            firsts = {arm["id"]: block["cells"][f"{mode}|{arm['id']}"][0] for arm in arms
-                      if block["cells"].get(f"{mode}|{arm['id']}") and not block["cells"][f"{mode}|{arm['id']}"][0]["error"]}
-            for arm_id, tags in _only(firsts).items():
-                block["only"][f"{mode}|{arm_id}"] = tags
-                only_total[(with_hints, arm_id)] = only_total.get((with_hints, arm_id), 0) + len(tags)
+            # Each seed is compared with the same seed in the other systems. A result that needs a look is left
+            # out of the comparison, and gets no "only here" of its own.
+            for seed in config["seeds"]:
+                same_seed = {}
+                for arm in arms:
+                    mine = next((c for c in block["cells"].get(f"{mode}|{arm['id']}") or [] if c["seed"] == seed), None)
+                    if mine is not None:
+                        mine["only"], mine["compared"] = [], False
+                        if not mine["error"]:
+                            same_seed[arm["id"]] = mine
+                for arm_id, tags in _only(same_seed).items():
+                    same_seed[arm_id]["only"], same_seed[arm_id]["compared"] = tags, len(same_seed) > 1
+                    only_total[(with_hints, arm_id)] = only_total.get((with_hints, arm_id), 0) + len(tags)
+                    if seed == config["seeds"][0]:
+                        block["only"][f"{mode}|{arm_id}"] = tags
     summary = []
     for with_hints in modes:
         for arm in arms:
@@ -182,11 +204,24 @@ def detail(trial: dict[str, Any]) -> dict[str, Any]:
             "thinking_control": config.get("thinking_control"), "facts": config.get("facts") or "", "warnings": [],
             "hint_modes": ["with" if h else "without" for h in modes],
             "images": sorted(by_image.values(), key=lambda block: natural_key(block["rel"])),
-            "summary": summary, "count": len(trial["results"])}
+            "summary": summary, "count": len(trial["results"]), "classic_reviewed": config.get("classic_reviewed") or [],
+            "thresholds": config.get("thresholds")}
+
+
+def _onlys(trial: dict[str, Any]) -> dict[tuple[str, bool, str, int], list[str]]:
+    """Each result's "only here" tags, by file, hints, system and seed."""
+    out = {}
+    for block in detail(trial)["images"]:
+        for key, cells in block["cells"].items():
+            mode, arm = key.split("|", 1)
+            for c in cells:
+                out[(block["rel"], mode == "with", arm, c["seed"])] = c.get("only") or []
+    return out
 
 
 def export_json(trial: dict[str, Any]) -> dict[str, Any]:
     config = trial["config"]
+    onlys = _onlys(trial)
     return {
         "test": trial["label"], "kind": "tagging systems", "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(trial["created"])),
         "state": trial["state"], "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"],
@@ -194,14 +229,17 @@ def export_json(trial: dict[str, Any]) -> dict[str, Any]:
                 "review. Classic is the image's tag file, then the tag check. The hybrid systems are three taggers, a vote, and "
                 "the model's audit of the tags that were not agreed on: \"agreed\" never went to the model, \"audited\" did, "
                 "\"removed\" is what the model (or a rule) took out with the reason in \"by\", \"added\" is picked from fixed menus, "
-                "and \"dropped\" was left out by code as a weak lone tag. \"seconds\" is the model request; \"tagger_seconds\" is "
+                "and \"dropped\" was left out by code as a weak lone tag. \"only_here\" is the tags in this final list that no "
+                "other system kept for the same image, hints and seed (empty when this result or all the others need a look). \"seconds\" is the model request; \"tagger_seconds\" is "
                 "the three taggers together. The trigger word is never sent. Nothing was scored by the app.",
         "model_settings": config.get("model_settings"), "dataset_hint": config.get("facts") or "",
         "thresholds": config.get("thresholds"), "trigger_word_never_sent": config.get("held") or [],
+        "classic_started_from_a_saved_review": config.get("classic_reviewed") or [],
         "arms": [{k: arm.get(k) for k in ("id", "name", "about", "thinking", "recipe")} for arm in config["arms"]],
-        "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "note", "final", "agreed", "audited", "removed", "added", "dropped",
-                                           "unsure", "by", "why", "votes", "conflicts", "problems", "seconds", "tagger_seconds", "asked",
-                                           "error", "check")} for r in trial["results"]],
+        "results": [{**{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "note", "final")},
+                     "only_here": onlys.get((r["rel"], r["hints"], r["arm"], r["seed"]), []),
+                     **{k: r.get(k) for k in ("agreed", "audited", "removed", "added", "dropped", "unsure", "by", "why", "votes", "conflicts",
+                                              "problems", "seconds", "tagger_seconds", "asked", "error", "check")}} for r in trial["results"]],
     }
 
 
@@ -222,8 +260,10 @@ def export_markdown(trial: dict[str, Any], settings_line: Callable[[dict[str, An
              *([f"- Model settings (Candy Shop): {settings_line(config['model_settings'])}"] if config.get("model_settings") else []),
              *([f"- Hybrid thresholds: {', '.join(f'{k} {v}' for k, v in config['thresholds'].items() if k != 'keep_meta')}; "
                 f"metadata kept: {_join(config['thresholds'].get('keep_meta'))}"] if config.get("thresholds") else []),
+             *([f"- Classic started from a reviewed list the owner had saved, not the tagger's own output, for: {_join(config['classic_reviewed'])}"]
+               if config.get("classic_reviewed") else []),
              "- Each system's final list is what it would hand to the owner's review. Which tags are true is for the reader to judge; "
-             "the app scored nothing. \"Only here\" lists the tags a system kept that no other system in this test kept.", "",
+             "the app scored nothing. \"Only here\" lists the tags a system kept that no other system kept for the same image, hints and seed.", "",
              "## The systems", ""]
     for arm in config["arms"]:
         lines += [f"- **{arm['name']}**: {arm.get('about') or ''}; thinking {'on' if arm['thinking'] else 'off'}"
@@ -237,20 +277,18 @@ def export_markdown(trial: dict[str, Any], settings_line: Callable[[dict[str, An
     blocks: dict[str, list[dict[str, Any]]] = {}
     for result in trial["results"]:
         blocks.setdefault(result["rel"], []).append(result)
-    onlys = {block["rel"]: block["only"] for block in d["images"]}
+    onlys = _onlys(trial)
     for rel in sorted(blocks, key=natural_key):
         mine = blocks[rel]
         lines += [f"### {rel}", "", f"- Hint: {next((r['note'] for r in mine if r['note']), '') or '(none)'}", ""]
         for r in mine:
             arm = arms.get(r["arm"], {"name": r["arm"]})
             mode = "with" if r["hints"] else "without"
-            only_key = f"{mode}|{r['arm']}"
             lines += [f"**{arm['name']}**, {mode} hint, seed {r['seed']} (model {r['seconds']} s, taggers {r['tagger_seconds']} s)", ""]
             if r["error"]:
                 lines += [f"- Needs a look: {r['error']}"]
             lines += [f"- Final list ({len(r['final'])}): {_join(r['final'])}"]
-            if r["seed"] == mine[0]["seed"]:
-                lines += [f"- Only here: {_join(onlys.get(rel, {}).get(only_key))}"]
+            lines += [f"- Only here: {_join(onlys.get((rel, r['hints'], r['arm'], r['seed'])))}"]
             if r["arm"] != "classic":
                 lines += [f"- Agreed on by the taggers, not sent to the model ({len(r['agreed'])}): {_join(r['agreed'])}",
                           f"- Sent to the model ({len(r['audited'])}): {_join(r['audited'])}"]

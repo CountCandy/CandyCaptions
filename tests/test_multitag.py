@@ -108,6 +108,10 @@ def test_version_b_drops_weak_lone_tags_and_groups_what_cannot_all_be_true():
     assert status_of(lonely) == {"new 2026 tag": "audit", "holding fan": "audit"}
     assert "do not know this tag" in lonely["why"]["new 2026 tag"]
     # All three leaning the same way agree, even under their own thresholds.
+    # A character only the Canary knows is kept at its own threshold, and dropped below it.
+    names = multitag.sort_pool(models(canary={"new girl (2026 show)": (0.7, "character"), "faint girl (show)": (0.55, "character")}), "hybrid-a", CFG)
+    assert names["status"]["new girl (2026 show)"] == "meta" and "faint girl (show)" not in names["status"]
+    assert multitag.sort_pool(models(canary={"faint girl (show)": (0.55, "character")}), "hybrid-b", CFG)["status"]["faint girl (show)"] == "meta"
     lean = multitag.sort_pool(models(pixai={"smile": 0.16}, canary={"smile": 0.2}, convnext={"smile": 0.16}), "hybrid-b", CFG)
     assert status_of(lean) == {"smile": "keep"}
 
