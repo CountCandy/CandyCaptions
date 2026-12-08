@@ -1,4 +1,6 @@
 // Label Maker (Tags): the tagger (step 1), the model's tag check (step 2), and your review with tag notes (step 3).
+// On trial beside steps 1 and 2: the hybrid systems (three taggers, a vote, and the model's audit of what they did
+// not agree on). The switch at the top picks the system for this dataset; the review is the same for all of them.
 // The tagger and "Apply the lists" write tag files. Nothing the model decides does: the reviewed lists stay in
 // the app until the export.
 
@@ -12,7 +14,8 @@
     const pendingSaves = new Set();                        // tag notes still on their way to the app
     const drafts = new Map();                              // tag notes typed but not saved yet, by image id
     let query = '';                                        // what the search box holds, as tags are compared
-    let listSlot = null, footSlot = null, checkSlot = null, taggerSlot = null, filterSlot = null;
+    let listSlot = null, footSlot = null, checkSlot = null, taggerSlot = null, filterSlot = null, hybridSlot = null;
+    let hybridScope = 'new', hybridAgain = false;          // which images a hybrid run takes, and whether the taggers run again
 
     const BY = { check: 'by the check', notes: 'by your notes', you: 'by you' };
     const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -24,6 +27,7 @@
         if (!page) return;
         if ((page.job || {}).state === 'running') watchJob('tags', '/api/tags/status', (status) => [{ type: 'tags_progress', ...status.job }]);
         if ((page.tag_job || {}).state === 'running') watchJob('tagger', '/api/tags/status', (status) => [{ type: 'tag_progress', ...status.tag_job }]);
+        if ((page.hybrid.job || {}).state === 'running') watchJob('hybrid', '/api/tags/status', (status) => [{ type: 'hybrid_progress', ...status.hybrid_job }]);
     }
 
     // An image's tag notes state, counting what you have typed and not saved yet.
@@ -49,6 +53,115 @@
         || (r.notes_round && !r.notes_failed && r.changed_by_notes && !r.changed_by_notes.added.length && !r.changed_by_notes.removed.length));
 
     // ---- The left column: the tagger, the tag check, the Leave-Out Jars ------------------------------------
+
+    const SYSTEM_NAMES = { classic: 'Classic', 'hybrid-a': 'Hybrid A', 'hybrid-b': 'Hybrid B' };
+    const anyRunning = () => (page.job || {}).state === 'running' || (page.tag_job || {}).state === 'running' || (page.hybrid.job || {}).state === 'running';
+
+    function systemCard() {
+        const about = {
+            classic: 'One tagger writes the tag files, then the model checks each list with your hints (steps 1 and 2 below).',
+            'hybrid-a': 'Three taggers vote. Tags they agree on are kept; the model is sent only the rest and returns the ones the image contradicts.',
+            'hybrid-b': 'Three taggers at looser settings. Weak lone tags are dropped, tags that cannot all be true become a pick-one question, and the model picks the viewpoint and framing from fixed menus.',
+        }[page.system];
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Tagging system', h('span', { class: 't-plain' }, 'on trial: pick one for this dataset'))),
+            segmented([['classic', 'Classic'], ['hybrid-a', 'Hybrid A'], ['hybrid-b', 'Hybrid B']], page.system, (value) => act(null, async () => {
+                await saveDataset({ tag_system: value });
+                page.system = value;
+                renderLeft();
+                drawList(false);
+            }), { label: 'Tagging system', disabled: anyRunning() }),
+            h('p', { class: 't-help', style: 'margin-top:8px' }, about),
+            h('p', { class: 't-meta', style: 'margin-top:4px' }, 'Your review, tag notes and "Save to the tag files" work the same for all three. To compare them on the same images, use Taste Test (Test bench), "Tagging systems".'));
+    }
+
+    // The hybrid systems: the three taggers, then the model's audit. One button runs both over the batch.
+    function hybridCard() {
+        const hy = page.hybrid, job = hy.job || {}, running = job.state === 'running', system = page.system, b = system === 'hybrid-b';
+        const cfg = hy.config, todo = hy.to_do[system], c = page.counts;
+        const number = (key, label, help) => field(label, h('input', { type: 'number', min: 0.01, max: 0.99, step: 0.01, value: cfg[key], disabled: running,
+            title: `The specification's value: ${hy.defaults[key]}`,
+            onchange: (e) => act(null, async () => {
+                try { page = await api('/api/tags/hybrid/settings', 'PUT', { [key]: Number(e.target.value) }); } finally { renderLeft(); }
+            }) }), help ? { help } : {});
+        const p = b ? 'b' : 'a';
+        const kinds = [['character', 'Characters'], ['copyright', 'Series'], ['style', 'Artists and styles'], ['meta', 'Medium and meta'], ['rating', 'Rating']];
+        const go = running
+            ? h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/stop', 'POST'); refreshHybrid(); }) },
+                job.stopping ? 'Stopping after the ones in flight…' : 'Stop')
+            : h('button', { disabled: !hy.installed || anyRunning(), onclick: (e) => act(e.target, async () => {
+                const again = hybridScope === 'all' ? c.checked : page.images.filter((r) => r.checked && (r.stale || r.system !== system)).length;
+                if (again && !confirm(`Run ${SYSTEM_NAMES[system]} on ${plural(again, 'image')} that already ${again === 1 ? 'has' : 'have'} a tag review? The earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again. No tag file changes until you save.`)) return;
+                page = await api('/api/tags/hybrid', 'POST', { system, scope: hybridScope, again: hybridScope === 'all' && hybridAgain });
+                watch();
+                refreshAll();
+            }) }, 'Tag and audit');
+        hybridSlot = h('div', null, hybridLive());
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, SYSTEM_NAMES[system], h('span', { class: 't-plain' }, 'three taggers, then the model\'s audit'))),
+            h('p', { class: 't-help' }, 'Steps 1 and 2 in one. Each tagger reads every image once and records how sure it is of each tag; ',
+                'both versions, and any change to the thresholds, are worked out from that one reading. Then the model gets one request per image.'),
+            hy.installed ? null : notice('warn', 'The hybrid taggers need PyTorch, an extra install.',
+                'Close the app, run install-taggers.bat in the app folder (a download of a few GB), and start it again. On Linux or a Mac: uv sync --extra taggers'),
+            hy.no_card ? notice('warn', 'The taggers ran on the CPU, which is slow.',
+                'This PyTorch cannot use your graphics card. Close the app and run install-taggers.bat in the app folder; it swaps in the NVIDIA build.') : null,
+            h('div', { class: 'stack', style: 'margin-bottom:16px' }, hy.models.map((m) => h('div', { class: 'row' },
+                m.ready ? chip('ok', m.name, { title: 'Downloaded' }) : tag(m.name, { title: 'Downloaded the first time you run it' }),
+                h('span', { class: 't-meta' }, m.ready ? m.about : `${m.about}. Not downloaded yet${m.gated ? ': needs a free Hugging Face login' : ''}.`)))),
+            hy.models.some((m) => m.gated && !m.ready) && !hy.token ? notice('info', 'ConvNeXtV2 asks for a Hugging Face login.',
+                ['Open ', h('a', { href: 'https://huggingface.co/animetimm/convnextv2_huge.dbv4-full', target: '_blank', rel: 'noopener' }, 'its page'),
+                    ', log in and click the button to agree. Then make an access token (Settings, Access Tokens, type Read) and paste it into Candy Shop (Connect), Advanced, "Hugging Face token".']) : null,
+            datasetHintBox({ disabled: running, onsave: () => refreshSoon() }),
+            h('div', { class: 'stack', style: 'margin-bottom:8px' },
+                toggle('Think during the audit', { checked: page.thinking.check, disabled: running, onchange: (e) => saveThinking({ check: e.target.checked }) }),
+                toggle('Think when applying tag notes', { checked: page.thinking.notes, disabled: running, onchange: (e) => saveThinking({ notes: e.target.checked }) })),
+            field('Which images', segmented([['new', `New or out of date (${todo})`], ['all', `Every image (${c.images})`]], hybridScope, (value) => { hybridScope = value; renderLeft(); }, { label: 'Which images', disabled: running })),
+            hybridScope === 'all' ? choice('checkbox', 'Run the three taggers again too', { checked: hybridAgain, disabled: running,
+                help: `${hy.scored} of ${c.images} images already have all three readings; without this they are reused.`,
+                onchange: (e) => { hybridAgain = e.target.checked; } }) : null,
+            h('details', null, h('summary', null, `Thresholds for ${SYSTEM_NAMES[system]}`),
+                h('p', { class: 't-help', style: 'margin:8px 0' }, 'How sure each tagger must be for its vote to count. They start at the middle of each range in your specification; hover over a box to see that value. A change needs no new reading by the taggers.'),
+                h('div', { class: 'fields', style: '--cols: 3' },
+                    number(`${p}.pixai.general`, 'PixAI, general'), number(`${p}.canary.general`, 'Canary, general'), number(`${p}.convnext.general`, 'ConvNeXtV2, general'),
+                    number(`${p}.pixai.character`, 'PixAI, character'), number(`${p}.convnext.character`, 'ConvNeXtV2, character'),
+                    b ? number('b.consensus', 'All three lean') : null),
+                b ? h('div', { class: 'fields', style: '--cols: 4' },
+                    number('b.weak.pixai', 'Weak: PixAI'), number('b.weak.canary', 'Weak: Canary'), number('b.weak.convnext', 'Weak: ConvNeXtV2'), number('b.others', 'Others under')) : null,
+                b ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A tag only one tagger voted for is dropped when it scored under "Weak" there and the other two gave it less than "Others under". Hands, held things, the camera and scenes are never dropped this way.') : null,
+                h('h3', null, 'Kept without a vote', h('span', { class: 't-plain' }, 'from PixAI; never sent to the model')),
+                h('div', { class: 'choices-row', style: 'margin-bottom:12px' }, kinds.map(([key, label]) => choice('checkbox', label, { checked: cfg.keep_meta.includes(key), disabled: running,
+                    onchange: (e) => act(null, async () => {
+                        const keep = e.target.checked ? [...cfg.keep_meta, key] : cfg.keep_meta.filter((k) => k !== key);
+                        page = await api('/api/tags/hybrid/settings', 'PUT', { keep_meta: keep });
+                        renderLeft();
+                    }) }))),
+                h('div', { class: 'fields', style: '--cols: 4' },
+                    number('pixai.copyright', 'Series'), number('pixai.style', 'Artists'), number('pixai.meta', 'Meta'), number('pixai.rating', 'Rating')),
+                h('button', { class: 'quiet small', disabled: running, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/hybrid/settings', 'PUT', { reset: true }); renderLeft(); }) }, 'Put the specification\'s values back')),
+            hybridSlot,
+            h('div', { class: 'card-foot' }, go,
+                h('span', { class: 'push' },
+                    h('a', { href: '/api/tags/export', title: 'Every image\'s tags, how each got where it is, your notes and the final lists' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                    h('a', { href: '/api/tags/export?format=json', title: 'The same, with every request and every tagger\'s scores' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))));
+    }
+
+    function hybridLive() {
+        const job = page.hybrid.job || {};
+        if (job.state !== 'running') return job.message ? notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message) : null;
+        return h('div', { class: 'well', role: 'status', style: 'margin-bottom:8px' },
+            h('div', { class: 'progress' },
+                h('div', { class: 'progress-top' }, h('span', null, `Step ${job.step_number || 1} of ${job.steps}: ${job.step || 'getting ready'}`),
+                    h('span', { class: 't-meta' }, job.step_total ? `${job.step_done} of ${job.step_total}` : '')),
+                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.step_total ? (job.step_done / job.step_total) * 100 : 0}%` }))),
+            (job.in_flight || []).map((card) => h('div', { class: 'labels-flight' },
+                h('div', { class: 't-meta' }, h('b', null, card.rel), ` · ${card.seconds} s`, card.thinking && !card.text ? ' · thinking' : ''),
+                card.text ? h('pre', null, card.text.slice(-300)) : card.thinking ? h('pre', { class: 'labels-thinking' }, card.thinking.slice(-300)) : null)),
+            pollingNote());
+    }
+
+    function refreshHybrid() {
+        if (hybridSlot && hybridSlot.isConnected) hybridSlot.replaceChildren(hybridLive());
+    }
 
     function taggerCard() {
         const job = page.tag_job || {}, running = job.state === 'running', c = page.counts;
@@ -388,8 +501,19 @@
         if (item.how === 'unplaced') return chip('warn', item.tag, { title: 'The model did not place this tag, so it was kept. Click to take it out.', onclick: out });
         if (item.how === 'back') return chip('ok', item.tag, { title: 'You put this back. Click to take it out again.', onclick: out });
         if (item.how === 'held') return chip('info', [item.tag, h('span', { class: 'plain' }, 'trigger word')], { title: 'The trigger word is never sent to the model, so it always stays. Click to take it out.', onclick: out });
-        return tag(item.tag, { class: 'clickable', title: 'Click to take this tag out', onclick: out });
+        return tag(item.tag, { class: 'clickable', title: `${because(row, item.tag)}Click to take this tag out`, onclick: out });
     };
+    // For a hybrid review: why a tag is where it is, and what each tagger gave it.
+    const TAGGERS = { pixai: 'PixAI', canary: 'Canary', convnext: 'ConvNeXtV2' };
+    function because(row, tagText) {
+        const hy = row.hybrid;
+        if (!hy) return '';
+        const votes = hy.votes[tagText] || {};
+        const scores = Object.keys(TAGGERS).filter((m) => m in votes).map((m) => `${TAGGERS[m]} ${Math.round(votes[m] * 100)}%`).join(', ');
+        const why = hy.by[tagText] || hy.why[tagText];
+        return why ? `${why[0].toUpperCase()}${why.slice(1)}${scores ? ` (${scores})` : ''}. ` : '';
+    }
+    const byWhom = (row, item) => (row.hybrid && item.by === 'check' ? (row.hybrid.by[item.tag] ? 'by the audit' : 'by the taggers') : BY[item.by]);
 
     function fieldsView(row) {
         const line = (name, items, title) => h('div', { class: 'tagrev-row' },
@@ -397,9 +521,23 @@
             h('div', { class: 'chips' }, items.length ? items : h('span', { class: 't-meta' }, 'none')));
         return h('div', { class: 'tagrev-fields' },
             line('KEEP', row.keep.map((item) => kept(row, item)), 'The tags that stay'),
-            line('ADD', row.add.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to take this tag out', onclick: () => hand(row.id, 'out', item.tag) }), item.tag)), 'New tags'),
-            line('REMOVE', row.remove.map((item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, BY[item.by])], { title: 'Click to put this tag back', onclick: () => hand(row.id, 'back', item.tag) }), item.tag)), 'The tags that go'),
-            line('UNSURE', row.unsure.map((t) => mark(tag(t), t)), 'Tags the model kept but is unsure of'));
+            line('ADD', row.add.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to take this tag out`, onclick: () => hand(row.id, 'out', item.tag) }), item.tag)), 'New tags'),
+            line('REMOVE', row.remove.map((item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to put this tag back`, onclick: () => hand(row.id, 'back', item.tag) }), item.tag)), 'The tags that go'),
+            row.hybrid ? null : line('UNSURE', row.unsure.map((t) => mark(tag(t), t)), 'Tags the model kept but is unsure of'),
+            row.hybrid ? hybridFacts(row) : null);
+    }
+
+    // What a hybrid review adds: how the list was made, and the weak lone tags code left out (click one to add it).
+    function hybridFacts(row) {
+        const hy = row.hybrid, c = hy.counts;
+        const secs = Object.values(hy.tagger_seconds || {}).reduce((a, x) => a + x, 0);
+        const final = new Set(row.final.map(same));
+        const dropped = hy.dropped.filter((d) => !final.has(same(d.tag)));
+        return h('div', null,
+            h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
+            Object.keys(hy.conflicts || {}).length ? h('p', { class: 't-meta' }, 'Pick-one questions: ', Object.entries(hy.conflicts).map(([name, tags]) => `${name} (${tags.join(', ')})`).join('; ')) : null,
+            dropped.length ? h('details', null, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
+                h('div', { class: 'chips', style: 'margin-top:8px' }, dropped.map((d) => mark(tag(d.tag, { class: 'clickable taste-below', title: `${d.why}. Click to add it.`, onclick: () => hand(row.id, 'add', d.tag) }), d.tag)))) : null);
     }
 
     function notesChanged(row) {
@@ -412,11 +550,11 @@
 
     function problems(row) {
         const out = [];
-        if (row.check && row.check.error) out.push(notice('warn', 'The tag check needs a look.', row.check.error));
+        if (row.check && row.check.error) out.push(notice('warn', row.hybrid ? 'The audit needs a look.' : 'The tag check needs a look.', row.check.error));
         if (row.notes_failed) out.push(notice('warn', 'The reply to your tag notes needs a look.', `${row.notes_round.error || ''} The first check's answer is still in force.`));
         if ((row.unplaced || []).length) out.push(notice('warn', 'Not placed by the model, so kept:', row.unplaced.join(', ')));
         if ((row.problems || []).length) out.push(notice('info', 'What the app did with the reply:', row.problems.join(' ')));
-        if (row.stale) out.push(notice('warn', `Out of date: ${row.stale} since the check.`, 'Check the tags again to bring it up to date. Nothing is redone by itself.'));
+        if (row.stale) out.push(notice('warn', `Out of date: ${row.stale} since the ${row.hybrid ? 'audit' : 'check'}.`, `${row.hybrid ? 'Run "Tag and audit" again' : 'Check the tags again'} to bring it up to date. Nothing is redone by itself.`));
         return out;
     }
 
@@ -424,7 +562,9 @@
         const sent = which === 'notes' ? row.notes_round : row.check;
         if (!sent) return null;
         const followed = !!sent.thinking === !!sent.thought;
-        return [h('span', { class: 't-meta' }, `${which === 'notes' ? 'Notes' : 'Check'}: ${sent.seconds} s, thinking ${sent.thinking ? 'on' : 'off'}${which === 'notes' ? '' : `, ${row.recipe}`}`),
+        const asked = which === 'notes' || !row.hybrid || row.hybrid.counts.audit + row.hybrid.counts.conflict + row.hybrid.counts.framing > 0 || row.system === 'hybrid-b';
+        if (!asked) return [h('span', { class: 't-meta' }, `${SYSTEM_NAMES[row.system]}: every tag was agreed on, so the model was not asked`)];
+        return [h('span', { class: 't-meta' }, `${which === 'notes' ? 'Notes' : row.hybrid ? 'Audit' : 'Check'}: ${sent.seconds} s, thinking ${sent.thinking ? 'on' : 'off'}${which === 'notes' ? '' : `, ${row.hybrid ? SYSTEM_NAMES[row.system] : row.recipe}`}`),
             followed ? null : chip('warn', sent.thinking ? 'no thinking seen' : 'thought anyway', { title: 'Thinking did not follow the switch. Click "Test connection" in Candy Shop (Connect), or set thinking in LM Studio.' }),
             h('button', { class: 'ghost small', onclick: () => showRequest(row, which) }, which === 'notes' ? 'Notes request' : 'Request')];
     }
@@ -433,7 +573,8 @@
         if (!row.checked) return [tag(row.tags_now.length ? 'not checked' : 'no tag file')];
         const out = [];
         if (row.failed || row.notes_failed) out.push(chip('warn', 'needs a look'));
-        else out.push(chip('ok', row.notes_round ? 'notes applied' : 'checked'));
+        else out.push(chip('ok', row.notes_round ? 'notes applied' : row.hybrid ? 'audited' : 'checked'));
+        if (row.system !== 'classic') out.push(tag(SYSTEM_NAMES[row.system]));
         if (row.stale) out.push(chip('warn', 'out of date'));
         if (row.notes_state === 'unsent') out.push(chip('info', 'notes not sent'));
         if (row.notes_state === 'changed') out.push(chip('info', 'notes changed'));
@@ -473,7 +614,8 @@
                     row.checked && !row.stale && !row.in_file ? h('button', { class: 'ghost small', title: 'Write this image\'s reviewed tags into its tag file', onclick: () => saveTags([row.id]) }, 'Save to tag file') : null),
                 hintBox(row.id, row.note, () => refreshSoon(), { class: 'tagrev-hint', 'data-focus': `hint-${row.id}` }),
                 row.checked ? fieldsView(row)
-                    : h('div', null, h('p', { class: 't-help', style: 'margin-bottom:8px' }, row.tags_now.length ? 'Not checked yet. Its tag file:' : 'No tag file yet. Tag the images first.'),
+                    : h('div', null, h('p', { class: 't-help', style: 'margin-bottom:8px' }, row.tags_now.length ? 'Not checked yet. Its tag file:'
+                        : page.system === 'classic' ? 'No tag file yet. Tag the images first.' : 'Not tagged yet. Click "Tag and audit" on the left.'),
                         h('div', { class: 'chips' }, row.tags_now.map((t) => mark(tag(t), t)))),
                 row.checked ? notesChanged(row) : null,
                 row.checked ? problems(row) : null,
@@ -522,7 +664,7 @@
                 return h('div', { style: 'margin-bottom:12px' }, h('div', { class: 't-meta' }, m.role === 'system' ? 'System prompt' : m.role === 'assistant' ? 'The model\'s first reply' : 'You (the app)'), h('pre', { class: 'payload' }, text));
             });
             overlay(h('div', { class: 'modal' },
-                h('div', { class: 'card-head' }, h('h2', null, `${which === 'notes' ? 'Tag notes' : 'Tag check'}: ${row.rel}`), h('span', { class: 't-meta' }, `thinking ${data.thinking ? 'on' : 'off'}, ${data.thought ? 'seen' : 'not seen'}`)),
+                h('div', { class: 'card-head' }, h('h2', null, `${which === 'notes' ? 'Tag notes' : row.hybrid ? 'Audit' : 'Tag check'}: ${row.rel}`), h('span', { class: 't-meta' }, `thinking ${data.thinking ? 'on' : 'off'}, ${data.thought ? 'seen' : 'not seen'}`)),
                 h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Everything the model was sent for this one image, then its answer. Nothing from any other image is in it.'),
                 said,
                 h('h3', null, 'The model\'s answer'), h('pre', { class: 'payload' }, data.reply || '(no answer)'),
@@ -535,7 +677,7 @@
 
     let leftSlot = null;
     function renderLeft() {
-        if (leftSlot) leftSlot.replaceChildren(taggerCard(), checkCard(), jarsCard());
+        if (leftSlot) leftSlot.replaceChildren(systemCard(), ...(page.system === 'classic' ? [taggerCard(), checkCard()] : [hybridCard()]), jarsCard());
     }
 
     function render() {
@@ -579,6 +721,27 @@
         if (!card) return;
         Object.assign(card, event);
         refreshLive();
+    });
+    on('hybrid_progress', (event) => {
+        if (!page) return;
+        const was = (page.hybrid.job || {}).state, before = (page.hybrid.job || {}).done;
+        page.hybrid.job = event;
+        watch();
+        if (App.tab !== 'labels') return;
+        if (was === 'running' && event.state !== 'running') {
+            playGumdrops();
+            act(null, async () => { await load(); renderLeft(); drawList(false); updateFoot(); });
+        } else {
+            refreshHybrid();
+            if (event.done !== before) refreshSoon();
+        }
+    });
+    on('hybrid_text', (event) => {
+        if (!page || App.tab !== 'labels') return;
+        const card = ((page.hybrid.job || {}).in_flight || []).find((c) => c.id === event.id);
+        if (!card) return;
+        Object.assign(card, event);
+        refreshHybrid();
     });
     on('tag_progress', (event) => {
         if (!page) return;

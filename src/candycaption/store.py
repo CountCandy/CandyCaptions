@@ -45,6 +45,9 @@ DEFAULT_DATASET: dict[str, Any] = {
     # Facts true of every image in the dataset, like a hint for the whole set. Sent with the tag check and the
     # caption (owner, 6 December). Most use for a character or concept LoRA.
     "known_facts": "",
+    # Label Maker (Tags): which tagging system this dataset uses. "classic" is the tagger and the tag check;
+    # "hybrid-a" and "hybrid-b" are the three-tagger pipelines with a model audit (multitag.py), on trial.
+    "tag_system": "classic",
     # Candy Factory (Run): which caption recipe the run uses. Empty: the default for the dataset's kind.
     "caption_recipe": "",
 }
@@ -60,7 +63,7 @@ CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY, rel TEXT UNIQUE, width INTEGER, height INTEGER,
     size INTEGER, mtime REAL, sha TEXT, phash TEXT, health TEXT,
     reviewed INTEGER DEFAULT 0, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT,
-    tagcheck TEXT, captionrun TEXT
+    tagcheck TEXT, captionrun TEXT, multitag TEXT
 );
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, image_id INTEGER, kind TEXT, old TEXT, reason TEXT, created REAL
@@ -69,7 +72,7 @@ CREATE TABLE IF NOT EXISTS testset (image_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY, created REAL, label TEXT, state TEXT, config TEXT, results TEXT);
 """
 
-JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun"}
+JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun", "multitag"}
 
 
 def natural_key(name: str) -> list:
@@ -95,7 +98,7 @@ class Store:
             self._db.executescript(SCHEMA)
             # Stores made before per-image notes existed get the column added.
             have = {row["name"] for row in self._db.execute("PRAGMA table_info(images)")}
-            for column in ("note", "style", "tagging", "tagcheck", "captionrun"):
+            for column in ("note", "style", "tagging", "tagcheck", "captionrun", "multitag"):
                 if column not in have:
                     self._db.execute(f"ALTER TABLE images ADD COLUMN {column} TEXT")
             self._db.commit()

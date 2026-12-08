@@ -139,6 +139,30 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             line = lambda items: ", ".join(items) if items else "none"      # noqa: E731
             return 200, f"KEEP: {line(keep)}\nREMOVE: {line(remove)}\nADD: {line(add)}\nUNSURE: {line(unsure)}", {}
 
+        if lower.startswith("you are a strict danbooru tag auditor"):
+            # The hybrid systems' audit. A candidate with "mock wrong" in it is removed; "mock json" among the
+            # candidates makes the reply something other than JSON. Version B (the scored lines) also picks the
+            # first tag of every conflict group, "from above" and "full body"; "mock menu" picks a framing that
+            # is not in the menu.
+            if "mock json" in lower:
+                return 200, "These tags all look plausible to me.", {}
+            simple = re.search(r"^Candidate tags: (.*)$", text, re.M)
+            if simple:
+                listed = [t.strip() for t in simple.group(1).split(",") if t.strip()]
+                return 200, json.dumps({"remove": [t for t in listed if "mock wrong" in t]}), {}
+            block = text.split("Candidate tags to audit:", 1)[-1].split("\n\n", 1)[0]
+            listed = [line.split(" [", 1)[0].strip() for line in block.splitlines() if " [" in line]
+            groups = {}
+            if "Conflict groups (pick" in text:
+                for line in text.split("Conflict groups (pick", 1)[1].split("\n\n", 1)[0].splitlines()[1:]:
+                    name, _, members = line.partition(": ")
+                    groups[name] = [members.split(",")[0].strip()]
+            return 200, "```json\n" + json.dumps({
+                "objects_setting": {"remove": [t for t in listed if "mock wrong" in t]},
+                "pose_hands_expression": {"remove": []}, "clothing_attributes": {"remove": ["not in the list"] if "mock stray" in lower else []},
+                "conflicts": groups, "viewpoint": ["from above", "sideways"] if "mock menu" in lower else ["from above"],
+                "framing": "extreme close-up" if "mock menu" in lower else "full body"}) + "\n```", {}
+
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
 

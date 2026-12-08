@@ -43,7 +43,7 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   (Style, Character, Concept) or any kind; tag-check recipes are picked in Label Maker. Built-in prompt text lives in
   `prompts/`.
   A test result is tied to the exact recipe it ran with, and the exact request is always available.
-- The trigger word is never sent to the model, and the tag check always keeps it.
+- The trigger word is never sent to the model, and the tag check (and the hybrid audit) always keeps it.
 - A sampling setting the backend ignores (`backends.py`) is never sent and is grayed out in the UI.
   LM Studio's chat endpoint does not list Min P, so it is not sent there; the owner sets it in LM Studio.
 - Tests and recipes write nothing into the dataset folder. The app's own data lives in its data folder.
@@ -62,6 +62,14 @@ step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.
 lists `thresholds.py`. The tagger is `tagger.py`, Flavor Profile is `style.py` and `similar.py`, and live progress
 is `events.py`. A store, settings file or word list saved by the first design still opens: its old parts are
 dropped when read (`store.OLD_KEYS`, `config.OLD_KEYS`, `wordlists.load_wordlists`).
+
+On trial since 8 December: the hybrid tagging systems (`multitag.py`, prompts `audit_a.txt` and `audit_b.txt`),
+an alternative to the tagger plus tag check, picked per dataset (`tag_system`). Three PyTorch taggers (the
+optional `taggers` extra; `install-taggers.bat` on Windows) record their scores once per image in the store's
+`multitag` column; Hybrid A and B are both worked out from those. The result is an ordinary tag-review record
+(`system: "hybrid-a"` or `"hybrid-b"`), so the review, tag notes, saving and Candy Factory are unchanged.
+`tagsystems.py` is Taste Test's comparison of the systems. The owner will keep one of A and B after testing;
+remove the other then. The tests fake the taggers; the real ones cannot be downloaded or run in a cloud session.
 
 Flavor Profile is the one feature that summarizes across a dataset. The owner starts it and approves what it finds,
 and it feeds nothing into the tags or captions by itself.

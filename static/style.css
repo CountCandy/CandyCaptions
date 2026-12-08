@@ -569,6 +569,7 @@ select.pantry-order { width: auto; height: var(--h-small); font-size: var(--text
 .taste-arm:last-of-type + button { margin-top: var(--s2); }
 .taste-result .tagrev-row { margin-top: var(--s2); }
 .taste-result pre.payload { max-height: 160px; }
+.taste-result .chips > * { max-width: 100%; height: auto; min-height: 22px; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 td.taste-now { color: var(--accent); font-weight: 600; }
 .tag.taste-below { opacity: 0.55; }
 

@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import natural_key
-from . import factory, recipes, sorting, sweettalk, tagcheck, tagtests, trials, thresholds
+from . import factory, multitag, recipes, sorting, sweettalk, tagcheck, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -63,6 +63,7 @@ class State:
     base_url = "http://127.0.0.1:8200"
     style_job: "flavor.StyleJob | None" = None
     tag_job: "tagger.TagJob | None" = None
+    hybrid_job: "multitag.HybridJob | None" = None
     trial_job: "trials.TrialJob | None" = None
     tag_work: "tagcheck.TagWorkJob | None" = None
     factory: "factory.CaptionRun | None" = None
@@ -99,6 +100,8 @@ def something_running() -> str | None:
         return "Tagging is running in the Label Maker (Tags) tab."
     if state.tag_work and state.tag_work.busy:
         return "The tag check is running in the Label Maker (Tags) tab."
+    if state.hybrid_job and state.hybrid_job.busy:
+        return "The hybrid tagging is running in the Label Maker (Tags) tab."
     return None
 
 
@@ -333,6 +336,7 @@ async def open_dataset(body: dict = Body(...)):
     state.style_job = None
     state.tag_job = None
     state.tag_work = None
+    state.hybrid_job = None
     state.factory = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
@@ -675,7 +679,7 @@ def trials_payload() -> dict[str, Any]:
             continue
         images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
                        "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image))),
-                       "reviewed": bool((image.get("tagcheck") or {}).get("check")),
+                       "reviewed": bool((image.get("tagcheck") or {}).get("check")), "scored": multitag.recorded(image),
                        "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip())})
     images.sort(key=lambda image: natural_key(image["rel"]))
     listed = []
@@ -687,7 +691,8 @@ def trials_payload() -> dict[str, Any]:
                        "images": len(config["image_ids"]), "kind": config.get("kind") or "caption",
                        "notes": len(config.get("notes") or {})})
     job = state.trial_job
-    return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"}}
+    return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"},
+            "hybrid_installed": multitag.status()["installed"]}
 
 
 @app.get("/api/trials")
@@ -1022,6 +1027,13 @@ def tags_payload() -> dict[str, Any]:
         "thinking_control": effective_caps(settings).get("thinking_control"),
         "at_once": requests_at_once(settings),
         "tagger": tagger.status(settings),
+        # The tagging system this dataset uses, and the hybrid systems' taggers, thresholds and progress.
+        "system": ds.get("tag_system") if ds.get("tag_system") in multitag.SYSTEMS else "classic",
+        "hybrid": {"systems": multitag.SYSTEMS, **multitag.status(), "config": multitag.config(settings),
+                   "defaults": multitag.DEFAULTS, "job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"},
+                   "token": bool(settings.get("hf_token")),
+                   "scored": sum(1 for r in rows if r.get("scored")),
+                   "to_do": {s: sum(1 for r in rows if not (r["checked"] and r.get("system") == s and not r.get("stale"))) for s in multitag.SYSTEMS}},
         "jars": [{k: p.get(k) for k in ("id", "name", "why", "tags", "active")} for p in presets_for(load_wordlists(), ds)],
         "lists": {k: ds.get(k) for k in ("trigger", "tags_trigger_first", "tags_first", "tags_never", "tags_drop_general",
                                          "tags_locked")},
@@ -1092,13 +1104,45 @@ async def tags_adjust():
 async def tags_status():
     """Only the progress of the tag check or tag notes, and of the tagger."""
     return {"job": state.tag_work.status() if state.tag_work else {"state": "idle"},
-            "tag_job": state.tag_job.status() if state.tag_job else {"state": "idle"}}
+            "tag_job": state.tag_job.status() if state.tag_job else {"state": "idle"},
+            "hybrid_job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"}}
 
 
 @app.post("/api/tags/stop")
 async def tags_stop():
     if state.tag_work and state.tag_work.busy:
         state.tag_work.stop()
+    if state.hybrid_job and state.hybrid_job.busy:
+        state.hybrid_job.stop()
+    return await asyncio.to_thread(tags_payload)
+
+
+@app.post("/api/tags/hybrid")
+async def tags_hybrid(body: dict = Body(default={})):
+    """Run a hybrid tagging system: the three taggers over the batch, then the model's audit of each image.
+    scope "new" (no review from this system yet, or out of date) or "all"; "again" runs the taggers again too."""
+    proj, settings = project(), load_settings()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    system = str(body.get("system") or proj.store.settings().get("tag_system") or "")
+    job = multitag.HybridJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    try:
+        job.start(system, job.todo("all" if body.get("scope") == "all" else "new", system), again=bool(body.get("again")))
+    except multitag.MultiTagError as exc:
+        raise fail(409, str(exc)) from None
+    state.hybrid_job = job
+    return tags_payload()
+
+
+@app.put("/api/tags/hybrid/settings")
+async def tags_hybrid_settings(body: dict = Body(...)):
+    """Change the hybrid systems' thresholds ({"reset": true} puts the defaults back)."""
+    settings = load_settings()
+    try:
+        settings["hybrid"] = {} if body.get("reset") else multitag.check_config(body, multitag.config(settings))
+    except multitag.MultiTagError as exc:
+        raise fail(422, str(exc)) from None
+    save_settings(settings)
     return await asyncio.to_thread(tags_payload)
 
 
@@ -1145,7 +1189,9 @@ async def tags_request(image_id: int, which: str = "check"):
     sent = record.get("notes_round" if which == "notes" else "check")
     if not sent:
         raise fail(404, "That request has not been sent yet.")
-    return {"body": sent.get("request") or {}, "reply": sent.get("reply") or "", "reasoning": sent.get("reasoning") or "",
+    # A hybrid review keeps the model's own JSON beside the four lines the app wrote from it.
+    return {"body": sent.get("request") or {}, "reply": sent.get("audit_reply") or sent.get("reply") or "", "reasoning": sent.get("reasoning") or "",
+            "asked": sent.get("request") is not None,
             "thinking": sent.get("thinking"), "thought": sent.get("thought")}
 
 

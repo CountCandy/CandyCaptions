@@ -82,6 +82,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tagger_repo": "SmilingWolf/wd-eva02-large-tagger-v3",
     "tagger_general": 0.35,
     "tagger_character": 0.80,      # the decided method (design doc 4): 80% for character tags
+    # The hybrid tagging systems (multitag.py): the owner's changes to their thresholds (empty: the defaults), and a
+    # Hugging Face access token for the one tagger that asks for a login. Kept on this computer only.
+    "hybrid": {},
+    "hf_token": "",
     "tagger_device": "auto",      # auto: the graphics card when it works, otherwise the CPU. cpu: always the CPU.
     "recent": [],
     # Where the folder picker opens, so it does not start from the drive list every time.

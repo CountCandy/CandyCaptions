@@ -275,8 +275,14 @@ def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str, fact
     still does. A check made before known facts existed counts as made with none."""
     reasons = []
     now = [same(t) for t in tags_now]
+    saved = [same(t) for t in (record.get("saved") or {}).get("tags") or []]
+    if (record.get("system") or "classic") != "classic":
+        # A hybrid list comes from the three taggers, not from the tag file, so the file only matters once you
+        # have saved the reviewed list into it.
+        if saved and now != saved:
+            reasons.append("the tag file changed")
     # The tag file still holds what was checked, or the reviewed list you saved into it.
-    if now != [same(t) for t in record.get("original") or []] and now != [same(t) for t in (record.get("saved") or {}).get("tags") or []]:
+    elif now != [same(t) for t in record.get("original") or []] and now != saved:
         reasons.append("the tag file changed")
     if tidy_hint(hint_now) != tidy_hint(record.get("hint") or ""):
         reasons.append("the hint changed")
@@ -302,6 +308,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
     reading order (the first tags, then A to Z)."""
     record = image.get("tagcheck") or {}
     base = {"id": image["id"], "rel": image["rel"], "note": image.get("note") or "", "tags_now": in_order(tags_now, first), "checked": False,
+            "system": record.get("system") or "classic", "scored": all(m in ((image.get("multitag") or {}).get("models") or {}) for m in ("pixai", "canary", "convnext")),
             "notes": record.get("notes") or "", "notes_state": notes_state(record) if record else "empty"}
     check = record.get("check")
     if not check:
@@ -351,7 +358,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         if not one:
             return None
         # The thinking itself can be long, so it is fetched with the exact request, one image at a time.
-        return {k: one.get(k) for k in ("at", "model", "thinking", "thought", "seconds", "error", "reply", "notes")} | {
+        return {k: one.get(k) for k in ("at", "model", "thinking", "thought", "seconds", "error", "reply", "notes", "audit_reply")} | {
             "problems": list((one.get("settled") or {}).get("notes") or []), "fields": one.get("fields")}
 
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row,
@@ -360,6 +367,8 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
             "unplaced": in_order([t for t in settled.get("unplaced") or [] if same(t) not in held_keys], first),
             "problems": list(settled.get("notes") or []), "check": meta(check), "notes_round": meta(notes_round),
             "held": in_order([t for t in original if same(t) in held_keys], first),
+            # Which tagging system made this review, and for a hybrid one, how each tag got where it is.
+            "system": record.get("system") or "classic", "hybrid": check.get("hybrid"),
             "recipe": (record.get("recipe") or {}).get("name") or "Prompt C (tag check)",
             "changed_by_notes": changed_by_notes, "hand": {k: list(hand.get(k) or []) for k in ("keep", "drop", "add")},
             "in_file": [same(x) for x in final] == [same(x) for x in tags_now],

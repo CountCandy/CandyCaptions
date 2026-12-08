@@ -20,11 +20,11 @@ from typing import Any, Callable
 from .backends import effective_caps, profile
 from .capstep import DEFAULT_LIMIT, build_request, write_caption
 from .client import ModelClient, ModelServerError, redact
-from .config import model_settings, requests_at_once
+from .config import load_settings, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import RecipeError, get_recipe, ready, split_tags, user_text
-from . import checks, tagcheck, tagtests
+from . import checks, multitag, tagcheck, tagsystems, tagtests
 from .store import natural_key
 
 logger = logging.getLogger(__name__)
@@ -88,6 +88,11 @@ def warnings_for(body: dict[str, Any]) -> list[str]:
 
 def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
     """Check what was asked for and turn it into a test's fixed configuration."""
+    if body.get("kind") == "tagging":
+        try:
+            return tagsystems.plan(project, body, load_settings())
+        except tagsystems.TagSystemError as exc:
+            raise TrialError(str(exc)) from None
     if body.get("kind") == "tags":
         earlier = None
         if str(body.get("notes", "now")).isdigit():
@@ -172,10 +177,12 @@ class TrialJob:
     """One test in flight. Only one runs at a time, and it keeps a few requests in flight at once."""
 
     def __init__(self, project: Project, app_settings: dict[str, Any], publish: Callable[[dict[str, Any]], None],
-                 client_factory: Callable[[dict[str, Any]], ModelClient] = ModelClient, image_base_url: str | None = None):
+                 client_factory: Callable[[dict[str, Any]], ModelClient] = ModelClient, image_base_url: str | None = None,
+                 tagger_loader: Callable[[str, dict[str, Any]], Any] = multitag.load_tagger):
         self.project, self.app, self.publish = project, app_settings, publish
         self.client_factory, self.image_base_url = client_factory, image_base_url
-        self.state, self.message = "idle", ""
+        self.tagger_loader = tagger_loader
+        self.state, self.message, self.step = "idle", "", ""
         self.trial_id: int | None = None
         self.kind = "caption"
         self.done = self.total = self.failed = 0
@@ -197,7 +204,7 @@ class TrialJob:
                 "thinking": card["thinking"][-TEXT_TAIL:], "seconds": round(time.monotonic() - card["started"], 1)}
 
     def status(self) -> dict[str, Any]:
-        return {"state": self.state, "message": self.message, "trial_id": self.trial_id, "kind": self.kind, "done": self.done,
+        return {"state": self.state, "message": self.message, "trial_id": self.trial_id, "kind": self.kind, "step": self.step, "done": self.done,
                 "total": self.total, "failed": self.failed, "at_once": self.at_once,
                 "in_flight": [self._card(card) for _, card in sorted(self.in_flight.items())],
                 "stopping": self._stop and self.busy}
@@ -254,7 +261,8 @@ class TrialJob:
         finished: dict[int, dict[str, Any]] = {}
         client = self.client_factory(self.app)
         trouble: list[BaseException] = []        # what stopped the test early, if anything did
-        noun = "tag checks" if config.get("kind") == "tags" else "captions"
+        noun = {"tags": "tag checks", "tagging": "tag lists"}.get(config.get("kind"), "captions")
+        vocab: dict[str, set[str]] = {}
 
         # The picture sent with each request is made once and shared by the requests that use it (the seeds
         # and arms of one image), then let go once the last of them has started.
@@ -298,9 +306,13 @@ class TrialJob:
             try:
                 url = await picture(image, long_side)
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
-                if config.get("kind") == "tags":
-                    result = await tagtests.run_one(client, config["model"], config, arm, project, image, url, http_url,
-                                                    with_hints, seed, settings, live)
+                if config.get("kind") in ("tags", "tagging"):
+                    if config["kind"] == "tagging":
+                        result = await tagsystems.run_one(client, config["model"], config, arm, project, image, url, http_url,
+                                                          with_hints, seed, self.app, settings, live, vocab)
+                    else:
+                        result = await tagtests.run_one(client, config["model"], config, arm, project, image, url, http_url,
+                                                        with_hints, seed, settings, live)
                     finished[order] = result
                     self.done += 1
                     self.failed += 1 if result["error"] else 0
@@ -324,6 +336,17 @@ class TrialJob:
             self._tell()
 
         try:
+            if config.get("kind") == "tagging" and any(arm["system"] != "classic" for arm in config["arms"]):
+                # The hybrid arms share one run of the three taggers, before any model request.
+                def progress(step: str, number: int, done: int, total: int) -> None:
+                    self.step = f"Step {number} of 3 before the test: {step}" + (f", {done} of {total}" if total else "")
+                    self._tell()
+
+                images = [i for i in (store.image(n) for n in config["image_ids"]) if i and not i.get("missing")]
+                await multitag.ensure_scores(project, images, self.app, self.tagger_loader, progress, lambda: self._stop)
+                self.step = ""
+                vocab.update(multitag.vocabularies())
+                self._tell()
             # Hints off and hints on are kept apart: every hints-off request finishes before the first hints-on one starts.
             for with_hints in HINT_MODES[config["hints"]]:
                 queue = [item for item in work if item[1][0] == with_hints]
@@ -345,6 +368,8 @@ class TrialJob:
                 self.state, self.message = "stopped", f"Stopped. {len(finished)} of {self.total} {noun} were done and kept."
             else:
                 self.state, self.message = "done", f"Test done: {len(finished)} {noun}" + (f", {self.failed} need a look." if self.failed else ".")
+        except multitag.MultiTagError as exc:
+            self.state, self.message = "failed", str(exc)
         except ModelServerError as exc:
             self.state, self.message = "failed", f"{exc} {len(finished)} {noun} were done before that and kept."
         except Exception as exc:  # noqa: BLE001 - whatever went wrong, what was written is kept
@@ -382,6 +407,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
     code checks' flags (`banned` is the dataset's leave-out words). The flags are worked out when the test is
     read, so a test saved before the checks existed gets them too."""
     config = trial["config"]
+    if config.get("kind") == "tagging":
+        return tagsystems.detail(trial)
     if config.get("kind") == "tags":
         return tagtests.detail(trial, arm_differences(config["arms"]))
     arms = [{"id": arm["id"], "name": arm["name"], "thinking": bool((arm.get("thinking") or {}).get("caption"))}
@@ -435,6 +462,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
 def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, Any]:
     """Everything about a test, for a model or a script to read, with the code checks' flags."""
     config = trial["config"]
+    if config.get("kind") == "tagging":
+        return tagsystems.export_json(trial)
     if config.get("kind") == "tags":
         return tagtests.export_json(trial, arm_differences(config["arms"]))
     return {
@@ -469,6 +498,8 @@ def settings_line(settings: dict[str, Any]) -> str:
 def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> str:
     """The same test as one page a person or a model can read top to bottom."""
     config = trial["config"]
+    if config.get("kind") == "tagging":
+        return tagsystems.export_markdown(trial, settings_line)
     if config.get("kind") == "tags":
         return tagtests.export_markdown(trial, arm_differences(config["arms"]), settings_line)
     arms = {arm["id"]: arm for arm in config["arms"]}

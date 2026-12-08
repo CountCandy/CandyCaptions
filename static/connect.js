@@ -1,5 +1,5 @@
 // Candy Shop (Connect): pick the model server and models, and test what the server supports.
-// Layout (style guide, section 6): halves. Left, the model server and, behind "Advanced", the tagger's download and
+// Layout (style guide, section 6): halves. Left, the model server and, behind "Advanced", the taggers' downloads and
 // the token counter. Right, what the server takes, the model settings every step uses, and the finish sound.
 
 (function () {
@@ -83,7 +83,7 @@
             tokenizerStatus.replaceChildren(t.exact ? chip('ok', 'exact') : chip('warn', 'approximate'), ' ', t.source);
         }).catch(() => {});
         return h('details', { class: 'card', open: advancedOpen, ontoggle: (e) => { advancedOpen = e.target.open; } },
-            h('summary', null, h('b', null, 'Advanced'), h('span', { class: 't-plain' }, 'the tagger\'s download, and the token counter')),
+            h('summary', null, h('b', null, 'Advanced'), h('span', { class: 't-plain' }, 'the taggers\' downloads, and the token counter')),
             h('div', { class: 'card-section' },
                 h('h3', null, 'Label Maker', h('span', { class: 't-plain' }, 'the tagger')),
                 h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'It runs inside CandyCaption, not on your model server, and is downloaded once (about 1.3 GB) the first time you tag. How sure it must be is set in Label Maker (Tags).'),
@@ -95,6 +95,13 @@
                         { help: 'It needs about 2 GB of video memory.' }),
                     field('Download from', h('input', { type: 'text', value: s.tagger_repo, onchange: (e) => act(null, () => save({ tagger_repo: e.target.value.trim() }).then(render)) }),
                         { plain: 'Hugging Face' }))),
+            h('div', { class: 'card-section' },
+                h('h3', null, 'Hybrid taggers', h('span', { class: 't-plain' }, 'on trial in Label Maker (Tags)')),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Three more taggers (PixAI, WD EVA02 Canary, ConvNeXtV2) for the Hybrid A and Hybrid B systems. They need the extra install (install-taggers.bat) and are downloaded the first time you run them, about 5 GB together. "Runs on" above applies to them too.'),
+                field('Hugging Face token', h('input', { type: 'password', value: s.hf_token || '', autocomplete: 'off', placeholder: 'hf_…', onchange: (e) => act(null, () => save({ hf_token: e.target.value.trim() })) }),
+                    { plain: 'for ConvNeXtV2 only', help: ['ConvNeXtV2 asks you to log in and agree to its terms on ',
+                        h('a', { href: 'https://huggingface.co/animetimm/convnextv2_huge.dbv4-full', target: '_blank', rel: 'noopener' }, 'its page'),
+                        ' first. Then make a token under Settings, Access Tokens (type Read) and paste it here. It is kept in the app\'s settings file on this computer and sent only to Hugging Face.'] })),
             h('div', { class: 'card-section' },
                 h('h3', null, 'Wrapper Size', h('span', { class: 't-plain' }, 'the token counter')),
                 h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Pantry\'s health check counts tags plus caption against your trainer\'s limit.'),

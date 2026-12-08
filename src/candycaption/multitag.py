@@ -1,0 +1,881 @@
+"""The hybrid tagging systems, on trial beside the tagger and the tag check (owner, 8 December 2026).
+
+Three taggers of different families read each image: PixAI Tagger v1.0 (the anchor), WD EVA02 2026 Canary (recall)
+and AnimeTimm ConvNeXtV2 Huge (the counterweight, a different backbone). Code sorts their tags by how many
+taggers agree, and the model on the model server audits only the ones that are not agreed on.
+
+- **Version A** ("hybrid-a"): balanced thresholds, a simple merge, one audit request that returns a drop list.
+- **Version B** ("hybrid-b"): loose thresholds; weak lone tags are dropped by code; tags that cannot all be true
+  go to the model as a pick-the-right-one question; one audit request with sections; the camera viewpoint and
+  the shot framing are picked from fixed menus; tags that depended on a removed thing go with it.
+
+What stays as everywhere in the app:
+
+- Each tagger records how sure it was of every tag once (from 5% up), so both versions, and any change of
+  thresholds, are worked out from one run of the taggers.
+- One model request per image, with only that image's tags, its hint and the dataset hint. The hints are true:
+  a tag they state is never sent for removal.
+- The trigger word is never sent, and stays. The dataset's never list and Leave-Out Jars apply.
+- The result is stored as a tag review like the tag check's (KEEP, REMOVE, ADD), so Label Maker's review, tag
+  notes, hand edits and "Save to the tag files" work on it unchanged. Nothing reaches a tag file until the owner
+  saves. A tag dropped as weak is listed with the review and can be added back by hand.
+- No request is retried. A reply that is not the JSON asked for keeps every tag and marks the image.
+
+The taggers are PyTorch models, so they need the optional install: `uv sync --extra taggers`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import fnmatch
+import importlib.util
+import json
+import logging
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from PIL import Image
+
+from .client import ModelClient, ModelServerError, image_part, text_part
+from .config import data_dir, model_settings, requests_at_once
+from .dataset import Project
+from .imaging import prepare_data_url, upright_filled
+from .tagger import tag_rules, tidy
+from . import tagcheck
+from .tagcheck import same
+
+logger = logging.getLogger(__name__)
+PROMPTS = Path(__file__).parent / "prompts"
+AUDIT_A = (PROMPTS / "audit_a.txt").read_text(encoding="utf-8").strip()
+AUDIT_B = (PROMPTS / "audit_b.txt").read_text(encoding="utf-8").strip()
+
+SYSTEMS = {"hybrid-a": "Hybrid A (three taggers, one drop list)", "hybrid-b": "Hybrid B (three taggers, scored audit and menus)"}
+MODELS = ("pixai", "canary", "convnext")
+NAMES = {"pixai": "PixAI", "canary": "Canary", "convnext": "ConvNeXtV2"}
+REPOS = {"pixai": "pixai-labs/pixai-tagger-v1.0", "canary": "ashen-sensored/wd-eva02-tagger-2026-canary",
+         "convnext": "animetimm/convnextv2_huge.dbv4-full"}
+ABOUT = {"pixai": "the anchor, 1008 pixels; also gives artists, series and characters",
+         "canary": "the deepest recall on hands, clothing and poses",
+         "convnext": "a different backbone from the other two, so its agreement counts for more"}
+STORE_FLOOR = 0.05           # every tag a tagger gave this much or more is recorded
+STORE_MOST = 400             # per tagger and image
+META = ("character", "copyright", "style", "meta", "rating")
+
+# The thresholds, from the owner's specification: the middle of each range it gives. Every one can be changed
+# in Label Maker (Tags), and each run keeps a copy of the values it used.
+DEFAULTS: dict[str, float] = {
+    "a.pixai.general": 0.18, "a.pixai.character": 0.28, "a.canary.general": 0.42,
+    "a.convnext.general": 0.28, "a.convnext.character": 0.45,
+    "b.pixai.general": 0.13, "b.pixai.character": 0.25, "b.canary.general": 0.28,
+    "b.convnext.general": 0.18, "b.convnext.character": 0.35,
+    # PixAI's own thresholds for the tags that are kept without a vote.
+    "pixai.style": 0.15, "pixai.copyright": 0.24, "pixai.meta": 0.17, "pixai.rating": 0.41,
+    # Version B: all three taggers at or above this agree, even below their own thresholds.
+    "b.consensus": 0.15,
+    # Version B: a tag only one tagger voted for is dropped when it scored below this there, and the other two
+    # gave it less than "b.others".
+    "b.weak.pixai": 0.20, "b.weak.canary": 0.35, "b.weak.convnext": 0.25, "b.others": 0.05,
+}
+KEEP_META_DEFAULT = ["character", "copyright", "style", "meta", "rating"]
+
+# Version B's menus: the model picks from these and nothing else.
+VIEWPOINTS = ["straight-on", "from above", "from below", "from side", "from behind", "dutch angle", "pov",
+              "bird's-eye view", "worm's-eye view"]
+FRAMINGS = ["close-up", "portrait", "upper body", "cowboy shot", "feet out of frame", "full body", "wide shot"]
+
+# Version B: lone weak tags of these kinds are still sent to the model, because taggers are weakest on them
+# (hands, what is held, the camera, props and scenes). * stands for anything. A starting list.
+PROTECTED = ["holding *", "hand on *", "hands on *", "hand in *", "hands in *", "hand up", "hands up", "arm up", "arms up",
+             "arm *", "arms *", "* pose", "pointing*", "reaching*", "waving", "v", "peace sign", "thumbs up", "clenched hand*",
+             "own hands *", "finger *", "fingers *", "index finger raised", "from *", "pov*", "dutch angle", "straight-on",
+             "* view", "close-up", "portrait", "upper body", "cowboy shot", "full body", "wide shot", "* out of frame",
+             "sitting*", "standing*", "kneeling", "lying", "on back", "on side", "on stomach", "squatting", "leaning *",
+             "looking *", "indoors", "outdoors", "* background", "night", "day", "sunset", "underwater", "* (object)"]
+
+COLORS = ("aqua", "black", "blonde", "blue", "brown", "green", "grey", "gray", "orange", "pink", "purple", "red", "silver",
+          "white", "yellow", "light blue", "light brown", "light green", "light purple", "dark blue", "dark green",
+          "platinum blonde", "amber", "violet")
+HAIR_LENGTHS = ("very short hair", "short hair", "medium hair", "long hair", "very long hair", "absurdly long hair")
+_EYES = re.compile(rf"^(?:{'|'.join(COLORS)}) eyes$")
+_HAIR = re.compile(rf"^(?:{'|'.join(COLORS)}) hair$")
+
+
+class MultiTagError(Exception):
+    """The hybrid taggers cannot run. The message says why, in plain words."""
+
+
+# -- settings ------------------------------------------------------------------------------------
+
+def config(app_settings: dict[str, Any]) -> dict[str, Any]:
+    """The thresholds in force: the defaults with the owner's changes over them, and which metadata is kept."""
+    saved = app_settings.get("hybrid") or {}
+    values = {key: float(saved[key]) if isinstance(saved.get(key), (int, float)) else default for key, default in DEFAULTS.items()}
+    keep = saved.get("keep_meta")
+    values["keep_meta"] = [k for k in keep if k in META] if isinstance(keep, list) else list(KEEP_META_DEFAULT)
+    return values
+
+
+def check_config(change: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
+    """The owner's change to the thresholds, each number checked. Returns the whole saved setting."""
+    out = {key: now[key] for key in DEFAULTS} | {"keep_meta": list(now["keep_meta"])}
+    for key, value in (change or {}).items():
+        if key == "keep_meta":
+            out[key] = [k for k in value if k in META] if isinstance(value, list) else out[key]
+        elif key in DEFAULTS:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise MultiTagError(f"{key} must be a number from 0.01 to 0.99.")
+            if not 0.01 <= number <= 0.99:
+                raise MultiTagError(f"{key} must be a number from 0.01 to 0.99.")
+            out[key] = round(number, 3)
+    return out
+
+
+# -- the taggers ---------------------------------------------------------------------------------
+
+def _need(package: str) -> None:
+    if importlib.util.find_spec(package) is None:
+        raise MultiTagError("The hybrid taggers need PyTorch, which is an extra install. Close the app, run "
+                            "install-taggers.bat in the app folder (on Linux or a Mac: `uv sync --extra taggers`), and start it again.")
+
+
+def _folder(key: str) -> Path:
+    return data_dir() / "taggers" / REPOS[key].replace("/", "--")
+
+
+def _fetch(key: str, files: list[str] | None, token: str) -> Path:
+    """Download one tagger the first time. `files` None takes the whole repository."""
+    folder = _folder(key)
+    try:
+        from huggingface_hub import hf_hub_download, snapshot_download
+
+        folder.mkdir(parents=True, exist_ok=True)
+        if files is None:
+            if not (folder / "config.json").is_file():
+                snapshot_download(REPOS[key], local_dir=str(folder), token=token or None)
+        else:
+            for name in files:
+                if not (folder / name).is_file():
+                    hf_hub_download(REPOS[key], name, local_dir=str(folder), token=token or None)
+    except Exception as exc:  # noqa: BLE001 - offline, blocked, gated, or the repository moved
+        logger.warning("Download of %s failed: %s", REPOS[key], exc)
+        gated = type(exc).__name__ in ("GatedRepoError", "RepositoryNotFoundError") or "401" in str(exc) or "403" in str(exc)
+        if gated:
+            raise MultiTagError(
+                f"Hugging Face would not hand over {REPOS[key]}. It asks you to log in and accept its terms: open "
+                f"https://huggingface.co/{REPOS[key]} in a browser, log in, click the button to agree, then make an access "
+                "token (Settings, Access Tokens, type Read) and paste it into Candy Shop (Connect), Advanced, "
+                "\"Hugging Face token\".") from exc
+        raise MultiTagError(f"{NAMES[key]} could not be downloaded from {REPOS[key]} ({type(exc).__name__}). Check the "
+                            "internet connection and try again.") from exc
+    return folder
+
+
+# Set when a tagger loads: True when a graphics card was wanted but this PyTorch cannot use one.
+no_card = {"seen": False}
+
+
+def _device(settings: dict[str, Any]) -> str:
+    import torch
+    no_card["seen"] = settings.get("tagger_device") != "cpu" and not torch.cuda.is_available()
+
+    return "cuda" if settings.get("tagger_device") != "cpu" and torch.cuda.is_available() else "cpu"
+
+
+WD_CATEGORIES = {0: "general", 1: "style", 3: "copyright", 4: "character", 5: "meta", 9: "rating"}
+
+
+class TimmTagger:
+    """A timm model with a WD-style tag list: the 2026 Canary and AnimeTimm's ConvNeXtV2 Huge.
+
+    Both take the whole picture, scaled to fit and centered on white. The Canary follows the WD taggers it was
+    trained from and reads the colors in blue-green-red order; the AnimeTimm model reads red-green-blue."""
+
+    def __init__(self, key: str, settings: dict[str, Any]):
+        for package in ("torch", "timm", "safetensors"):
+            _need(package)
+        import timm
+        import torch
+        from safetensors.torch import load_file
+
+        folder = _fetch(key, ["config.json", "selected_tags.csv", "model.safetensors"], settings.get("hf_token") or "")
+        cfg = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+        pre = cfg.get("pretrained_cfg") or {}
+        fallback = [0.5, 0.5, 0.5] if key == "canary" else None
+        self.mean = list(pre.get("mean") or fallback or [0.485, 0.456, 0.406])
+        self.std = list(pre.get("std") or fallback or [0.229, 0.224, 0.225])
+        self.size = int((pre.get("input_size") or [3, 448 if key == "canary" else 512, 448 if key == "canary" else 512])[-1])
+        self.bgr = key == "canary"
+        with open(folder / "selected_tags.csv", newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        self.names = [tidy(row["name"]) for row in rows]
+        self.cats = [WD_CATEGORIES.get(int(row.get("category") or 0), "general") for row in rows]
+        self.device = _device(settings)
+        try:
+            model = timm.create_model(cfg["architecture"], pretrained=False, num_classes=int(cfg.get("num_classes") or len(rows)))
+            model.load_state_dict(load_file(str(folder / "model.safetensors")), strict=True)
+        except Exception as exc:  # noqa: BLE001 - a damaged or half-downloaded file, or a timm too old for the model
+            raise MultiTagError(f"{NAMES[key]} could not be loaded from {folder} ({type(exc).__name__}: {exc}). "
+                                "Delete that folder to download it again.") from exc
+        self.model = model.to(self.device).eval()
+        self.torch = torch
+        self.key = key
+        self._lock = threading.Lock()
+
+    def vocabulary(self) -> list[str]:
+        return [same(name) for name, cat in zip(self.names, self.cats) if cat == "general"]
+
+    def scores(self, image: Image.Image) -> dict[str, tuple[float, str]]:
+        import numpy as np
+
+        torch, s = self.torch, self.size
+        scale = s / max(image.size)
+        small = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.BICUBIC)
+        canvas = Image.new("RGB", (s, s), (255, 255, 255))
+        canvas.paste(small, ((s - small.width) // 2, (s - small.height) // 2))
+        pixels = np.asarray(canvas, dtype=np.float32) / 255.0
+        if self.bgr:
+            pixels = pixels[:, :, ::-1]
+        pixels = (pixels - np.asarray(self.mean, dtype=np.float32)) / np.asarray(self.std, dtype=np.float32)
+        batch = torch.from_numpy(np.ascontiguousarray(pixels.transpose(2, 0, 1))).unsqueeze(0).to(self.device)
+        with self._lock, torch.inference_mode():
+            out = self.model(batch).sigmoid()[0].float().cpu().numpy()
+        return {name: (float(score), cat) for name, cat, score in zip(self.names, self.cats, out) if score >= STORE_FLOOR}
+
+
+class PixAITagger:
+    """PixAI Tagger v1.0, run the way its own page shows: through its `tagger` pipeline, which hands back each
+    category's tags with their scores."""
+
+    key = "pixai"
+
+    def __init__(self, settings: dict[str, Any]):
+        for package in ("torch", "transformers", "timm"):
+            _need(package)
+        from transformers import AutoImageProcessor, AutoModel, pipeline
+
+        folder = _fetch("pixai", None, settings.get("hf_token") or "")
+        self.device = _device(settings)
+        try:
+            model = AutoModel.from_pretrained(str(folder), trust_remote_code=True)
+            processor = AutoImageProcessor.from_pretrained(str(folder), trust_remote_code=True)
+            self.pipe = pipeline(task="tagger", model=model, image_processor=processor, trust_remote_code=True,
+                                 device=0 if self.device == "cuda" else -1)
+        except Exception as exc:  # noqa: BLE001
+            raise MultiTagError(f"PixAI could not be loaded from {folder} ({type(exc).__name__}: {exc}). "
+                                "Delete that folder to download it again.") from exc
+        labels = getattr(getattr(model, "config", None), "id2label", None) or {}
+        self._vocabulary = [same(tidy(str(name))) for name in labels.values()] if len(labels) > 1000 else []
+        self._lock = threading.Lock()
+
+    def vocabulary(self) -> list[str]:
+        return self._vocabulary
+
+    def scores(self, image: Image.Image) -> dict[str, tuple[float, str]]:
+        with self._lock:
+            results = self.pipe(image)["results"]
+        out: dict[str, tuple[float, str]] = {}
+        for category, tags in results.items():
+            cat = {"ip": "copyright", "artist": "style"}.get(category, category)
+            for name, score in (tags or {}).items():
+                if float(score) >= STORE_FLOOR:
+                    out[tidy(str(name))] = (float(score), cat if cat in META else "general")
+        return out
+
+
+_loaded: dict[tuple[str, str], Any] = {}
+_load_lock = threading.Lock()
+
+
+def load_tagger(key: str, settings: dict[str, Any]) -> Any:
+    """One of the three taggers, loaded and kept loaded. Slow the first time (a download), quick after."""
+    slot = (key, "cpu" if settings.get("tagger_device") == "cpu" else "auto")
+    with _load_lock:
+        if slot not in _loaded:
+            _loaded[slot] = PixAITagger(settings) if key == "pixai" else TimmTagger(key, settings)
+        return _loaded[slot]
+
+
+def status() -> dict[str, Any]:
+    """What is installed and on disk, without loading or downloading anything."""
+    installed = all(importlib.util.find_spec(p) is not None for p in ("torch", "timm", "transformers", "safetensors"))
+    return {"installed": installed, "no_card": no_card["seen"],
+            "models": [{"key": key, "name": NAMES[key], "repo": REPOS[key], "about": ABOUT[key],
+                        "ready": (_folder(key) / "config.json").is_file() and any(_folder(key).glob("*.safetensors")),
+                        "gated": key == "convnext"} for key in MODELS]}
+
+
+def _vocab_path(key: str) -> Path:
+    return data_dir() / "taggers" / f"{key}.vocabulary.json"
+
+
+def vocabularies() -> dict[str, set[str]]:
+    """The general tags each tagger knows, as saved the last time it was loaded. A tagger with no list saved is
+    left out, and is then taken to know every tag."""
+    out = {}
+    for key in MODELS:
+        try:
+            names = json.loads(_vocab_path(key).read_text(encoding="utf-8"))
+            if names:
+                out[key] = set(names)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def recorded(image: dict[str, Any]) -> bool:
+    models = (image.get("multitag") or {}).get("models") or {}
+    return all(key in models for key in MODELS)
+
+
+async def ensure_scores(project: Project, images: list[dict[str, Any]], app_settings: dict[str, Any],
+                        loader: Callable[[str, dict[str, Any]], Any] = load_tagger,
+                        progress: Callable[[str, int, int, int], None] | None = None,
+                        stopped: Callable[[], bool] = lambda: False, again: bool = False) -> int:
+    """Run each tagger, one after the other, over the images that have no scores from it yet (or over all of them
+    with `again`). One tagger finishes the whole batch before the next starts. Returns how many images failed."""
+    store = project.store
+    background = store.settings().get("background", "#ffffff")
+    failed: set[int] = set()
+    for number, key in enumerate(MODELS, start=1):
+        todo = [i for i in images if again or key not in ((store.image(i["id"]) or i).get("multitag") or {}).get("models", {})]
+        if not todo or stopped():
+            continue
+        if progress:
+            progress(f"Loading {NAMES[key]}", number, 0, len(todo))
+        tagger = await asyncio.to_thread(loader, key, app_settings)
+        names = tagger.vocabulary() if hasattr(tagger, "vocabulary") else []
+        if names:
+            _vocab_path(key).parent.mkdir(parents=True, exist_ok=True)
+            _vocab_path(key).write_text(json.dumps(sorted(set(names))), encoding="utf-8")
+        for done, image in enumerate(todo, start=1):
+            if stopped():
+                break
+            started = time.monotonic()
+            try:
+                def run(path: Path = project.path(image)) -> dict[str, tuple[float, str]]:
+                    with Image.open(path) as opened:
+                        return tagger.scores(upright_filled(opened, background).convert("RGB"))
+
+                found = await asyncio.to_thread(run)
+                top = sorted(found.items(), key=lambda item: -item[1][0])[:STORE_MOST]
+                fresh = store.image(image["id"]) or image
+                record = dict(fresh.get("multitag") or {})
+                models = dict(record.get("models") or {})
+                models[key] = {"seconds": round(time.monotonic() - started, 2), "on": getattr(tagger, "device", "cpu"),
+                               "tags": {name: [round(score, 3), cat] for name, (score, cat) in top}}
+                store.update_image(image["id"], multitag={**record, "at": time.time(), "models": models})
+            except (OSError, ValueError, RuntimeError) as exc:
+                failed.add(image["id"])
+                logger.warning("%s failed on %s: %s", NAMES[key], image["rel"], exc)
+            if progress:
+                progress(f"{NAMES[key]} reads each image (on the {'graphics card' if getattr(tagger, 'device', 'cpu') == 'cuda' else 'CPU'})",
+                         number, done, len(todo))
+    return len(failed)
+
+
+# -- sorting the pool: what is agreed on, what is audited ---------------------------------------------
+
+def _stated(text: str) -> Callable[[str], bool]:
+    """Whether the owner's hint or the dataset hint states a tag, as whole words."""
+    plain = " " + same(re.sub(r"[^\w'()+-]+", " ", text or "")) + " "
+
+    def test(key: str) -> bool:
+        return len(key) > 2 and f" {key} " in plain
+    return test
+
+
+def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: list[str] | tuple[str, ...] = (),
+              stated_text: str = "", vocab: dict[str, set[str]] | None = None) -> dict[str, Any]:
+    """Sort one image's tags from the three taggers.
+
+    Returns names (key -> the tag as written), order (keys, surest first), status (key -> "meta", "keep", "audit",
+    "conflict", "framing" or "drop"), why (key -> a few words), votes (key -> {tagger: score}), line (key -> the
+    scored line sent in version B), conflicts ({group: [keys]}) and counts.
+    """
+    b = system == "hybrid-b"
+    p = "b" if b else "a"
+    patterns = [same(x) for x in never if not x.startswith("<")]
+    stated = _stated(stated_text)
+    vocab = vocab or {}
+    raw: dict[str, dict[str, tuple[float, str]]] = {}
+    names: dict[str, str] = {}
+    for model in MODELS:
+        for tag, value in ((models.get(model) or {}).get("tags") or {}).items():
+            key = same(tag)
+            if not key or any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns):
+                continue
+            raw.setdefault(key, {})[model] = (float(value[0]), str(value[1]))
+            names.setdefault(key, tidy(tag))
+    status: dict[str, str] = {}
+    why: dict[str, str] = {}
+    votes: dict[str, dict[str, float]] = {}
+    kinds: dict[str, str] = {}
+    # Metadata: kept without a vote, and never sent to the model. PixAI's artists, series, characters, medium and
+    # rating; and ConvNeXtV2's characters.
+    best_rating = max(((v["pixai"][0], k) for k, v in raw.items() if "pixai" in v and v["pixai"][1] == "rating"), default=None)
+    for key, by in raw.items():
+        px, cn = by.get("pixai"), by.get("convnext")
+        kind = next((c for _, c in by.values() if c != "general"), "general")
+        if kind == "general":
+            continue
+        kinds[key] = kind
+        if kind not in cfg["keep_meta"]:
+            continue
+        floor = cfg[f"{p}.pixai.character"] if kind == "character" else cfg.get(f"pixai.{kind}", 1.0)
+        kept = False
+        if px and px[1] == kind and px[0] >= floor:
+            kept = kind != "rating" or (best_rating is not None and best_rating[1] == key)
+        if kind == "character" and cn and cn[1] == "character" and cn[0] >= cfg[f"{p}.convnext.character"]:
+            kept = True
+        if kept:
+            status[key], why[key] = "meta", kind
+            votes[key] = {m: s for m, (s, c) in by.items() if c == kind}
+    # Visual tags: the vote.
+    for key, by in raw.items():
+        if key in kinds:
+            continue
+        general = {m: s for m, (s, c) in by.items() if c == "general"}
+        voted = {m: s for m, s in general.items() if s >= cfg[f"{p}.{m}.general"]}
+        n = len(voted)
+        if stated(key) and general:
+            status[key], why[key], votes[key] = "keep", "your hint states it", voted or general
+        elif n == 3:
+            status[key], why[key], votes[key] = "keep", "all three taggers agree", voted
+        elif n == 2 and "convnext" in voted:
+            status[key], why[key], votes[key] = "keep", f"{NAMES[next(m for m in voted if m != 'convnext')]} and ConvNeXtV2 agree", voted
+        elif b and len(general) == 3 and all(s >= cfg["b.consensus"] for s in general.values()):
+            status[key], why[key], votes[key] = "keep", "all three taggers lean the same way", general
+        elif n == 0:
+            continue
+        else:
+            votes[key] = voted
+            status[key] = "audit"
+            if n == 2:
+                why[key] = "PixAI and Canary only (the same family)"
+            else:
+                only = next(iter(voted))
+                why[key] = f"{NAMES[only]} only"
+                if b:
+                    others = [m for m in MODELS if m != only]
+                    known = [m for m in others if m not in vocab or key in vocab[m]]
+                    quiet = all(general.get(m, 0.0) < cfg["b.others"] for m in others)
+                    if voted[only] < cfg[f"b.weak.{only}"] and quiet and known \
+                            and not any(fnmatch.fnmatchcase(key, pattern) for pattern in PROTECTED):
+                        status[key], why[key] = "drop", f"weak: {NAMES[only]} alone at {voted[only]:.2f}"
+                    elif not known:
+                        why[key] = f"{NAMES[only]} only (the other two do not know this tag)"
+    conflicts: dict[str, list[str]] = {}
+    if b:
+        live = [k for k, s in status.items() if s in ("keep", "audit")]
+        solo = "solo" in status and status["solo"] in ("keep", "audit")
+        groups: dict[str, list[str]] = {}
+        if solo:
+            groups["eye color"] = [k for k in live if _EYES.match(k)]
+            groups["hair color"] = [k for k in live if _HAIR.match(k)]
+            groups["hair length"] = [k for k in live if k in HAIR_LENGTHS]
+        series = [k for k, s in status.items() if s == "meta" and why[k] == "copyright" and k != "original"]
+        if len(series) > 1:
+            conflicts["series"] = series
+            for k in series:
+                status[k] = "conflict"
+        for name, members in groups.items():
+            if len(members) > 1 and any(status[k] == "audit" for k in members):
+                conflicts[name] = members
+                for k in members:
+                    if status[k] == "audit":
+                        status[k] = "conflict"
+        # The framing is picked from the menu, so the taggers' own unagreed framing tags wait for that pick.
+        for k in list(status):
+            if status[k] == "audit" and k in {same(f) for f in FRAMINGS}:
+                status[k] = "framing"
+
+    def top(key: str) -> float:
+        return max(votes.get(key, {"": 0.0}).values())
+
+    order = sorted(status, key=lambda k: (-top(k), k))
+    line = {}
+    for key in order:
+        v = votes.get(key) or {}
+        label = "EVA02-only" if set(v) == {"pixai", "canary"} else ""
+        scores = ", ".join(f"{NAMES[m]} {v[m]:.2f}" for m in MODELS if m in v)
+        line[key] = f"{names[key]} [{len(v)}/3{' ' + label if label else ''}: {scores}]"
+    count = {s: sum(1 for v in status.values() if v == s) for s in ("meta", "keep", "audit", "conflict", "framing", "drop")}
+    return {"names": names, "order": order, "status": status, "why": why, "votes": votes, "line": line,
+            "conflicts": conflicts, "counts": count}
+
+
+# -- the audit request and its answer ----------------------------------------------------------------
+
+def audit_needed(system: str, pool: dict[str, Any]) -> bool:
+    """Version B always asks (the menus). Version A asks only when there is something to audit."""
+    return system == "hybrid-b" or pool["counts"]["audit"] > 0
+
+
+def audit_text(system: str, pool: dict[str, Any], hint: str, facts: str) -> str:
+    """The message sent with the image."""
+    names, status = pool["names"], pool["status"]
+    queue = [k for k in pool["order"] if status[k] == "audit"]
+    parts = []
+    if system == "hybrid-a":
+        parts.append("Candidate tags: " + ", ".join(names[k] for k in queue))
+    else:
+        parts.append("Candidate tags to audit:\n" + ("\n".join(pool["line"][k] for k in queue) if queue else "(none)"))
+        if pool["conflicts"]:
+            parts.append("Conflict groups (pick the correct one or ones in each):\n" + "\n".join(
+                f"{name}: {', '.join(names[k] for k in members)}" for name, members in pool["conflicts"].items()))
+        parts.append("Viewpoint menu (pick 0 to 2): " + json.dumps(VIEWPOINTS))
+        parts.append("Framing menu (pick exactly 1): " + json.dumps(FRAMINGS))
+    if tagcheck.tidy_hint(facts):
+        parts.append(f"Facts about every image in this dataset, from the owner: {tagcheck.tidy_hint(facts)}")
+    if tagcheck.tidy_hint(hint):
+        parts.append(f"Note from the owner: {tagcheck.tidy_hint(hint)}")
+    return "\n\n".join(parts)
+
+
+def audit_chat(system: str, image_url: str, pool: dict[str, Any], hint: str, facts: str, http_url: str | None = None) -> list[dict[str, Any]]:
+    return [{"role": "system", "content": AUDIT_A if system == "hybrid-a" else AUDIT_B},
+            {"role": "user", "content": [image_part(image_url, http_url), text_part(audit_text(system, pool, hint, facts))]}]
+
+
+def read_json(reply: str) -> dict[str, Any] | None:
+    """The JSON object in a reply, whether or not the model wrapped it in a code fence or a sentence."""
+    text = reply.strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        found = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    return [str(v) for v in value if isinstance(v, (str, int, float)) and str(v).strip()] if isinstance(value, list) else []
+
+
+def settle(system: str, pool: dict[str, Any], answer: dict[str, Any] | None, asked: bool = True) -> dict[str, Any]:
+    """Turn the model's JSON into what happens to each tag. Without a readable answer every tag is kept.
+
+    Returns the same shape as the tag check's settled answer (keep, remove, add, unsure, unplaced, notes, whole),
+    in the pool's order, plus `by`: why each removed or added tag went or came.
+    """
+    names, status = pool["names"], pool["status"]
+    live = [k for k in pool["order"] if status[k] != "drop"]
+    notes: list[str] = []
+    by: dict[str, str] = {}
+    if asked and answer is None:
+        return {"keep": [names[k] for k in live], "remove": [], "add": [], "unsure": [], "unplaced": [], "notes": [],
+                "whole": False, "by": {}}
+    answer = answer or {}
+    queue = {k for k in live if status[k] == "audit"}
+    removed: list[str] = []
+    said: list[tuple[str, str]] = []
+    if system == "hybrid-a":
+        said = [(same(t), "the model: contradicted by the image") for t in _list(answer.get("remove"))]
+    else:
+        for section, label in (("objects_setting", "not there"), ("pose_hands_expression", "wrong pose, hands or expression"),
+                               ("clothing_attributes", "wrong clothing or trait")):
+            part = answer.get(section)
+            said += [(same(t), f"the model: {label}") for t in _list(part.get("remove") if isinstance(part, dict) else part)]
+    unknown = []
+    for key, reason in said:
+        if key in queue and key not in removed:
+            removed.append(key)
+            by[key] = reason
+        elif key not in queue:
+            unknown.append(names.get(key, key))
+    if unknown:
+        notes.append("The model asked to remove tags that were not up for audit (agreed on, or not in the list), so nothing "
+                     f"happened: {', '.join(dict.fromkeys(unknown))}.")
+    add: list[str] = []
+    if system == "hybrid-b":
+        picks = answer.get("conflicts") if isinstance(answer.get("conflicts"), dict) else {}
+        picks = {same(str(name)): {same(t) for t in _list(value)} for name, value in picks.items()}
+        for name, members in pool["conflicts"].items():
+            chosen = picks.get(same(name), set()) & set(members)
+            if not chosen:
+                notes.append(f"The model picked nothing for \"{name}\", so every one of them was kept: "
+                             f"{', '.join(names[k] for k in members)}.")
+                continue
+            for key in members:
+                if key not in chosen and status[key] == "conflict":
+                    removed.append(key)
+                    by[key] = f"the model picked {', '.join(names[k] for k in members if k in chosen)} for {name}"
+        menu = {same(f): f for f in FRAMINGS}
+        framing = same(str(answer.get("framing") or ""))
+        waiting = [k for k in live if status[k] == "framing"]
+        if framing in menu:
+            for key in waiting:
+                if key != framing:
+                    removed.append(key)
+                    by[key] = f"the model picked \"{menu[framing]}\" for the framing"
+            if framing not in status or status[framing] == "drop":
+                add.append(menu[framing])
+                by[framing] = "picked from the framing menu"
+        elif answer.get("framing"):
+            notes.append(f"The model's framing \"{answer.get('framing')}\" is not in the menu, so it was left out.")
+        views = {same(v): v for v in VIEWPOINTS}
+        seen = _list(answer.get("viewpoint"))
+        outside = [v for v in seen if same(v) not in views]
+        if outside:
+            notes.append(f"Viewpoints that are not in the menu were left out: {', '.join(outside)}.")
+        for view in [v for v in seen if same(v) in views][:2]:
+            key = same(view)
+            if (key not in status or status[key] == "drop") and views[key] not in add:
+                add.append(views[key])
+                by[key] = "picked from the viewpoint menu"
+        # A tag that only made sense with a removed thing goes with it, unless the taggers agreed on it.
+        roots = [k for k in removed if status[k] == "audit"]
+        for root in roots:
+            holds = re.compile(rf"^\w+ing (?:\w+ )*{re.escape(root)}$|^holding (?:.* )?{re.escape(root)}(?: .*)?$")
+            for key in live:
+                if key not in removed and status[key] in ("audit", "conflict", "framing") and holds.match(key):
+                    removed.append(key)
+                    by[key] = f"went with \"{names[root]}\""
+    gone = set(removed)
+    return {"keep": [names[k] for k in live if k not in gone], "remove": [names[k] for k in live if k in gone], "add": add,
+            "unsure": [], "unplaced": [], "notes": notes, "whole": True, "by": {names.get(k, k): v for k, v in by.items()}}
+
+
+def four_lines(settled: dict[str, Any]) -> str:
+    """The result written as the tag check's four lines. Tag notes continue from this, as they do after a tag check."""
+    def row(tags: list[str]) -> str:
+        return ", ".join(tags) if tags else "none"
+    return f"KEEP: {row(settled['keep'])}\nREMOVE: {row(settled['remove'])}\nADD: {row(settled['add'])}\nUNSURE: none"
+
+
+def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """What the review and the exports show about how the list was made."""
+    names, status, why = pool["names"], pool["status"], pool["why"]
+    order = pool["order"]
+    return {
+        "system": system, "counts": pool["counts"],
+        "agreed": [names[k] for k in order if status[k] == "keep"],
+        "metadata": [{"tag": names[k], "kind": why[k]} for k in order if status[k] == "meta"],
+        "audited": [names[k] for k in order if status[k] in ("audit", "conflict", "framing")],
+        "dropped": [{"tag": names[k], "why": why[k]} for k in order if status[k] == "drop"],
+        "conflicts": {name: [names[k] for k in members] for name, members in pool["conflicts"].items()},
+        "why": {names[k]: why[k] for k in order}, "by": settled.get("by") or {},
+        "votes": {names[k]: pool["votes"].get(k) or {} for k in order},
+        "tagger_seconds": {m: ((scores.get("models") or {}).get(m) or {}).get("seconds", 0) for m in MODELS},
+        "thresholds": {k: v for k, v in cfg.items() if k == "keep_meta" or k.startswith(("pixai.", "b." if system == "hybrid-b" else "a."))},
+    }
+
+
+async def audit_one(client: ModelClient, model: str, project: Project, image: dict[str, Any], system: str, app_settings: dict[str, Any],
+                    url: str, http_url: str | None, hint: str, facts: str, thinking: bool,
+                    live: Callable[[str, str], Awaitable[None]] | None = None, seed: int | None = None,
+                    limit: float = tagcheck.LIMIT, vocab: dict[str, set[str]] | None = None) -> dict[str, Any]:
+    """One image through one hybrid system, from its recorded tagger scores: sort, ask the model, settle.
+    Returns the parts of a tag review: original, held, check (with `hybrid`, the detail), and the pool's text."""
+    cfg = config(app_settings)
+    scores = image.get("multitag") or {}
+    _, never = tag_rules(project.store.settings())
+    held = tagcheck.held_tags(project)
+    pool = sort_pool(scores.get("models") or {}, system, cfg, never, f"{hint} {facts}", vocab if vocab is not None else vocabularies())
+    # The trigger word is not a tagger's tag; if a tagger happens to give it, it is held back like everywhere.
+    for key in [k for k in pool["status"] if k in {same(h) for h in held}]:
+        pool["status"].pop(key)
+        pool["order"].remove(key)
+    asked = audit_needed(system, pool)
+    if asked:
+        async def on_text(text: str) -> None:
+            if live:
+                await live("text", text)
+
+        async def on_think(text: str) -> None:
+            if live:
+                await live("thinking", text)
+
+        sent = await tagcheck.ask(client, model, audit_chat(system, url, pool, hint, facts, http_url), thinking,
+                                  settings=model_settings(app_settings), on_text=on_text, on_think=on_think, limit=limit, seed=seed,
+                                  cut_off="The reply was cut off at the token limit before the JSON was finished.")
+        answer = read_json(sent["reply"]) if not sent["error"] else None
+        if answer is None and not sent["error"]:
+            sent["error"] = "The reply was not the JSON that was asked for. Every tag was kept. Look at this image, or run it again."
+    else:
+        sent = {"at": time.time(), "model": "", "thinking": False, "thought": False, "seconds": 0.0, "reply": "", "reasoning": "",
+                "error": "", "request": None}
+        answer = {}
+    settled = settle(system, pool, answer, asked)
+    if not asked:
+        settled["notes"].append("Every tag was agreed on, so the model was not asked.")
+    pool_tags = [pool["names"][k] for k in pool["order"] if pool["status"][k] != "drop"]
+    check = {**sent, "audit_reply": sent["reply"], "reply": four_lines(settled),
+             "fields": {"KEEP": settled["keep"], "REMOVE": settled["remove"], "ADD": settled["add"], "UNSURE": []} if settled["whole"] else None,
+             "settled": {k: v for k, v in settled.items() if k != "by"}, "hybrid": detail(system, pool, settled, scores, cfg)}
+    return {"system": system, "original": list(held) + pool_tags, "held": list(held), "check": check, "asked": asked,
+            "message": audit_text(system, pool, hint, facts) if asked else ""}
+
+
+# -- the batch in Label Maker (Tags) ---------------------------------------------------------------------
+
+class HybridJob:
+    """A hybrid system over many images: the three taggers, one after the other over the whole batch, then the
+    model's audit, a few images at a time."""
+
+    def __init__(self, project: Project, app_settings: dict[str, Any], publish: Callable[[dict[str, Any]], None],
+                 client_factory: Callable[[dict[str, Any]], ModelClient] = ModelClient,
+                 loader: Callable[[str, dict[str, Any]], Any] = load_tagger, image_base_url: str | None = None):
+        self.project, self.app, self.publish = project, app_settings, publish
+        self.client_factory, self.loader, self.image_base_url = client_factory, loader, image_base_url
+        self.system = "hybrid-a"
+        self.state, self.message, self.step = "idle", "", ""
+        self.step_number = self.step_done = self.step_total = 0
+        self.done = self.total = self.failed = 0
+        self.at_once = requests_at_once(app_settings)
+        self.in_flight: dict[int, dict[str, Any]] = {}
+        self._stop = False
+        self._task: asyncio.Task | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self.state == "running"
+
+    def status(self) -> dict[str, Any]:
+        return {"system": self.system, "state": self.state, "message": self.message, "step": self.step,
+                "step_number": self.step_number, "steps": 4, "step_done": self.step_done, "step_total": self.step_total,
+                "done": self.done, "total": self.total, "failed": self.failed, "at_once": self.at_once,
+                "stopping": self._stop and self.busy,
+                "in_flight": [tagcheck.TagWorkJob._card(c) for _, c in sorted(self.in_flight.items(), key=lambda item: item[1]["order"])]}
+
+    def _tell(self) -> None:
+        self.publish({"type": "hybrid_progress", **self.status()})
+
+    def stop(self) -> None:
+        if self.busy:
+            self._stop = True
+            self._tell()
+
+    async def wait(self) -> None:
+        if self._task:
+            await self._task
+
+    def todo(self, scope: str, system: str) -> list[dict[str, Any]]:
+        """scope "new": images with no review from this system, or whose review is out of date. "all": every image."""
+        project = self.project
+        facts = tagcheck.known_facts(project)
+        out = []
+        for image in project.store.images():
+            if (image.get("health") or {}).get("unreadable"):
+                continue
+            record = image.get("tagcheck") or {}
+            fresh = record.get("check") and record.get("system") == system and not tagcheck.out_of_date(
+                record, tagcheck.split_tags(project.read_tags(image)), image.get("note") or "", facts)
+            if scope == "all" or not fresh:
+                out.append(image)
+        return out
+
+    def start(self, system: str, images: list[dict[str, Any]], again: bool = False) -> None:
+        if self.busy:
+            raise MultiTagError("The hybrid tagging is already running.")
+        if system not in SYSTEMS:
+            raise MultiTagError("Pick Hybrid A or Hybrid B.")
+        if not self.app.get("model"):
+            raise MultiTagError("No model is chosen. Pick one in the Candy Shop (Connect) tab first.")
+        if not images:
+            raise MultiTagError("Every image already has a review from this system, and none is out of date.")
+        self.system, self.state, self.message, self._stop = system, "running", "", False
+        self.done = self.failed = 0
+        self.total = len(images)
+        self.at_once = requests_at_once(self.app)
+        self._task = asyncio.create_task(self._run([i["id"] for i in images], again))
+
+    async def _run(self, image_ids: list[int], again: bool) -> None:
+        project, store = self.project, self.project.store
+        background = store.settings().get("background", "#ffffff")
+        facts = tagcheck.known_facts(project)
+        recipe = tagcheck.recipe_part(None)          # tag notes continue under Prompt C's rules
+        model = self.app.get("model") or ""
+        thinking = bool(self.app.get("tag_thinking_check", True))
+        settings = model_settings(self.app)
+        client = None
+        trouble: list[BaseException] = []
+
+        def progress(step: str, number: int, done: int, total: int) -> None:
+            self.step, self.step_number, self.step_done, self.step_total = step, number, done, total
+            self._tell()
+
+        try:
+            images = [i for i in (store.image(n) for n in image_ids) if i and not i.get("missing")]
+            lost = await ensure_scores(project, images, self.app, self.loader, progress, lambda: self._stop, again)
+            ready = [n for n in image_ids if recorded(store.image(n) or {})]
+            self.failed += len(image_ids) - len(ready) if not self._stop else 0
+            self.done = len(image_ids) - len(ready) if not self._stop else 0
+            vocab = vocabularies()
+            client = self.client_factory(self.app)
+            queue = list(enumerate(ready))
+            self.step, self.step_number, self.step_done, self.step_total = "The model audits what the taggers did not agree on", 4, 0, len(ready)
+            self._tell()
+
+            async def one(order: int, image_id: int) -> None:
+                image = store.image(image_id)
+                card = {"order": order, "id": image_id, "rel": image["rel"], "text": "", "thinking": "", "started": time.monotonic(), "sent": 0.0}
+                self.in_flight[image_id] = card
+                self._tell()
+
+                async def live(key: str, text: str) -> None:
+                    card[key] = text
+                    if time.monotonic() - card["sent"] >= 0.2:
+                        card["sent"] = time.monotonic()
+                        self.publish({"type": "hybrid_text", **tagcheck.TagWorkJob._card(card)})
+
+                try:
+                    url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]), background)
+                    http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
+                    hint = image.get("note") or ""
+                    result = await audit_one(client, model, project, image, self.system, self.app, url, http_url, hint, facts,
+                                             thinking, live, vocab=vocab)
+                    earlier = (store.image(image_id) or image).get("tagcheck") or {}
+                    # A new run replaces the old review. Your tag notes are kept, ready to send again.
+                    store.update_image(image_id, tagcheck={
+                        "system": self.system, "original": result["original"], "held": result["held"], "recipe": recipe,
+                        "hint": tagcheck.tidy_hint(hint), "facts": facts, "check": result["check"],
+                        "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []}})
+                finally:
+                    self.in_flight.pop(image_id, None)
+                self.done += 1
+                self.step_done += 1
+                self.failed += 1 if result["check"]["error"] else 0
+                self._tell()
+
+            async def worker() -> None:
+                while queue and not self._stop and not trouble:
+                    order, image_id = queue.pop(0)
+                    try:
+                        await one(order, image_id)
+                    except Exception as exc:  # noqa: BLE001 - the others finish what they hold, then the job ends
+                        trouble.append(exc)
+
+            await asyncio.gather(*(worker() for _ in range(min(self.at_once, max(1, len(queue))))))
+            if trouble:
+                raise trouble[0]
+            if self._stop and self.done < self.total:
+                self.state, self.message = "stopped", f"Stopped. {self.done} of {self.total} images were done and kept."
+            else:
+                self.state = "done"
+                self.message = f"{self.done} image{'s' if self.done != 1 else ''} tagged and audited"
+                self.message += f", {self.failed} need{'s' if self.failed == 1 else ''} a look." if self.failed else "."
+                if lost:
+                    self.message += f" A tagger could not read {lost} image{'s' if lost != 1 else ''}."
+        except MultiTagError as exc:
+            self.state, self.message = "failed", str(exc)
+        except ModelServerError as exc:
+            self.state, self.message = "failed", f"{exc} {self.done} images were done before that and kept."
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Hybrid tagging failed", exc_info=exc)
+            self.state, self.message = "failed", f"Unexpected error ({type(exc).__name__}: {exc}). {self.done} images were kept."
+        finally:
+            if client is not None:
+                await client.close()
+            self.in_flight = {}
+            self._tell()

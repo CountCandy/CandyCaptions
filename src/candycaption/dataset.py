@@ -141,7 +141,7 @@ class Project:
                 info["health"]["replaced_at"] = time.time()
                 # Tags the Label Maker wrote described the old picture too; mark them so it tags this one again.
                 stale = {"stale": True} if (existing.get("tagging") or {}).get("by") else None
-                self.store.update_image(image_id, reviewed=0, note=None, style=None, tagging=stale, tagcheck=None, captionrun=None)
+                self.store.update_image(image_id, reviewed=0, note=None, style=None, tagging=stale, tagcheck=None, captionrun=None, multitag=None)
                 self.store.pin(image_id, False)
             self.store.update_image(image_id, size=stat.st_size, mtime=stat.st_mtime, **info)
         self.store.mark_missing(present)
