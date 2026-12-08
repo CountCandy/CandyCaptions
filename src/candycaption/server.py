@@ -1031,7 +1031,7 @@ def tags_payload() -> dict[str, Any]:
         # The tagging system this dataset uses, and the hybrid systems' taggers, thresholds and progress.
         "system": ds.get("tag_system") if ds.get("tag_system") in multitag.SYSTEMS else "classic",
         "hybrid": {"systems": multitag.SYSTEMS, **multitag.status(), "config": multitag.config(settings),
-                   "defaults": multitag.DEFAULTS, "job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"},
+                   "defaults": {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS}, "job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"},
                    "token": bool(settings.get("hf_token")),
                    "scored": sum(1 for r in rows if r.get("scored")),
                    "to_do": {s: sum(1 for r in rows if not (r["checked"] and r.get("system") == s and not r.get("stale"))) for s in multitag.SYSTEMS}},
@@ -1144,7 +1144,12 @@ async def tags_hybrid_settings(body: dict = Body(...)):
     """Change the hybrid systems' thresholds ({"reset": true} puts the defaults back)."""
     settings = load_settings()
     try:
-        settings["hybrid"] = {} if body.get("reset") else multitag.check_config(body, multitag.config(settings))
+        checked = {} if body.get("reset") else multitag.check_config(body, multitag.config(settings))
+        # Only what differs from the starting values is saved, so a later change to those reaches you.
+        start = {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS, "keep_meta": multitag.KEEP_META_DEFAULT}
+        settings["hybrid"] = {key: value for key, value in checked.items() if value != start.get(key)}
+        if settings["hybrid"]:
+            settings["hybrid"]["_v"] = 2
     except multitag.MultiTagError as exc:
         raise fail(422, str(exc)) from None
     save_settings(settings)

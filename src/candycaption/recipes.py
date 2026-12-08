@@ -78,10 +78,13 @@ def builtin_recipes() -> list[dict[str, Any]]:
                   "Label Maker (Tags) reads those four lines, so a changed prompt still has to ask for them.",
          "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE,
          "note_line": "Note from the owner: {note}", "thinking": {}},
-        _audit("audit-a", "Audit A (flat drop list)", "audit_a.txt",
-               "The audit of the Hybrid A system: one \"remove\" list, and the viewpoint and framing menus."),
-        _audit("audit-b", "Audit B (scores and pick-one groups)", "audit_b.txt",
-               "The audit of the Hybrid B system: one \"remove\" list, pick-one conflict groups, and the viewpoint and framing menus."),
+        _audit("audit-a", "Audit A", "audit_a.txt",
+               "The audit Hybrid A starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
+               "groups, and the viewpoint and framing menus. Since round 2 it reads the same as Audit B; they are two "
+               "recipes so each system's prompt can be changed apart."),
+        _audit("audit-b", "Audit B", "audit_b.txt",
+               "The audit Hybrid B starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
+               "groups, and the viewpoint and framing menus."),
         _caption("style", "Style", "style",
                  "Writing prompt v2 for a style LoRA: the style item is left out, and one rule "
                  "keeps the caption from naming the style, the medium or the rendering. Not tested yet.", "style.txt"),

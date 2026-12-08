@@ -156,10 +156,14 @@ In both (changed after the first round of tests, 8 December):
 
 - The model also picks the viewpoint and the framing from fixed menus. "straight-on" is left out when the list
   already has a tilt such as "from below".
-- A character or series name is kept by code only when two taggers name it or one is at least 80% sure. A name
-  on one tagger's unsure word goes to the model.
-- Tags that cannot all be true (two eye colors, two series) are never kept by code. Hybrid B asks the model to
-  pick; Hybrid A puts them all in its audit list.
+- A character name is kept by code only when one tagger is at least 80% sure, or two name it and ConvNeXtV2
+  is one of them. A series name needs PixAI at 80%. The rest go to the model.
+- Tags that cannot all be true (two eye colors on a solo image, two series) are never kept by code. The model
+  picks, and its pick replaces the others.
+- Gaze tags such as "looking at viewer" go to the model unless all three taggers vote for them.
+- The model is told to be strict with tags only one tagger gave: they are removed unless it can confirm them.
+- The audit has its own temperature (0.1) and thinking room (2048), set in the hybrid card. Captions and the
+  Classic tag check keep Candy Shop's settings.
 - A tag your hint mentions is always sent to the model, with the hint. Code never keeps or drops it by itself,
   because "not wings" mentions wings.
 - The audit prompt is a recipe. Pick it per system in Label Maker, edit or duplicate it in Recipe Box.

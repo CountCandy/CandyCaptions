@@ -72,7 +72,10 @@ The audit prompts are recipes with step "audit" (`audit-a`, `audit-b`), picked p
 (`audit_recipe_a`, `audit_recipe_b`); the app adds the candidates, pick-one groups and menus after them and
 reads JSON with "remove", "conflicts", "viewpoint" and "framing". Rules from round 1 (8 December): a hint never
 keeps or drops a tag by itself (a mentioned tag goes to the model); a name is kept by code only on two taggers
-or one sure one; members of a conflict group are never kept by code.
+or one sure one; members of a conflict group are never kept by code. From round 2: both versions send scored
+lines and pick-one groups (they differ only in thresholds, the weak-tag rule and the lean rule); a name on PixAI
+and Canary alone is audited; gaze tags are audited unless 3/3; the audit has its own temperature and thinking
+room (`audit_temperature`, `audit_thinking` in the `hybrid` settings), and only changed settings are saved.
 `tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The owner will keep one of A and B after testing;
 remove the other then. The tests fake the taggers; the real ones cannot be downloaded or run in a cloud session.
 

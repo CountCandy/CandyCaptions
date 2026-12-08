@@ -60,8 +60,8 @@
     function systemCard() {
         const about = {
             classic: 'One tagger writes the tag files, then the model checks each list with your hints (steps 1 and 2 below).',
-            'hybrid-a': 'Three taggers vote. Tags they agree on are kept; the model is sent only the rest and returns the ones the image contradicts. It also picks the viewpoint and framing from fixed menus.',
-            'hybrid-b': 'Three taggers at looser settings. Weak lone tags are dropped, tags that cannot all be true become a pick-one question, and the model picks the viewpoint and framing from fixed menus.',
+            'hybrid-a': 'Three taggers vote at balanced thresholds. Tags they agree on are kept. The model is sent the rest, picks one where tags cannot all be true, and picks the viewpoint and framing from fixed menus.',
+            'hybrid-b': 'The same, with looser thresholds so more tags come in, and two extra rules: weak lone tags are dropped by code, and tags all three taggers lean toward are kept.',
         }[page.system];
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Tagging system', h('span', { class: 't-plain' }, 'on trial: pick one for this dataset'))),
@@ -131,12 +131,20 @@
                 h('div', { class: 'fields', style: '--cols: 3' },
                     number(`${p}.pixai.general`, 'PixAI, general'), number(`${p}.canary.general`, 'Canary, general'), number(`${p}.convnext.general`, 'ConvNeXtV2, general'),
                     number(`${p}.pixai.character`, 'PixAI, character'), number(`${p}.canary.character`, 'Canary, character'), number(`${p}.convnext.character`, 'ConvNeXtV2, character')),
-                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A character name counts for a tagger at or above its character threshold. It is kept without the model when two taggers name it, or when one is at least "Sure of a character". A name on one tagger\'s unsure word is sent to the model. A series name comes from PixAI alone: kept at "Sure of a series" or more, sent to the model below that.'),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A character name counts for a tagger at or above its character threshold. It is kept without the model when one tagger is at least "Sure of a character", or when two name it and ConvNeXtV2 is one of them. PixAI and Canary alone, or one unsure tagger, send it to the model. A series name comes from PixAI alone: kept at "Sure of a series" or more, sent to the model below that.'),
                 h('div', { class: 'fields', style: '--cols: 3' }, number('sure.character', 'Sure of a character'), number('sure.copyright', 'Sure of a series')),
                 b ? h('div', { class: 'fields', style: '--cols: 3' }, number('b.consensus', 'All three lean', 'All three at or above this agree, even below their own thresholds.')) : null,
                 b ? h('div', { class: 'fields', style: '--cols: 4' },
                     number('b.weak.pixai', 'Weak: PixAI'), number('b.weak.canary', 'Weak: Canary'), number('b.weak.convnext', 'Weak: ConvNeXtV2'), number('b.others', 'Others under')) : null,
-                b ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A tag only one tagger voted for is dropped when it scored under "Weak" there and the other two gave it less than "Others under". Hands, held things, the camera and scenes are never dropped this way.') : null,
+                b ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A tag only one tagger voted for is dropped when it scored under "Weak" there and the other two gave it less than "Others under". Hands, held things, the camera and scenes are never dropped this way. Keep each "Weak" value well above that tagger\'s general threshold, or the rule has nothing to drop.') : null,
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Gaze tags such as "looking at viewer" go to the model unless all three taggers vote for them, and always when your hint speaks of where she looks.'),
+                h('h3', null, 'The audit\'s model settings', h('span', { class: 't-plain' }, 'for the hybrid audit only')),
+                h('div', { class: 'fields', style: '--cols: 2' },
+                    field('Temperature', h('input', { type: 'number', min: 0, max: 2, step: 0.05, value: cfg.audit_temperature, disabled: running, title: `Starting value: ${hy.defaults.audit_temperature}`,
+                        onchange: (e) => act(null, async () => { try { page = await api('/api/tags/hybrid/settings', 'PUT', { audit_temperature: Number(e.target.value) }); } finally { renderLeft(); } }) })),
+                    field('Thinking room', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 256, max: 32000, step: 128, value: cfg.audit_thinking, disabled: running, title: `Starting value: ${hy.defaults.audit_thinking}`,
+                        onchange: (e) => act(null, async () => { try { page = await api('/api/tags/hybrid/settings', 'PUT', { audit_thinking: Number(e.target.value) }); } finally { renderLeft(); } }) }), h('span', null, 'tokens')))),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Lower than Candy Shop\'s settings on purpose: at 0.4 and 4096 the model went over the same tags two or three times. Captions, the Classic tag check and tag notes keep Candy Shop\'s settings. If audits start ending with "the reply was cut off", raise the thinking room.'),
                 h('h3', null, 'Names and metadata', h('span', { class: 't-plain' }, 'untick a kind to leave it out of the lists entirely')),
                 h('div', { class: 'choices-row', style: 'margin-bottom:12px' }, kinds.map(([key, label]) => choice('checkbox', label, { checked: cfg.keep_meta.includes(key), disabled: running,
                     onchange: (e) => act(null, async () => {

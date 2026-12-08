@@ -152,7 +152,7 @@ async def run_one(client: ModelClient, model: str, config: dict[str, Any], arm: 
         return {**base, "final": [], "agreed": [], "removed": [], "added": [], "dropped": [], "audited": [], "unsure": [], "why": {}, "by": {},
                 "seconds": 0.0, "tagger_seconds": 0.0, "asked": False, "check": None,
                 "error": "A tagger could not read this image, so it has no scores to work from."}
-    result = await multitag.audit_one(client, model, project, image, arm["system"], {**app_settings, "hybrid": config.get("thresholds") or {}},
+    result = await multitag.audit_one(client, model, project, image, arm["system"], {**app_settings, "hybrid": {**(config.get("thresholds") or {}), "_v": 2}},
                                       url, http_url, hint, facts, arm["thinking"], live, seed=seed, limit=config["limit"], vocab=vocab,
                                       recipe=arm.get("recipe") or None)
     check, info = result["check"], result["check"]["hybrid"]

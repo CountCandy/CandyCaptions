@@ -17,8 +17,8 @@
     // Each arm is a system with the prompt the model gets; an empty recipe means "the one this dataset uses".
     const sysPicked = { arms: [{ system: 'classic', recipe: '' }, { system: 'hybrid-a', recipe: '' }, { system: 'hybrid-b', recipe: '' }], hints: 'with', seeds: '1' };
     const SYSTEMS = [['classic', 'Classic', 'the tag file as it is now, then the tag check'],
-        ['hybrid-a', 'Hybrid A', 'three taggers vote; the model returns the tags the image contradicts and picks the viewpoint and framing from menus'],
-        ['hybrid-b', 'Hybrid B', 'looser thresholds, weak lone tags dropped, pick-one questions, the same audit and menus']];
+        ['hybrid-a', 'Hybrid A', 'three taggers vote at balanced thresholds; the model audits what they did not agree on, picks one where tags cannot all be true, and picks the viewpoint and framing from menus'],
+        ['hybrid-b', 'Hybrid B', 'the same with looser thresholds; weak lone tags are dropped by code, and tags all three lean toward are kept']];
     let what = ['caption', 'tags', 'tagging', 'levels'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],

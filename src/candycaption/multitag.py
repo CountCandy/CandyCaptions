@@ -54,7 +54,8 @@ PROMPTS = Path(__file__).parent / "prompts"
 AUDIT_A = (PROMPTS / "audit_a.txt").read_text(encoding="utf-8").strip()
 AUDIT_B = (PROMPTS / "audit_b.txt").read_text(encoding="utf-8").strip()
 
-SYSTEMS = {"hybrid-a": "Hybrid A (three taggers, one drop list)", "hybrid-b": "Hybrid B (three taggers, scored audit and menus)"}
+SYSTEMS = {"hybrid-a": "Hybrid A (three taggers at balanced thresholds)",
+           "hybrid-b": "Hybrid B (three taggers at looser thresholds; weak lone tags dropped by code)"}
 MODELS = ("pixai", "canary", "convnext")
 NAMES = {"pixai": "PixAI", "canary": "Canary", "convnext": "ConvNeXtV2"}
 REPOS = {"pixai": "pixai-labs/pixai-tagger-v1.0", "canary": "ashen-sensored/wd-eva02-tagger-2026-canary",
@@ -71,24 +72,41 @@ META = ("character", "copyright", "style", "meta", "rating")
 # The Canary's character thresholds are not in the specification (it took characters from PixAI and ConvNeXtV2
 # only); the owner asked for them on 8 December. A starts at the Canary's own published threshold.
 DEFAULTS: dict[str, float] = {
-    "a.pixai.general": 0.18, "a.pixai.character": 0.28, "a.canary.general": 0.42, "a.canary.character": 0.61,
-    "a.convnext.general": 0.28, "a.convnext.character": 0.45,
+    # The character and series thresholds were raised after round 2: every wrong name PixAI gave was at 0.47 or
+    # under, every right one at 0.69 or over.
+    "a.pixai.general": 0.18, "a.pixai.character": 0.55, "a.canary.general": 0.42, "a.canary.character": 0.80,
+    "a.convnext.general": 0.28, "a.convnext.character": 0.50,
     # Version B's general thresholds were moved halfway toward A's after round 1 (were 0.13, 0.28, 0.18).
-    "b.pixai.general": 0.15, "b.pixai.character": 0.25, "b.canary.general": 0.34, "b.canary.character": 0.50,
-    "b.convnext.general": 0.22, "b.convnext.character": 0.35,
+    "b.pixai.general": 0.15, "b.pixai.character": 0.55, "b.canary.general": 0.34, "b.canary.character": 0.80,
+    "b.convnext.general": 0.22, "b.convnext.character": 0.50,
     # A character or series name is kept by code when two taggers name it, or one is at least this sure.
     "sure.character": 0.80, "sure.copyright": 0.80,
     # PixAI's own thresholds for the tags that are kept without a vote.
-    "pixai.style": 0.15, "pixai.copyright": 0.24, "pixai.meta": 0.17, "pixai.rating": 0.41,
+    "pixai.style": 0.15, "pixai.copyright": 0.55, "pixai.meta": 0.17, "pixai.rating": 0.41,
     # Version B: all three taggers at or above this agree, even below their own thresholds.
-    "b.consensus": 0.15,
+    "b.consensus": 0.20,
     # Version B: a tag only one tagger voted for is dropped when it scored below this there, and the other two
     # gave it less than "b.others".
-    "b.weak.pixai": 0.20, "b.weak.canary": 0.35, "b.weak.convnext": 0.25, "b.others": 0.05,
+    # Raised after round 2, when the general thresholds had caught up with them and the rule dropped almost nothing.
+    "b.weak.pixai": 0.22, "b.weak.canary": 0.44, "b.weak.convnext": 0.30, "b.others": 0.05,
 }
+# The audit's own model settings (round 2: at 0.4 and 4096 the model went over the same tags two or three times
+# and sometimes talked itself out of a right answer). They apply to the hybrid audit only; captions, the Classic
+# tag check and tag notes keep the Candy Shop's settings.
+AUDIT_DEFAULTS = {"audit_temperature": 0.1, "audit_thinking": 2048}
+AUDIT_RANGE = {"audit_temperature": (0.0, 2.0, "The audit's temperature"), "audit_thinking": (256, 32000, "The audit's thinking room")}
+# Gaze tags are wrong often enough that two taggers agreeing is not enough: they go to the model unless all three vote.
+GAZE = ("looking at viewer", "looking away", "looking to the side", "looking back", "looking down", "looking up",
+        "looking ahead", "looking afar", "looking at another", "eye contact")
+_GAZE_WORDS = re.compile(r"\b(?:viewer|look|looks|looking|gaze|gazes|gazing|stare|stares|staring|glance|glances|eye contact)\b", re.I)
 KEEP_META_DEFAULT = ["character", "copyright", "style", "meta", "rating"]
-# A saved value that is still the old starting value moves to the new one.
-MOVED_DEFAULTS = {"b.pixai.general": 0.13, "b.canary.general": 0.28, "b.convnext.general": 0.18}
+# A saved value that is still an old starting value moves to the new one. (Only changed values are saved now;
+# settings saved before 9 December hold every value.)
+MOVED_DEFAULTS = {"b.pixai.general": (0.13,), "b.canary.general": (0.28,), "b.convnext.general": (0.18,),
+                  "a.pixai.character": (0.28,), "a.canary.character": (0.61,), "a.convnext.character": (0.45,),
+                  "b.pixai.character": (0.25,), "b.canary.character": (0.50,), "b.convnext.character": (0.35,),
+                  "pixai.copyright": (0.24,), "b.consensus": (0.15,),
+                  "b.weak.pixai": (0.20,), "b.weak.canary": (0.35,), "b.weak.convnext": (0.25,)}
 
 # Version B's menus: the model picks from these and nothing else.
 VIEWPOINTS = ["straight-on", "from above", "from below", "from side", "from behind", "dutch angle", "pov",
@@ -121,8 +139,13 @@ class MultiTagError(Exception):
 def config(app_settings: dict[str, Any]) -> dict[str, Any]:
     """The thresholds in force: the defaults with the owner's changes over them, and which metadata is kept."""
     saved = app_settings.get("hybrid") or {}
-    values = {key: float(saved[key]) if isinstance(saved.get(key), (int, float)) and saved[key] != MOVED_DEFAULTS.get(key) else default
-              for key, default in DEFAULTS.items()}
+    moved = {} if saved.get("_v") else MOVED_DEFAULTS          # "_v" marks settings saved as changes only
+    values: dict[str, Any] = {key: float(saved[key]) if isinstance(saved.get(key), (int, float)) and saved[key] not in moved.get(key, ()) else default
+                              for key, default in DEFAULTS.items()}
+    for key, default in AUDIT_DEFAULTS.items():
+        low, high, _ = AUDIT_RANGE[key]
+        value = saved.get(key)
+        values[key] = type(default)(min(high, max(low, value))) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
     keep = saved.get("keep_meta")
     values["keep_meta"] = [k for k in keep if k in META] if isinstance(keep, list) else list(KEEP_META_DEFAULT)
     return values
@@ -130,10 +153,19 @@ def config(app_settings: dict[str, Any]) -> dict[str, Any]:
 
 def check_config(change: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The owner's change to the thresholds, each number checked. Returns the whole saved setting."""
-    out = {key: now[key] for key in DEFAULTS} | {"keep_meta": list(now["keep_meta"])}
+    out = {key: now[key] for key in (*DEFAULTS, *AUDIT_DEFAULTS)} | {"keep_meta": list(now["keep_meta"])}
     for key, value in (change or {}).items():
         if key == "keep_meta":
             out[key] = [k for k in value if k in META] if isinstance(value, list) else out[key]
+        elif key in AUDIT_DEFAULTS:
+            low, high, what = AUDIT_RANGE[key]
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise MultiTagError(f"{what} must be a number from {low} to {high}.")
+            if not low <= number <= high:
+                raise MultiTagError(f"{what} must be a number from {low} to {high}.")
+            out[key] = int(number) if key == "audit_thinking" else round(number, 2)
         elif key in DEFAULTS:
             try:
                 number = float(value)
@@ -420,6 +452,7 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
     p = "b" if b else "a"
     patterns = [same(x) for x in never if not x.startswith("<")]
     mentioned = _mentioned(stated_text)
+    gaze_hint = bool(_GAZE_WORDS.search(stated_text or ""))          # "not at viewer" does not spell out "looking at viewer"
     vocab = vocab or {}
     raw: dict[str, dict[str, tuple[float, str]]] = {}
     names: dict[str, str] = {}
@@ -467,10 +500,13 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
                 continue
             if mentioned(key):
                 put(key, "audit", "a character your hint mentions, so the model decides", "hint", named)
-            elif len(named) >= 2:
-                put(key, "meta", "character", f"name {len(named)}/3", named)
             elif sure:
                 put(key, "meta", "character", "name sure", named)
+            elif len(named) >= 2 and "convnext" in named:
+                put(key, "meta", "character", f"name {len(named)}/3", named)
+            elif len(named) >= 2:
+                # PixAI and the Canary are the same family and share blind spots (round 2: komano aunn).
+                put(key, "audit", "a character only PixAI and Canary named (the same family), and not surely", "name 2/3 eva", named)
             else:
                 only = next(iter(named))
                 put(key, "audit", f"a character only {NAMES[only]} named, and not surely", f"name 1/3:{only}", named)
@@ -499,6 +535,9 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
             continue
         if mentioned(key):
             put(key, "audit", "your hint mentions it, so the model decides", "hint", voted)
+        elif key in GAZE and (n < 3 or gaze_hint):
+            put(key, "audit", "a gaze tag: your hint speaks of where she looks, so the model decides" if gaze_hint and n == 3
+                else "a gaze tag: the model decides unless all three taggers agree", "gaze", voted)
         elif n == 3:
             put(key, "keep", "all three taggers agree", "3/3", voted)
         elif n == 2 and "convnext" in voted:
@@ -520,7 +559,9 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
                 elif not known:
                     why[key] = f"{NAMES[only]} only (the other two do not know this tag)"
     # Tags that cannot all be true. When a group has two or more members, none of them is kept by code, however
-    # many taggers agreed: version B asks the model to pick, version A puts them all in its audit list.
+    # many taggers agreed: the model picks, and its pick replaces the others. (Version A used to put them in its
+    # flat list; in round 2 the model answered with picks anyway and they were ignored.) Eye and hair groups are
+    # only made for a solo image, where one answer is right.
     conflicts: dict[str, list[str]] = {}
     live = [k for k, state in status.items() if state in ("keep", "audit", "meta")]
     solo = status.get("solo") in ("keep", "audit")
@@ -534,7 +575,7 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
             continue
         conflicts[name] = members
         for k in members:
-            status[k] = "conflict" if b else "audit"
+            status[k] = "conflict"
             why[k] = f"cannot all be true ({name}): {', '.join(names[m] for m in members)}"
             route[k] = f"conflict:{name}"
     # The framing is picked from the menu, so every framing tag from the taggers waits for that pick.
@@ -555,7 +596,7 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
         line[key] = f"{names[key]} [{what}{len(v)}/3{' ' + label if label else ''}: {scores}]"
     count = {state: sum(1 for v in status.values() if v == state) for state in ("meta", "keep", "audit", "conflict", "framing", "drop")}
     return {"names": names, "order": order, "status": status, "why": why, "route": route, "votes": votes, "line": line,
-            "conflicts": conflicts if b else {}, "competing": conflicts, "kinds": kinds,
+            "conflicts": conflicts, "competing": conflicts, "kinds": kinds,
             "filtered": sorted(filtered.values(), key=lambda f: f["tag"]), "counts": count}
 
 
@@ -567,13 +608,10 @@ def audit_text(system: str, pool: dict[str, Any], hint: str, facts: str, recipe:
     names, status = pool["names"], pool["status"]
     queue = [k for k in pool["order"] if status[k] == "audit"]
     parts = []
-    if system == "hybrid-a":
-        parts.append("Candidate tags: " + (", ".join(names[k] for k in queue) if queue else "(none)"))
-    else:
-        parts.append("Candidate tags to audit:\n" + ("\n".join(pool["line"][k] for k in queue) if queue else "(none)"))
-        if pool["conflicts"]:
-            parts.append("Conflict groups (pick the correct one or ones in each):\n" + "\n".join(
-                f"{name}: {', '.join(names[k] for k in members)}" for name, members in pool["conflicts"].items()))
+    parts.append("Candidate tags to audit:\n" + ("\n".join(pool["line"][k] for k in queue) if queue else "(none)"))
+    if pool["conflicts"]:
+        parts.append("Conflict groups (pick the correct one or ones in each):\n" + "\n".join(
+            f"{name}: {', '.join(names[k] for k in members)}" for name, members in pool["conflicts"].items()))
     parts.append("Viewpoint menu (pick 0 to 2): " + json.dumps(VIEWPOINTS))
     waiting = [names[k] for k in pool["order"] if status[k] == "framing"]
     parts.append("Framing menu (pick exactly 1): " + json.dumps(FRAMINGS)
@@ -728,6 +766,7 @@ def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: d
         "votes": {names[k]: pool["votes"].get(k) or {} for k in order},
         "tagger_seconds": {m: ((scores.get("models") or {}).get(m) or {}).get("seconds", 0) for m in MODELS},
         "thresholds": {k: v for k, v in cfg.items() if k == "keep_meta" or k.startswith(("pixai.", "sure.", "b." if system == "hybrid-b" else "a."))},
+        "audit_settings": {"temperature": cfg["audit_temperature"], "thinking_room": cfg["audit_thinking"]},
     }
 
 
@@ -759,7 +798,8 @@ async def audit_one(client: ModelClient, model: str, project: Project, image: di
                 await live("thinking", text)
 
         sent = await tagcheck.ask(client, model, audit_chat(system, url, pool, hint, facts, http_url, recipe), thinking,
-                                  settings=model_settings(app_settings), on_text=on_text, on_think=on_think, limit=limit, seed=seed,
+                                  settings={**model_settings(app_settings), "temperature": cfg["audit_temperature"], "max_tokens_thinking": cfg["audit_thinking"]},
+                                  on_text=on_text, on_think=on_think, limit=limit, seed=seed,
                                   cut_off="The reply was cut off at the token limit before the JSON was finished.")
         answer = read_json(sent["reply"]) if not sent["error"] else None
         if answer is None and not sent["error"]:
