@@ -159,11 +159,16 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
                     name, _, members = line.partition(": ")
                     groups[name] = [members.split(",")[0].strip()]
             remove = [t for t in listed if "mock wrong" in t] + (["not in the list"] if "mock stray" in lower else [])
-            answer = {"remove": remove, "conflicts": groups,
+            # The gaze: the first of the taggers' suggestions, or none. "mock no gaze" answers as an older prompt would.
+            looks = re.search(r"Gaze menu \(pick 0 to 2\): .*\nThe taggers suggested:\n(.+)", text)
+            gaze = [looks.group(1).split(" [", 1)[0].strip()] if looks else []
+            answer = {"remove": remove, "conflicts": groups, "gaze": gaze,
                       "viewpoint": ["from above", "sideways"] if "mock menu" in lower else ["from above", "straight-on"] if "mock level" in lower else ["from above"],
                       "framing": "extreme close-up" if "mock menu" in lower else "full body"}
             if simple:
                 answer.pop("conflicts")
+            if "Gaze menu" not in text or "mock no gaze" in lower:
+                answer.pop("gaze")
             if "mock sections" in lower:
                 answer["objects_setting"] = {"remove": answer.pop("remove")}
             return 200, "```json\n" + json.dumps(answer) + "\n```", {}

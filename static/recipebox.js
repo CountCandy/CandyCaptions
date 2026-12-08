@@ -154,7 +154,7 @@
                 tags ? null : field('Kind of dataset', kindSelect, { help: 'Which group it is listed in, and which default it can be.' })),
             field('System prompt', box('system', 18, { class: 'recipe-system' }), {
                 plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model',
-                help: audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint" and "framing", so the prompt has to ask for those. The candidate tags, the pick-one groups and the two menus are added after it by the app.'
+                help: audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze", so the prompt has to ask for those. The candidate tags, the pick-one groups and the three menus are added after it by the app.'
                     : tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
             audit ? null : field('Request', box('request', tags ? 2 : 3), { plain: 'the message sent with the image',
                 help: tags ? 'Optional. Sent before the tags. Prompt C sends none.' : null }),

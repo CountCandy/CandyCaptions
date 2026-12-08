@@ -29,7 +29,7 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
          "tags": ["animification", "parody", "fanart", "derivative work", "alternate costume", "alternate hairstyle",
                   "alternate hair length", "alternate hair color", "commentary*", "*request", "translated", "*translation",
                   "official alternate costume", "adapted costume", "genderswap*", "cosplay", "virtual youtuber",
-                  "borrowed character", "personification", "alternate breast size"],
+                  "borrowed character", "personification", "alternate breast size*", "original"],
          "phrases": []},
         {"id": "style", "name": "Style and medium", "on": [],
          "why": "for a style LoRA, the style is what the trigger learns, so the words must not name it",

@@ -76,6 +76,10 @@ or one sure one; members of a conflict group are never kept by code. From round 
 lines and pick-one groups (they differ only in thresholds, the weak-tag rule and the lean rule); a name on PixAI
 and Canary alone is audited; gaze tags are audited unless 3/3; the audit has its own temperature and thinking
 room (`audit_temperature`, `audit_thinking` in the `hybrid` settings), and only changed settings are saved.
+From round 3 (v4, each a switch in the `hybrid` settings): `gate` (only three votes at `keep_floor` or more
+skip the model), `rescue` (a tag the hint states, outside a negation, becomes a candidate; never kept by code),
+`gaze_menu` (the gaze is picked from `GAZE_MENU`), and `audit_votes` (the audit is asked that many times and
+`majority` decides; these are votes on one question, not retries, so the no-second-round rule stands).
 `tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The owner will keep one of A and B after testing;
 remove the other then. The tests fake the taggers; the real ones cannot be downloaded or run in a cloud session.
 

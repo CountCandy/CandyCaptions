@@ -59,8 +59,8 @@ def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str,
 
 
 AUDIT_NOTE = ("The list of candidate tags, the conflict groups and the menus are added by the app; this recipe is the "
-              "instruction in front of them. Label Maker (Tags) reads JSON with \"remove\", \"conflicts\", \"viewpoint\" and "
-              "\"framing\", so a changed prompt still has to ask for those. Either hybrid system can use any audit prompt.")
+              "instruction in front of them. Label Maker (Tags) reads JSON with \"remove\", \"conflicts\", \"viewpoint\", "
+              "\"framing\" and \"gaze\", so a changed prompt still has to ask for those. Either hybrid system can use any audit prompt.")
 AUDIT_DEFAULTS = {"hybrid-a": "audit-a", "hybrid-b": "audit-b"}
 AUDIT_SETTING = {"hybrid-a": "audit_recipe_a", "hybrid-b": "audit_recipe_b"}
 
@@ -80,11 +80,11 @@ def builtin_recipes() -> list[dict[str, Any]]:
          "note_line": "Note from the owner: {note}", "thinking": {}},
         _audit("audit-a", "Audit A", "audit_a.txt",
                "The audit Hybrid A starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
-               "groups, and the viewpoint and framing menus. Since round 2 it reads the same as Audit B; they are two "
+               "groups, and the viewpoint, framing and gaze menus. Since round 2 it reads the same as Audit B; they are two "
                "recipes so each system's prompt can be changed apart."),
         _audit("audit-b", "Audit B", "audit_b.txt",
                "The audit Hybrid B starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
-               "groups, and the viewpoint and framing menus."),
+               "groups, and the viewpoint, framing and gaze menus (v4, after round 3)."),
         _caption("style", "Style", "style",
                  "Writing prompt v2 for a style LoRA: the style item is left out, and one rule "
                  "keeps the caption from naming the style, the medium or the rendering. Not tested yet.", "style.txt"),

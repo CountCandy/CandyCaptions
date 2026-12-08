@@ -75,6 +75,8 @@ def status_of(pool):
 
 # -- the vote --------------------------------------------------------------------------------
 
+# The rules as they were through round 3: agreed tags skip the model, no rescue, gaze tags in the audit list.
+ROUND3 = {**CFG, "gate": False, "rescue": False, "gaze_menu": False}
 # Version B as it was before round 1 loosened less: the weak-tag rule needs room under the thresholds to show.
 LOOSE = {**CFG, "b.canary.general": 0.28, "b.convnext.general": 0.18}
 
@@ -143,12 +145,12 @@ def test_a_name_needs_convnext_or_a_sure_tagger():
 def test_gaze_tags_go_to_the_model_unless_all_three_agree():
     # Round 2: "looking at viewer" was kept on PixAI 0.18 and ConvNeXtV2 0.37 while the hint said "not at viewer".
     two = models(pixai={"looking at viewer": 0.3}, convnext={"looking at viewer": 0.4, "smile": 0.4}, canary={"smile": 0.5})
-    pool = multitag.sort_pool(two, "hybrid-b", CFG)
+    pool = multitag.sort_pool(two, "hybrid-b", ROUND3)
     assert status_of(pool) == {"looking at viewer": "audit", "smile": "keep"} and pool["route"]["looking at viewer"] == "gaze"
     three = models(pixai={"looking at viewer": 0.9}, canary={"looking at viewer": 0.9}, convnext={"looking at viewer": 0.9})
-    assert status_of(multitag.sort_pool(three, "hybrid-b", CFG)) == {"looking at viewer": "keep"}
+    assert status_of(multitag.sort_pool(three, "hybrid-b", ROUND3)) == {"looking at viewer": "keep"}
     # With a hint that speaks of where she looks, even three votes go to the model.
-    hinted = multitag.sort_pool(three, "hybrid-b", CFG, stated_text="She looks at her monitor, not at viewer.")
+    hinted = multitag.sort_pool(three, "hybrid-b", ROUND3, stated_text="She looks at her monitor, not at viewer.")
     assert status_of(hinted) == {"looking at viewer": "audit"} and "your hint" in hinted["why"]["looking at viewer"]
 
 
@@ -171,7 +173,7 @@ def test_version_b_drops_weak_lone_tags_and_groups_what_cannot_all_be_true():
     assert status_of(lonely) == {"new 2026 tag": "audit", "holding fan": "audit"}
     assert "do not know this tag" in lonely["why"]["new 2026 tag"]
     # All three leaning the same way agree, even under their own thresholds.
-    lean = multitag.sort_pool(models(pixai={"smile": 0.2}, canary={"smile": 0.25}, convnext={"smile": 0.2}), "hybrid-b", CFG)
+    lean = multitag.sort_pool(models(pixai={"smile": 0.2}, canary={"smile": 0.25}, convnext={"smile": 0.2}), "hybrid-b", ROUND3)
     assert status_of(lean) == {"smile": "keep"} and lean["route"]["smile"] == "3/3 lean"
     # Round 2: hair tubes was kept on a lean of 0.22, 0.44 and 0.19. Under 0.20 it now goes to the model.
     tubes = multitag.sort_pool(models(pixai={"hair tubes": 0.22}, canary={"hair tubes": 0.44}, convnext={"hair tubes": 0.19}), "hybrid-b", CFG)
@@ -189,7 +191,7 @@ def test_version_b_drops_weak_lone_tags_and_groups_what_cannot_all_be_true():
     assert moved["b.canary.general"] == 0.34 and moved["b.pixai.general"] == 0.2 and moved["b.weak.canary"] == 0.44
     assert multitag.config({"hybrid": {"b.weak.canary": 0.35, "_v": 2}})["b.weak.canary"] == 0.35
     # The audit has its own temperature and thinking room.
-    assert CFG["audit_temperature"] == 0.1 and CFG["audit_thinking"] == 2048
+    assert CFG["audit_temperature"] == 0.25 and CFG["audit_thinking"] == 4096 and CFG["audit_votes"] == 3
     assert multitag.check_config({"audit_temperature": 0, "audit_thinking": 1536}, CFG)["audit_thinking"] == 1536
     with pytest.raises(multitag.MultiTagError, match="thinking room"):
         multitag.check_config({"audit_thinking": 10}, CFG)
@@ -273,7 +275,8 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     assert record["system"] == "hybrid-a" and record["held"] == ["kandy"] and record["original"][0] == "kandy"
     check = record["check"]
     assert set(check["settled"]["remove"]) == {"mock wrong hat", "upper body", "green eyes"} and "watermark" not in record["original"]
-    assert check["request"]["temperature"] == 0.1                                # the audit's own setting, not Candy Shop's 0.4
+    assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.4
+    assert len(check["votes"]) == 3 and check["audit_reply"].startswith("Vote 1:") and "Asked 3 times" in check["settled"]["notes"][0]
     assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-a"
     request = str(check["request"])
     assert "kandy" not in request and "1girl" not in request and "fox ears" in request     # only the audit queue is sent; never the trigger
@@ -421,3 +424,74 @@ def test_the_four_lines_are_read_however_the_model_dresses_them():
     fields, why = tagcheck.parse("I looked at the image and the tags all seem fine to me.")
     assert fields is None and "KEEP, REMOVE, ADD, UNSURE are missing" in why and 'The reply began: "I looked at the image' in why
     assert tagcheck.parse("")[1].endswith("The reply was empty.")
+
+
+# -- v4, after round 3 ---------------------------------------------------------------------------
+
+def test_only_three_sure_votes_skip_the_model():
+    scores = models(pixai={"1girl": 0.98, "flower": 0.5, "black pantyhose": 0.3, "smile": 0.2},
+                    canary={"1girl": 0.99, "flower": 0.6, "smile": 0.25},
+                    convnext={"1girl": 0.97, "flower": 0.4, "black pantyhose": 0.35, "smile": 0.2})
+    pool = multitag.sort_pool(scores, "hybrid-b", CFG)
+    assert status_of(pool) == {"1girl": "keep", "flower": "audit", "black pantyhose": "audit", "smile": "audit"}
+    assert pool["route"] == {"1girl": "3/3", "flower": "3/3", "black pantyhose": "2/3+cn", "smile": "3/3 lean"}
+    assert "not all surely" in pool["why"]["flower"]                              # ConvNeXtV2's 0.40 is under the floor of 0.45
+    # The model is told the votes, so it keeps these unless the image contradicts them.
+    assert pool["line"]["black pantyhose"] == "black pantyhose [2/3: PixAI 0.30, ConvNeXtV2 0.35]"
+    assert pool["line"]["smile"].startswith("smile [3/3 lean: ")
+    # Switched off, they are kept without the model, as in round 3.
+    assert set(status_of(multitag.sort_pool(scores, "hybrid-b", ROUND3)).values()) == {"keep"}
+
+
+def test_a_tag_the_hint_states_is_rescued_as_a_candidate():
+    scores = models(pixai={"ruins": 0.08, "wings": 0.07, "leg up": 0.06}, canary={"1girl": 0.9}, convnext={"ruins": 0.1})
+    vocab = {"pixai": {"ruins", "wings", "leg up", "mermaid tail", "pointy ears"}, "canary": {"1girl", "black bag"}, "convnext": {"ruins"}}
+    hint = "She sits in the ruins with her mermaid tail folded, a black bag beside her. Not wings, and no pointy ears."
+    pool = multitag.sort_pool(scores, "hybrid-b", CFG, stated_text=hint, vocab=vocab)
+    got = status_of(pool)
+    # A tag a tagger gave a little, and a phrase of two words that is a real tag, become candidates. Never kept by code.
+    assert got["ruins"] == "audit" and got["mermaid tail"] == "audit" and got["black bag"] == "audit"
+    assert pool["route"]["ruins"] == "hint-rescue" and pool["line"]["ruins"] == "ruins [hint-rescue, 0/3: PixAI 0.08, ConvNeXtV2 0.10]"
+    assert pool["line"]["mermaid tail"] == "mermaid tail [hint-rescue, 0/3: no tagger above 0.05]"
+    # What follows "not" or "no" is not stated; a tag the hint does not speak of is not rescued either.
+    assert "wings" not in got and "pointy ears" not in got and "leg up" not in got
+    # The never list still wins, and the switch turns it off.
+    assert "mermaid tail" not in status_of(multitag.sort_pool(scores, "hybrid-b", CFG, never=["mermaid *"], stated_text=hint, vocab=vocab))
+    assert set(status_of(multitag.sort_pool(scores, "hybrid-b", {**CFG, "rescue": False}, stated_text=hint, vocab=vocab))) == {"1girl"}
+    # The model removes a rescued tag like any candidate.
+    settled = multitag.settle("hybrid-b", pool, {"remove": ["black bag"], "viewpoint": [], "framing": "", "gaze": []})
+    assert "black bag" in settled["remove"] and "mermaid tail" in settled["keep"]
+
+
+def test_the_gaze_is_picked_from_its_menu():
+    scores = models(pixai={"looking to the side": 0.6, "looking at viewer": 0.2}, canary={"looking to the side": 0.7},
+                    convnext={"looking to the side": 0.5, "looking at viewer": 0.4})
+    pool = multitag.sort_pool(scores, "hybrid-b", CFG)
+    assert status_of(pool) == {"looking to the side": "gaze", "looking at viewer": "gaze"}       # even three sure votes wait for the pick
+    text = multitag.audit_text("hybrid-b", pool, "", "")
+    assert 'Gaze menu (pick 0 to 2): ["looking at viewer", "looking ahead"' in text
+    assert "The taggers suggested:\nlooking to the side [3/3: PixAI 0.60, Canary 0.70, ConvNeXtV2 0.50]" in text
+    assert "looking to the side" not in text.split("Viewpoint menu")[0]                           # not in the audit list
+    # Round 3's one false positive: "looking to the side" where she looks ahead. The pick replaces the taggers' tags.
+    settled = multitag.settle("hybrid-b", pool, {"gaze": ["looking ahead", "sideways"], "viewpoint": [], "framing": ""})
+    assert set(settled["remove"]) == {"looking to the side", "looking at viewer"} and settled["add"] == ["looking ahead"]
+    assert "looking ahead" in settled["by"]["looking to the side"] and any("sideways" in n for n in settled["notes"])
+    assert multitag.settle("hybrid-b", pool, {"gaze": [], "framing": ""})["by"]["looking at viewer"] == "the model picked no gaze"
+    # A reply with no "gaze" (a prompt copied before v4) keeps the taggers' gaze tags and says so.
+    old = multitag.settle("hybrid-b", pool, {"remove": [], "framing": ""})
+    assert "looking to the side" in old["keep"] and any('had no "gaze"' in n for n in old["notes"])
+
+
+def test_the_majority_of_three_replies_decides():
+    replies = [{"remove": ["pointing", "lips"], "conflicts": {"eye color": ["blue eyes"]}, "viewpoint": ["from above"], "framing": "portrait", "gaze": ["looking ahead"]},
+               {"remove": ["lips"], "conflicts": {"Eye Color": ["blue eyes", "aqua eyes"]}, "viewpoint": ["straight-on"], "framing": "portrait", "gaze": ["looking ahead"]},
+               {"remove": ["Lips", "bag"], "conflicts": {"eye color": ["aqua eyes"]}, "viewpoint": ["from above"], "framing": "upper body", "gaze": []}]
+    got = multitag.majority(replies)
+    assert got["remove"] == ["lips"]                                              # "pointing" and "bag" were one reply's slip each
+    assert sorted(got["conflicts"]["eye color"]) == ["aqua eyes", "blue eyes"] and got["viewpoint"] == ["from above"]
+    assert got["framing"] == "portrait" and got["gaze"] == ["looking ahead"]
+    # With no majority for a framing there is none, and the taggers' own framing tags then stay.
+    assert multitag.majority([{"framing": "portrait"}, {"framing": "upper body"}, {"framing": "close-up"}])["framing"] == ""
+    assert multitag.majority(replies[:1]) is replies[0]
+    # Two of three replies without "gaze" count as a reply without it.
+    assert "gaze" not in multitag.majority([{"remove": []}, {"remove": []}, {"gaze": ["looking up"]}])

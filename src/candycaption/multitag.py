@@ -81,6 +81,9 @@ DEFAULTS: dict[str, float] = {
     "b.convnext.general": 0.22, "b.convnext.character": 0.50,
     # A character or series name is kept by code when two taggers name it, or one is at least this sure.
     "sure.character": 0.80, "sure.copyright": 0.80,
+    # v4: a tag is kept without the model only when all three taggers vote for it and each is at least this sure.
+    # Two votes with ConvNeXtV2, and three modest ones, are sent to the model under "keep unless contradicted".
+    "keep_floor": 0.45,
     # PixAI's own thresholds for the tags that are kept without a vote.
     "pixai.style": 0.15, "pixai.copyright": 0.55, "pixai.meta": 0.17, "pixai.rating": 0.41,
     # Version B: all three taggers at or above this agree, even below their own thresholds.
@@ -93,8 +96,16 @@ DEFAULTS: dict[str, float] = {
 # The audit's own model settings (round 2: at 0.4 and 4096 the model went over the same tags two or three times
 # and sometimes talked itself out of a right answer). They apply to the hybrid audit only; captions, the Classic
 # tag check and tag notes keep the Candy Shop's settings.
-AUDIT_DEFAULTS = {"audit_temperature": 0.1, "audit_thinking": 2048}
-AUDIT_RANGE = {"audit_temperature": (0.0, 2.0, "The audit's temperature"), "audit_thinking": (256, 32000, "The audit's thinking room")}
+# v4 (speed set aside): the audit is asked three times and the majority decides, so the temperature is a little
+# higher to make the three differ, and the thinking room is back at 4096 because the candidate lists are longer.
+AUDIT_DEFAULTS = {"audit_temperature": 0.25, "audit_thinking": 4096, "audit_votes": 3}
+AUDIT_RANGE = {"audit_temperature": (0.0, 2.0, "The audit's temperature"), "audit_thinking": (256, 32000, "The audit's thinking room"),
+               "audit_votes": (1, 5, "How many times the audit is asked")}
+# Switches. gate: the tighter keep rule above. rescue: a tag your hint states that no tagger was sure of is sent
+# to the model as a candidate. gaze_menu: gaze tags are picked from a menu, like the viewpoint and the framing.
+FLAGS = {"gate": True, "rescue": True, "gaze_menu": True}
+GAZE_MENU = ["looking at viewer", "looking ahead", "looking away", "looking to the side", "looking back", "looking down",
+             "looking up", "looking at another", "looking at object"]
 # Gaze tags are wrong often enough that two taggers agreeing is not enough: they go to the model unless all three vote.
 GAZE = ("looking at viewer", "looking away", "looking to the side", "looking back", "looking down", "looking up",
         "looking ahead", "looking afar", "looking at another", "eye contact")
@@ -146,6 +157,8 @@ def config(app_settings: dict[str, Any]) -> dict[str, Any]:
         low, high, _ = AUDIT_RANGE[key]
         value = saved.get(key)
         values[key] = type(default)(min(high, max(low, value))) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+    for key, default in FLAGS.items():
+        values[key] = saved[key] if isinstance(saved.get(key), bool) else default
     keep = saved.get("keep_meta")
     values["keep_meta"] = [k for k in keep if k in META] if isinstance(keep, list) else list(KEEP_META_DEFAULT)
     return values
@@ -153,10 +166,12 @@ def config(app_settings: dict[str, Any]) -> dict[str, Any]:
 
 def check_config(change: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The owner's change to the thresholds, each number checked. Returns the whole saved setting."""
-    out = {key: now[key] for key in (*DEFAULTS, *AUDIT_DEFAULTS)} | {"keep_meta": list(now["keep_meta"])}
+    out = {key: now[key] for key in (*DEFAULTS, *AUDIT_DEFAULTS, *FLAGS)} | {"keep_meta": list(now["keep_meta"])}
     for key, value in (change or {}).items():
         if key == "keep_meta":
             out[key] = [k for k in value if k in META] if isinstance(value, list) else out[key]
+        elif key in FLAGS:
+            out[key] = bool(value)
         elif key in AUDIT_DEFAULTS:
             low, high, what = AUDIT_RANGE[key]
             try:
@@ -165,7 +180,7 @@ def check_config(change: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
                 raise MultiTagError(f"{what} must be a number from {low} to {high}.")
             if not low <= number <= high:
                 raise MultiTagError(f"{what} must be a number from {low} to {high}.")
-            out[key] = int(number) if key == "audit_thinking" else round(number, 2)
+            out[key] = int(number) if key in ("audit_thinking", "audit_votes") else round(number, 2)
         elif key in DEFAULTS:
             try:
                 number = float(value)
@@ -433,6 +448,24 @@ def _mentioned(text: str) -> Callable[[str], bool]:
     return test
 
 
+# What a negation rules out: from the "not" to the end of its clause. "A folded dark tail, not wings or pants."
+_NEGATED = re.compile(r"\b(?:not|no|without|never|isn't|aren't|doesn't|don't|neither|nor)\b[^.;,:!?()\n\u2014\u2013]*", re.I)
+
+
+def _stated(text: str) -> tuple[Callable[[str], bool], set[str]]:
+    """What the hints state, with every negated clause left out: a test for a tag, and the phrases of two to four
+    words in it (to look up in the taggers' tag lists)."""
+    plain = same(re.sub(r"[^\w'()+|-]+", " ", re.sub(r"[.,;:!?\n\u2014\u2013]+", " | ", _NEGATED.sub(" | ", text or ""))))
+    padded = " " + plain + " "
+    words = plain.split()
+    phrases = {" ".join(words[i:i + n]) for n in (2, 3, 4) for i in range(len(words) - n + 1) if "|" not in words[i:i + n]}
+
+    def test(key: str) -> bool:
+        return len(key) > 2 and f" {key} " in padded
+    return test, phrases
+
+
+GAZE_KEYS = {same(g) for g in GAZE_MENU}
 VIEW_KEYS = {same(v) for v in VIEWPOINTS}
 FRAME_KEYS = {same(f) for f in FRAMINGS}
 # "straight-on" is the model's fallback pick. It is left out when the final list already has one of these.
@@ -453,6 +486,9 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
     patterns = [same(x) for x in never if not x.startswith("<")]
     mentioned = _mentioned(stated_text)
     gaze_hint = bool(_GAZE_WORDS.search(stated_text or ""))          # "not at viewer" does not spell out "looking at viewer"
+    states, phrases = _stated(stated_text)
+    gate, floor = bool(cfg.get("gate", True)), float(cfg.get("keep_floor", 0.45))
+    label: dict[str, str] = {}             # what a tag's line says in place of its plain vote count
     vocab = vocab or {}
     raw: dict[str, dict[str, tuple[float, str]]] = {}
     names: dict[str, str] = {}
@@ -532,18 +568,29 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
         voted = {m: s for m, s in general.items() if s >= cfg[f"{p}.{m}.general"]}
         n = len(voted)
         if n == 0:
+            # v4, the rescue: a tag the hint states (outside any "not ...") that no tagger was sure of becomes a
+            # candidate. It is never kept by code; the model confirms it or removes it.
+            if cfg.get("rescue", True) and general and states(key):
+                put(key, "audit", "your hint states it, but no tagger was sure: the model decides", "hint-rescue", general)
+                label[key] = "hint-rescue, 0/3"
             continue
-        if mentioned(key):
+        if cfg.get("gaze_menu", True) and key in GAZE_KEYS:
+            put(key, "gaze", "a gaze tag: the model picks the gaze from the menu", "gaze menu", voted)
+        elif mentioned(key):
             put(key, "audit", "your hint mentions it, so the model decides", "hint", voted)
         elif key in GAZE and (n < 3 or gaze_hint):
             put(key, "audit", "a gaze tag: your hint speaks of where she looks, so the model decides" if gaze_hint and n == 3
                 else "a gaze tag: the model decides unless all three taggers agree", "gaze", voted)
+        elif n == 3 and (not gate or all(s >= floor for s in voted.values())):
+            put(key, "keep", "all three taggers agree" + (", each surely" if gate else ""), "3/3", voted)
         elif n == 3:
-            put(key, "keep", "all three taggers agree", "3/3", voted)
+            put(key, "audit", "all three taggers agree, but not all surely: the model checks", "3/3", voted)
         elif n == 2 and "convnext" in voted:
-            put(key, "keep", f"{NAMES[next(m for m in voted if m != 'convnext')]} and ConvNeXtV2 agree", "2/3+cn", voted)
+            pair = f"{NAMES[next(m for m in voted if m != 'convnext')]} and ConvNeXtV2 agree"
+            put(key, "audit" if gate else "keep", f"{pair}: the model checks" if gate else pair, "2/3+cn", voted)
         elif b and len(general) == 3 and all(s >= cfg["b.consensus"] for s in general.values()):
-            put(key, "keep", "all three taggers lean the same way", "3/3 lean", general)
+            put(key, "audit" if gate else "keep", "all three taggers lean the same way" + (": the model checks" if gate else ""), "3/3 lean", general)
+            label[key] = "3/3 lean"
         elif n == 2:
             put(key, "audit", "PixAI and Canary only (the same family)", "2/3 eva", voted)
         else:
@@ -558,6 +605,16 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
                     status[key], why[key], route[key] = "drop", f"weak: {NAMES[only]} alone at {voted[only]:.2f}", f"weak 1/3:{only}"
                 elif not known:
                     why[key] = f"{NAMES[only]} only (the other two do not know this tag)"
+    # The rescue, second part: a phrase of two or more words in the hint that is a real tag in a tagger's list, though
+    # no tagger gave it even 0.05. One word alone is too often an ordinary word, so those need a tagger's score above.
+    if cfg.get("rescue", True) and vocab:
+        known_tags = set().union(*vocab.values())
+        for key in sorted(phrases & known_tags):
+            if key in status or key in raw or key in filtered or any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns):
+                continue
+            names.setdefault(key, key)
+            put(key, "audit", "your hint states it, and it is a real tag, but no tagger gave it: the model decides", "hint-rescue", {})
+            label[key] = "hint-rescue, 0/3"
     # Tags that cannot all be true. When a group has two or more members, none of them is kept by code, however
     # many taggers agreed: the model picks, and its pick replaces the others. (Version A used to put them in its
     # flat list; in round 2 the model answered with picks anyway and they were ignored.) Eye and hair groups are
@@ -584,20 +641,20 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
         why[k] = "a framing tag: the model picks the framing from the menu"
 
     def top(key: str) -> float:
-        return max(votes.get(key, {"": 0.0}).values())
+        return max((votes.get(key) or {}).values(), default=0.0)
 
     order = sorted(status, key=lambda k: (-top(k), k))
     line = {}
     for key in order:
         v = votes.get(key) or {}
-        label = "EVA02-only" if set(v) == {"pixai", "canary"} else ""
-        scores = ", ".join(f"{NAMES[m]} {v[m]:.2f}" for m in MODELS if m in v)
+        eva = "EVA02-only" if set(v) == {"pixai", "canary"} and key not in label else ""
+        scores = ", ".join(f"{NAMES[m]} {v[m]:.2f}" for m in MODELS if m in v) or "no tagger above 0.05"
         what = {"character": "character name, ", "copyright": "series name, "}.get(kinds.get(key, ""), "")
-        line[key] = f"{names[key]} [{what}{len(v)}/3{' ' + label if label else ''}: {scores}]"
-    count = {state: sum(1 for v in status.values() if v == state) for state in ("meta", "keep", "audit", "conflict", "framing", "drop")}
+        line[key] = f"{names[key]} [{what}{label.get(key) or f'{len(v)}/3'}{' ' + eva if eva else ''}: {scores}]"
+    count = {state: sum(1 for v in status.values() if v == state) for state in ("meta", "keep", "audit", "conflict", "framing", "gaze", "drop")}
     return {"names": names, "order": order, "status": status, "why": why, "route": route, "votes": votes, "line": line,
             "conflicts": conflicts, "competing": conflicts, "kinds": kinds,
-            "filtered": sorted(filtered.values(), key=lambda f: f["tag"]), "counts": count}
+            "filtered": sorted(filtered.values(), key=lambda f: f["tag"]), "counts": count, "gaze_menu": bool(cfg.get("gaze_menu", True))}
 
 
 # -- the audit request and its answer ----------------------------------------------------------------
@@ -616,6 +673,10 @@ def audit_text(system: str, pool: dict[str, Any], hint: str, facts: str, recipe:
     waiting = [names[k] for k in pool["order"] if status[k] == "framing"]
     parts.append("Framing menu (pick exactly 1): " + json.dumps(FRAMINGS)
                  + (f"\nThe taggers suggested: {', '.join(waiting)}" if waiting else ""))
+    if pool.get("gaze_menu", True):
+        looks = [pool["line"][k] for k in pool["order"] if status[k] == "gaze"]
+        parts.append("Gaze menu (pick 0 to 2): " + json.dumps(GAZE_MENU)
+                     + ("\nThe taggers suggested:\n" + "\n".join(looks) if looks else ""))
     recipe = recipe or {"facts_line": "Facts about every image in this dataset, from the owner: {facts}", "note_line": "Note from the owner: {note}"}
     if tagcheck.tidy_hint(facts) and recipe.get("facts_line"):
         parts.append(recipe["facts_line"].replace("{facts}", tagcheck.tidy_hint(facts)))
@@ -657,6 +718,34 @@ def _removals(answer: dict[str, Any]) -> list[str]:
     for name, part in answer.items():
         if isinstance(part, dict) and name != "conflicts":
             out += _list(part.get("remove"))
+    return out
+
+
+def majority(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """One answer from several: what more than half of them say. A tag is removed, a conflict tag is picked, and a
+    viewpoint, framing or gaze is chosen only when more than half of the replies say so."""
+    if len(answers) == 1:
+        return answers[0]
+    need = len(answers) // 2 + 1
+
+    def most(lists: list[list[str]]) -> list[str]:
+        seen: dict[str, list[Any]] = {}
+        for one in lists:
+            for item in dict.fromkeys(same(x) for x in one):
+                seen.setdefault(item, [0, next(x for x in one if same(x) == item)])[0] += 1
+        return [text for count, text in seen.values() if count >= need]
+
+    out: dict[str, Any] = {"remove": most([_removals(a) for a in answers]), "viewpoint": most([_list(a.get("viewpoint")) for a in answers])}
+    groups: dict[str, list[list[str]]] = {}
+    for a in answers:
+        picks = a.get("conflicts") if isinstance(a.get("conflicts"), dict) else {}
+        for name, value in picks.items():
+            groups.setdefault(same(str(name)), []).append(_list(value))
+    out["conflicts"] = {name: most(lists) for name, lists in groups.items()}
+    framings = most([[str(a.get("framing"))] for a in answers if a.get("framing")])
+    out["framing"] = framings[0] if framings else ""
+    if sum(1 for a in answers if "gaze" in a) >= need:
+        out["gaze"] = most([_list(a.get("gaze")) for a in answers])
     return out
 
 
@@ -729,11 +818,32 @@ def settle(system: str, pool: dict[str, Any], answer: dict[str, Any] | None, ask
         if (key not in status or status[key] == "drop") and views[key] not in add:
             add.append(views[key])
             by[key] = "picked from the viewpoint menu"
+    # The gaze, from its menu: the picks replace the taggers' gaze tags. A reply with no "gaze" at all (a prompt
+    # that does not ask for it) leaves the taggers' gaze tags as they are.
+    looking = [k for k in live if status[k] == "gaze"]
+    if "gaze" in answer:
+        gazes = {same(g): g for g in GAZE_MENU}
+        said = _list(answer.get("gaze"))
+        strange = [g for g in said if same(g) not in gazes]
+        if strange:
+            notes.append(f"Gazes that are not in the menu were left out: {', '.join(strange)}.")
+        picked = [same(g) for g in said if same(g) in gazes][:2]
+        for key in looking:
+            if key not in picked and key not in removed:
+                removed.append(key)
+                by[key] = f"the model picked {', '.join(gazes[k] for k in picked)} for the gaze" if picked else "the model picked no gaze"
+        for key in picked:
+            if (key not in status or status[key] == "drop") and gazes[key] not in add:
+                add.append(gazes[key])
+                by[key] = "picked from the gaze menu"
+    elif looking:
+        notes.append(f"The reply had no \"gaze\", so the taggers' gaze tags were kept unchecked: {', '.join(names[k] for k in looking)}. "
+                     "The audit prompt has to ask for \"gaze\".")
     # A tag that only made sense with a removed thing goes with it, unless the taggers agreed on it.
     for root in [k for k in removed if status[k] == "audit"]:
         holds = re.compile(rf"^\w+ing (?:\w+ )*{re.escape(root)}$|^holding (?:.* )?{re.escape(root)}(?: .*)?$")
         for key in live:
-            if key not in removed and status[key] in ("audit", "conflict", "framing") and holds.match(key):
+            if key not in removed and status[key] in ("audit", "conflict", "framing", "gaze") and holds.match(key):
                 removed.append(key)
                 by[key] = f"went with \"{names[root]}\""
     gone = set(removed)
@@ -756,7 +866,7 @@ def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: d
         "system": system, "counts": pool["counts"],
         "agreed": [names[k] for k in order if status[k] == "keep"],
         "metadata": [{"tag": names[k], "kind": why[k]} for k in order if status[k] == "meta"],
-        "audited": [names[k] for k in order if status[k] in ("audit", "conflict", "framing")],
+        "audited": [names[k] for k in order if status[k] in ("audit", "conflict", "framing", "gaze")],
         "dropped": [{"tag": names[k], "why": why[k]} for k in order if status[k] == "drop"],
         "conflicts": {name: [names[k] for k in members] for name, members in pool["conflicts"].items()},
         "why": {names[k]: why[k] for k in order}, "by": settled.get("by") or {},
@@ -765,8 +875,8 @@ def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: d
         "filtered": pool["filtered"],
         "votes": {names[k]: pool["votes"].get(k) or {} for k in order},
         "tagger_seconds": {m: ((scores.get("models") or {}).get(m) or {}).get("seconds", 0) for m in MODELS},
-        "thresholds": {k: v for k, v in cfg.items() if k == "keep_meta" or k.startswith(("pixai.", "sure.", "b." if system == "hybrid-b" else "a."))},
-        "audit_settings": {"temperature": cfg["audit_temperature"], "thinking_room": cfg["audit_thinking"]},
+        "thresholds": {k: v for k, v in cfg.items() if k in ("keep_meta", "keep_floor", *FLAGS) or k.startswith(("pixai.", "sure.", "b." if system == "hybrid-b" else "a."))},
+        "audit_settings": {"temperature": cfg["audit_temperature"], "thinking_room": cfg["audit_thinking"], "votes": cfg["audit_votes"]},
     }
 
 
@@ -797,18 +907,44 @@ async def audit_one(client: ModelClient, model: str, project: Project, image: di
             if live:
                 await live("thinking", text)
 
-        sent = await tagcheck.ask(client, model, audit_chat(system, url, pool, hint, facts, http_url, recipe), thinking,
-                                  settings={**model_settings(app_settings), "temperature": cfg["audit_temperature"], "max_tokens_thinking": cfg["audit_thinking"]},
-                                  on_text=on_text, on_think=on_think, limit=limit, seed=seed,
-                                  cut_off="The reply was cut off at the token limit before the JSON was finished.")
-        answer = read_json(sent["reply"]) if not sent["error"] else None
-        if answer is None and not sent["error"]:
-            sent["error"] = "The reply was not the JSON that was asked for. Every tag was kept. Look at this image, or run it again."
+        # The audit is asked `audit_votes` times, one request after the other, and the majority decides. These are
+        # separate votes on the same question, not retries: a reply that cannot be read is left out, never asked again.
+        chat = audit_chat(system, url, pool, hint, facts, http_url, recipe)
+        model_cfg = {**model_settings(app_settings), "temperature": cfg["audit_temperature"], "max_tokens_thinking": cfg["audit_thinking"]}
+        rounds, answers = [], []
+        for number in range(int(cfg["audit_votes"])):
+            one = await tagcheck.ask(client, model, chat, thinking, settings=model_cfg, on_text=on_text, on_think=on_think, limit=limit,
+                                     seed=None if seed is None else seed + number,
+                                     cut_off="The reply was cut off at the token limit before the JSON was finished.")
+            read = read_json(one["reply"]) if not one["error"] else None
+            if read is None and not one["error"]:
+                one["error"] = "The reply was not the JSON that was asked for."
+            rounds.append(one)
+            if read is not None:
+                answers.append(read)
+        sent = dict(rounds[0])
+        sent["seconds"] = round(sum(r["seconds"] for r in rounds), 1)
+        sent["thought"] = any(r.get("thought") for r in rounds)
+        if len(rounds) > 1:
+            sent["reply"] = "\n\n".join(f"Vote {n + 1}:\n{r['reply']}" for n, r in enumerate(rounds))
+            sent["reasoning"] = "\n\n".join(f"Vote {n + 1}:\n{r['reasoning']}" for n, r in enumerate(rounds) if r.get("reasoning"))
+            sent["votes"] = [{"seed": None if seed is None else seed + n, "seconds": r["seconds"], "reply": r["reply"], "error": r["error"]}
+                             for n, r in enumerate(rounds)]
+        answer = majority(answers) if answers else None
+        failed = [f"vote {n + 1}: {r['error']}" for n, r in enumerate(rounds) if r["error"]]
+        if answer is None:
+            sent["error"] = (rounds[0]["error"] if len(rounds) == 1 else "None of the votes could be read (" + "; ".join(failed) + ")") \
+                + " Every tag was kept. Look at this image, or run it again."
+        else:
+            sent["error"] = ""
     else:
         sent = {"at": time.time(), "model": "", "thinking": False, "thought": False, "seconds": 0.0, "reply": "", "reasoning": "",
                 "error": "", "request": None}
         answer = {}
     settled = settle(system, pool, answer, asked)
+    if asked and answer is not None and len(rounds) > 1:
+        settled["notes"].insert(0, f"Asked {len(rounds)} times; what more than half of the {len(answers)} readable replies said was applied."
+                                + (f" Left out: {'; '.join(failed)}" if failed else ""))
     if not asked:
         settled["notes"].append("Every tag was agreed on, so the model was not asked.")
     pool_tags = [pool["names"][k] for k in pool["order"] if pool["status"][k] != "drop"]

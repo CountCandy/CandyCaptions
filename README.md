@@ -162,8 +162,17 @@ In both (changed after the first round of tests, 8 December):
   picks, and its pick replaces the others.
 - Gaze tags such as "looking at viewer" go to the model unless all three taggers vote for them.
 - The model is told to be strict with tags only one tagger gave: they are removed unless it can confirm them.
-- The audit has its own temperature (0.1) and thinking room (2048), set in the hybrid card. Captions and the
-  Classic tag check keep Candy Shop's settings.
+- The audit has its own temperature and thinking room, set in the hybrid card. Captions and the Classic tag
+  check keep Candy Shop's settings.
+
+Added after round 3 (each can be switched off in the hybrid card, to test with and without it):
+
+- **Only sure agreement skips the model.** A tag is kept without the model only when all three taggers vote for
+  it and each is at least 45% sure. Other agreed tags are sent, and kept unless the image contradicts them.
+- **Hint rescue.** A tag your hint states that no tagger was sure of is sent to the model as a candidate. What
+  follows "not", "no" or "without" is left out. It is never kept by code.
+- **Gaze menu.** The gaze is picked from a fixed menu, like the viewpoint and the framing.
+- **Three votes.** The audit is asked three times and a tag is removed only when two replies say so.
 - A tag your hint mentions is always sent to the model, with the hint. Code never keeps or drops it by itself,
   because "not wings" mentions wings.
 - The audit prompt is a recipe. Pick it per system in Label Maker, edit or duplicate it in Recipe Box.

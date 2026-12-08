@@ -79,6 +79,9 @@
     function hybridCard() {
         const hy = page.hybrid, job = hy.job || {}, running = job.state === 'running', system = page.system, b = system === 'hybrid-b';
         const cfg = hy.config, todo = hy.to_do[system], c = page.counts;
+        const setHybrid = (change) => act(null, async () => {
+            try { page = await api('/api/tags/hybrid/settings', 'PUT', change); } finally { renderLeft(); drawList(false); updateFoot(); }
+        });
         const number = (key, label, help) => field(label, h('input', { type: 'number', min: 0.01, max: 0.99, step: 0.01, value: cfg[key], disabled: running,
             title: `Starting value: ${hy.defaults[key]}`,
             onchange: (e) => act(null, async () => {
@@ -138,13 +141,27 @@
                     number('b.weak.pixai', 'Weak: PixAI'), number('b.weak.canary', 'Weak: Canary'), number('b.weak.convnext', 'Weak: ConvNeXtV2'), number('b.others', 'Others under')) : null,
                 b ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A tag only one tagger voted for is dropped when it scored under "Weak" there and the other two gave it less than "Others under". Hands, held things, the camera and scenes are never dropped this way. Keep each "Weak" value well above that tagger\'s general threshold, or the rule has nothing to drop.') : null,
                 h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Gaze tags such as "looking at viewer" go to the model unless all three taggers vote for them, and always when your hint speaks of where she looks.'),
+                h('h3', null, 'What goes to the model', h('span', { class: 't-plain' }, 'added after round 3; untick one to test without it')),
+                h('div', { class: 'stack', style: 'margin-bottom:12px' },
+                    choice('checkbox', 'Check agreed tags too, unless all three taggers are sure', { checked: cfg.gate, disabled: running,
+                        help: 'Kept without the model: only a tag all three taggers vote for, each at "Sure enough to skip the model" or more. Two votes with ConvNeXtV2, and three modest votes, are sent to the model, which keeps them unless the image contradicts them. Unticked: those are kept without the model, as in round 3.',
+                        onchange: (e) => setHybrid({ gate: e.target.checked }) }),
+                    choice('checkbox', 'Rescue tags your hint states', { checked: cfg.rescue, disabled: running,
+                        help: 'A tag your hint states that no tagger was sure of is sent to the model as a candidate: a tag a tagger gave at least 5%, or a phrase of two or more words that is a real tag. Anything after "not", "no" or "without" is left out. Never kept by code.',
+                        onchange: (e) => setHybrid({ rescue: e.target.checked }) }),
+                    choice('checkbox', 'Pick the gaze from a menu', { checked: cfg.gaze_menu, disabled: running,
+                        help: 'The taggers\' gaze tags ("looking at viewer" and the like) become suggestions under a fixed menu, and the model\'s pick replaces them. The audit prompt has to ask for "gaze"; a copy made before this needs that added.',
+                        onchange: (e) => setHybrid({ gaze_menu: e.target.checked }) })),
+                h('div', { class: 'fields', style: '--cols: 2' }, number('keep_floor', 'Sure enough to skip the model')),
                 h('h3', null, 'The audit\'s model settings', h('span', { class: 't-plain' }, 'for the hybrid audit only')),
-                h('div', { class: 'fields', style: '--cols: 2' },
+                h('div', { class: 'fields', style: '--cols: 3' },
+                    field('Asked', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 1, max: 5, step: 2, value: cfg.audit_votes, disabled: running, title: `Starting value: ${hy.defaults.audit_votes}`,
+                        onchange: (e) => setHybrid({ audit_votes: Number(e.target.value) }) }), h('span', null, 'times'))),
                     field('Temperature', h('input', { type: 'number', min: 0, max: 2, step: 0.05, value: cfg.audit_temperature, disabled: running, title: `Starting value: ${hy.defaults.audit_temperature}`,
                         onchange: (e) => act(null, async () => { try { page = await api('/api/tags/hybrid/settings', 'PUT', { audit_temperature: Number(e.target.value) }); } finally { renderLeft(); } }) })),
-                    field('Thinking room', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 256, max: 32000, step: 128, value: cfg.audit_thinking, disabled: running, title: `Starting value: ${hy.defaults.audit_thinking}`,
-                        onchange: (e) => act(null, async () => { try { page = await api('/api/tags/hybrid/settings', 'PUT', { audit_thinking: Number(e.target.value) }); } finally { renderLeft(); } }) }), h('span', null, 'tokens')))),
-                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Lower than Candy Shop\'s settings on purpose: at 0.4 and 4096 the model went over the same tags two or three times. Captions, the Classic tag check and tag notes keep Candy Shop\'s settings. If audits start ending with "the reply was cut off", raise the thinking room.'),
+                    field('Thinking room', h('input', { type: 'number', min: 256, max: 32000, step: 128, value: cfg.audit_thinking, disabled: running, title: `Starting value: ${hy.defaults.audit_thinking}`,
+                        onchange: (e) => act(null, async () => { try { page = await api('/api/tags/hybrid/settings', 'PUT', { audit_thinking: Number(e.target.value) }); } finally { renderLeft(); } }) }), { plain: 'tokens' })),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Asked three times, each tag is removed or picked only when two of the three replies say so, which irons out one-off slips. It takes three times as long; set it to 1 for the old way. The temperature is a little above zero so the three replies can differ. Captions, the Classic tag check and tag notes keep Candy Shop\'s settings. If audits end with "the reply was cut off", raise the thinking room.'),
                 h('h3', null, 'Names and metadata', h('span', { class: 't-plain' }, 'untick a kind to leave it out of the lists entirely')),
                 h('div', { class: 'choices-row', style: 'margin-bottom:12px' }, kinds.map(([key, label]) => choice('checkbox', label, { checked: cfg.keep_meta.includes(key), disabled: running,
                     onchange: (e) => act(null, async () => {
@@ -553,7 +570,7 @@
         const final = new Set(row.final.map(same));
         const dropped = hy.dropped.filter((d) => !final.has(same(d.tag)));
         return h('div', null,
-            h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
+            h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing + (c.gaze || 0)} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
             Object.keys(hy.conflicts || {}).length ? h('p', { class: 't-meta' }, 'Pick-one questions: ', Object.entries(hy.conflicts).map(([name, tags]) => `${name} (${tags.join(', ')})`).join('; ')) : null,
             (hy.filtered || []).length ? h('details', null, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, hy.filtered.map((f) => tag(f.tag, { class: 'taste-below', title: `${f.why}. ${Object.entries(f.votes).map(([m, s]) => `${TAGGERS[m]} ${Math.round(s * 100)}%`).join(', ')}` })))) : null,
