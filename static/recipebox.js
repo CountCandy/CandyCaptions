@@ -14,12 +14,13 @@
     const recipe = (id) => book.recipes.find((r) => r.id === id);
     const GROUPS = [
         ['tags', 'Tag check', 'used in Label Maker (Tags)'],
+        ['audit', 'Hybrid audit', 'the hybrid systems\' prompt, picked in Label Maker (Tags)'],
         ['style', 'Style', 'for a style LoRA'],
         ['character', 'Character', 'for a character LoRA'],
         ['concept', 'Concept', 'for a concept LoRA'],
         ['', 'Any kind', 'tested prompts and the bar to beat'],
     ];
-    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.kind || '');
+    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.step === 'audit' ? 'audit' : r.kind || '');
     const kindName = (key) => (GROUPS.find(([k]) => k === key) || [])[1] || 'Any kind';
 
     async function load() {
@@ -78,6 +79,23 @@
 
     // The buttons that send a recipe somewhere: Taste Test for a caption recipe, Label Maker for a tag check.
     function useButton(r) {
+        if (r.step === 'audit') {
+            const names = { 'hybrid-a': 'Hybrid A', 'hybrid-b': 'Hybrid B' };
+            return Object.keys(names).map((system) => {
+                const inUse = (book.audit_recipe || {})[system] === r.id;
+                return h('button', { class: 'quiet', disabled: inUse || !App.dataset.open,
+                    title: !App.dataset.open ? 'Open a folder in Pantry (Images) first' : inUse ? `${names[system]} already uses it on this dataset` : `${names[system]} uses this prompt on this dataset from now on`,
+                    onclick: (e) => act(e.target, async () => {
+                        if (!leave()) return;
+                        dirty = false;
+                        startDraft();
+                        await api('/api/dataset/settings', 'PUT', { [system === 'hybrid-a' ? 'audit_recipe_a' : 'audit_recipe_b']: r.id });
+                        toast(`${names[system]} in Label Maker (Tags) now uses "${r.name}".`);
+                        book = await api('/api/recipes');
+                        render();
+                    }) }, inUse ? `Used by ${names[system]}` : `Use for ${names[system]}`);
+            });
+        }
         if (r.step === 'tags') {
             const inUse = book.tag_recipe === r.id;
             return h('button', { class: 'quiet', disabled: inUse || !App.dataset.open,
@@ -97,7 +115,7 @@
 
     function defaultButton(r) {
         const key = groupOf(r);
-        if (!key) return null;
+        if (!key || key === 'audit') return null;
         const what = key === 'tags' ? 'the default tag check' : `the default for ${kindName(key)}`;
         return h('button', { class: 'quiet', disabled: r.default || dirty,
             title: r.default ? `This is ${what}.` : dirty ? 'Save your changes first.' : `Make this ${what}. ${key === 'tags' ? 'A dataset that has not picked a tag check uses it.' : `Candy Factory (Run) will use it for ${kindName(key)} datasets from build piece 5.`}`,
@@ -111,7 +129,8 @@
     function editorCard() {
         const r = recipe(openId);
         if (!r || !draft) return h('div', { class: 'card' }, h('p', { class: 't-help' }, 'No recipes.'));
-        const tags = r.step === 'tags';
+        const audit = r.step === 'audit';
+        const tags = r.step === 'tags' || audit;
         let saveButton = null;
         const changed = () => { dirty = true; if (saveButton) saveButton.disabled = false; };
         const box = (key, rows, attrs = {}) => h('textarea', { rows, value: draft[key] || '', ...attrs,
@@ -125,9 +144,9 @@
         }) }, 'Save recipe');
         const who = r.builtin ? (r.edited ? 'built in, edited' : 'built in') : 'yours';
         const kindSelect = h('select', { onchange: (e) => { draft.kind = e.target.value; changed(); } },
-            GROUPS.filter(([key]) => key !== 'tags').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
+            GROUPS.filter(([key]) => key !== 'tags' && key !== 'audit').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${tags ? 'tag check' : 'caption'}, ${who}`))),
+            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${audit ? 'hybrid audit' : tags ? 'tag check' : 'caption'}, ${who}`))),
             h('p', { class: 't-help' }, r.about || 'Your own recipe.'),
             r.not_ready ? notice('warn', 'Not ready to test yet.', r.not_ready) : null,
             h('div', { class: 'fields' },
@@ -135,15 +154,17 @@
                 tags ? null : field('Kind of dataset', kindSelect, { help: 'Which group it is listed in, and which default it can be.' })),
             field('System prompt', box('system', 18, { class: 'recipe-system' }), {
                 plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model',
-                help: tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
-            field('Request', box('request', tags ? 2 : 3), { plain: 'the message sent with the image',
+                help: audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint" and "framing", so the prompt has to ask for those. The candidate tags, the pick-one groups and the two menus are added after it by the app.'
+                    : tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
+            audit ? null : field('Request', box('request', tags ? 2 : 3), { plain: 'the message sent with the image',
                 help: tags ? 'Optional. Sent before the tags. Prompt C sends none.' : null }),
             h('div', { class: 'fields' },
-                field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),
+                audit ? null : field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),
                 field('Dataset hint line', box('facts_line', 2), { help: 'Added when the dataset has a dataset hint; {facts} is the hint. Empty sends none, to test without it.' }),
                 field('Hint line', box('note_line', 2), { help: tags ? 'Added when the image has a hint; {note} is the hint.' : 'Added when hints are on and the image has one; {note} is the hint.' })),
             tags
-                ? h('p', { class: 't-help' }, 'Thinking for the tag check and for tag notes is switched in Label Maker (Tags).')
+                ? h('p', { class: 't-help' }, audit ? 'Thinking for the audit is switched in Label Maker (Tags). To compare two wordings, duplicate this prompt, change the copy, and add both in Taste Test (Test bench), "Tagging systems".'
+                    : 'Thinking for the tag check and for tag notes is switched in Label Maker (Tags).')
                 : choice('checkbox', 'Thinking on for the caption', { checked: !!draft.thinking.caption,
                     help: 'Slower; it settles conflicts between a tag and a hint.',
                     onchange: (e) => { draft.thinking.caption = e.target.checked; changed(); } }),

@@ -45,6 +45,8 @@ DEFAULT_DATASET: dict[str, Any] = {
     # Facts true of every image in the dataset, like a hint for the whole set. Sent with the tag check and the
     # caption (owner, 6 December). Most use for a character or concept LoRA.
     "known_facts": "",
+    # Label Maker (Tags): which audit prompt from Recipe Box (Prompts) each hybrid system uses. Empty: its own.
+    "audit_recipe_a": "", "audit_recipe_b": "",
     # Label Maker (Tags): which tagging system this dataset uses. "classic" is the tagger and the tag check;
     # "hybrid-a" and "hybrid-b" are the three-tagger pipelines with a model audit (multitag.py), on trial.
     "tag_system": "classic",

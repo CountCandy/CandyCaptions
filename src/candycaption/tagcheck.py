@@ -281,6 +281,15 @@ def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str, fact
         # have saved the reviewed list into it.
         if saved and now != saved:
             reasons.append("the tag file changed")
+        # A changed threshold would sort the taggers' tags differently. Once you have saved the reviewed list,
+        # the tag file is what counts, so this is only said before that.
+        used = ((record.get("check") or {}).get("hybrid") or {}).get("thresholds")
+        if used and not saved:
+            from . import multitag
+            from .config import load_settings
+            current = multitag.config(load_settings())
+            if any(current.get(key) != value for key, value in used.items()):
+                reasons.append("the hybrid thresholds changed")
     # The tag file still holds what was checked, or the reviewed list you saved into it.
     elif now != [same(t) for t in record.get("original") or []] and now != saved:
         reasons.append("the tag file changed")

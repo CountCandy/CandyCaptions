@@ -44,6 +44,7 @@ from .client import ModelClient, ModelServerError, image_part, text_part
 from .config import data_dir, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url, upright_filled
+from .recipes import audit_recipe
 from .tagger import tag_rules, tidy
 from . import tagcheck
 from .tagcheck import same
@@ -72,8 +73,11 @@ META = ("character", "copyright", "style", "meta", "rating")
 DEFAULTS: dict[str, float] = {
     "a.pixai.general": 0.18, "a.pixai.character": 0.28, "a.canary.general": 0.42, "a.canary.character": 0.61,
     "a.convnext.general": 0.28, "a.convnext.character": 0.45,
-    "b.pixai.general": 0.13, "b.pixai.character": 0.25, "b.canary.general": 0.28, "b.canary.character": 0.50,
-    "b.convnext.general": 0.18, "b.convnext.character": 0.35,
+    # Version B's general thresholds were moved halfway toward A's after round 1 (were 0.13, 0.28, 0.18).
+    "b.pixai.general": 0.15, "b.pixai.character": 0.25, "b.canary.general": 0.34, "b.canary.character": 0.50,
+    "b.convnext.general": 0.22, "b.convnext.character": 0.35,
+    # A character or series name is kept by code when two taggers name it, or one is at least this sure.
+    "sure.character": 0.80, "sure.copyright": 0.80,
     # PixAI's own thresholds for the tags that are kept without a vote.
     "pixai.style": 0.15, "pixai.copyright": 0.24, "pixai.meta": 0.17, "pixai.rating": 0.41,
     # Version B: all three taggers at or above this agree, even below their own thresholds.
@@ -83,6 +87,8 @@ DEFAULTS: dict[str, float] = {
     "b.weak.pixai": 0.20, "b.weak.canary": 0.35, "b.weak.convnext": 0.25, "b.others": 0.05,
 }
 KEEP_META_DEFAULT = ["character", "copyright", "style", "meta", "rating"]
+# A saved value that is still the old starting value moves to the new one.
+MOVED_DEFAULTS = {"b.pixai.general": 0.13, "b.canary.general": 0.28, "b.convnext.general": 0.18}
 
 # Version B's menus: the model picks from these and nothing else.
 VIEWPOINTS = ["straight-on", "from above", "from below", "from side", "from behind", "dutch angle", "pov",
@@ -115,7 +121,8 @@ class MultiTagError(Exception):
 def config(app_settings: dict[str, Any]) -> dict[str, Any]:
     """The thresholds in force: the defaults with the owner's changes over them, and which metadata is kept."""
     saved = app_settings.get("hybrid") or {}
-    values = {key: float(saved[key]) if isinstance(saved.get(key), (int, float)) else default for key, default in DEFAULTS.items()}
+    values = {key: float(saved[key]) if isinstance(saved.get(key), (int, float)) and saved[key] != MOVED_DEFAULTS.get(key) else default
+              for key, default in DEFAULTS.items()}
     keep = saved.get("keep_meta")
     values["keep_meta"] = [k for k in keep if k in META] if isinstance(keep, list) else list(KEEP_META_DEFAULT)
     return values
@@ -383,8 +390,10 @@ async def ensure_scores(project: Project, images: list[dict[str, Any]], app_sett
 
 # -- sorting the pool: what is agreed on, what is audited ---------------------------------------------
 
-def _stated(text: str) -> Callable[[str], bool]:
-    """Whether the owner's hint or the dataset hint states a tag, as whole words."""
+def _mentioned(text: str) -> Callable[[str], bool]:
+    """Whether the owner's hint or the dataset hint mentions a tag, as whole words. A mention is not a statement:
+    "not wings" mentions wings. So a mentioned tag is never kept or dropped by code; the model decides it, with
+    the hint in front of it."""
     plain = " " + same(re.sub(r"[^\w'()+-]+", " ", text or "")) + " "
 
     def test(key: str) -> bool:
@@ -392,55 +401,93 @@ def _stated(text: str) -> Callable[[str], bool]:
     return test
 
 
+VIEW_KEYS = {same(v) for v in VIEWPOINTS}
+FRAME_KEYS = {same(f) for f in FRAMINGS}
+# "straight-on" is the model's fallback pick. It is left out when the final list already has one of these.
+TILTS = ("from above", "from below", "from behind", "from side", "dutch angle", "bird's-eye view", "worm's-eye view")
+
+
 def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: list[str] | tuple[str, ...] = (),
               stated_text: str = "", vocab: dict[str, set[str]] | None = None) -> dict[str, Any]:
     """Sort one image's tags from the three taggers.
 
     Returns names (key -> the tag as written), order (keys, surest first), status (key -> "meta", "keep", "audit",
-    "conflict", "framing" or "drop"), why (key -> a few words), votes (key -> {tagger: score}), line (key -> the
-    scored line sent in version B), conflicts ({group: [keys]}) and counts.
+    "conflict", "framing" or "drop"), why (key -> a few words), route (key -> a short code for the exports),
+    votes (key -> {tagger: score}), line (key -> the scored line sent in version B), conflicts ({group: [keys]}),
+    filtered (tags a rule took out before the vote) and counts.
     """
     b = system == "hybrid-b"
     p = "b" if b else "a"
     patterns = [same(x) for x in never if not x.startswith("<")]
-    stated = _stated(stated_text)
+    mentioned = _mentioned(stated_text)
     vocab = vocab or {}
     raw: dict[str, dict[str, tuple[float, str]]] = {}
     names: dict[str, str] = {}
+    filtered: dict[str, dict[str, Any]] = {}
     for model in MODELS:
         for tag, value in ((models.get(model) or {}).get("tags") or {}).items():
             key = same(tag)
-            if not key or any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns):
+            if not key:
+                continue
+            names.setdefault(key, tidy(tag))
+            hit = next((pattern for pattern in patterns if fnmatch.fnmatchcase(key, pattern)), None)
+            if hit is not None:
+                entry = filtered.setdefault(key, {"tag": names[key], "why": f"your never-write list or a Leave-Out Jar ({hit})", "votes": {}})
+                entry["votes"][model] = round(float(value[0]), 3)
                 continue
             raw.setdefault(key, {})[model] = (float(value[0]), str(value[1]))
-            names.setdefault(key, tidy(tag))
     status: dict[str, str] = {}
     why: dict[str, str] = {}
+    route: dict[str, str] = {}
     votes: dict[str, dict[str, float]] = {}
     kinds: dict[str, str] = {}
-    # Metadata: kept without a vote, and never sent to the model. PixAI's artists, series, characters, medium and
-    # rating; and the Canary's and ConvNeXtV2's characters.
+
+    def put(key: str, state: str, reason: str, code: str, scores: dict[str, float]) -> None:
+        status[key], why[key], route[key], votes[key] = state, reason, code, scores
+
+    # Names and metadata. Artists, medium and rating come from PixAI and are kept without a vote. A character or
+    # series name is kept by code only when two taggers name it or one is very sure; a name on one tagger's word
+    # goes to the model, because a wrong name is the worst kind of wrong tag (round 1, 8 December).
     best_rating = max(((v["pixai"][0], k) for k, v in raw.items() if "pixai" in v and v["pixai"][1] == "rating"), default=None)
     for key, by in raw.items():
-        px, cn = by.get("pixai"), by.get("convnext")
         kind = next((c for _, c in by.values() if c != "general"), "general")
         if kind == "general":
             continue
         kinds[key] = kind
+        scores = {m: s for m, (s, c) in by.items() if c == kind}
         if kind not in cfg["keep_meta"]:
+            if any(s >= (cfg[f"{p}.{m}.character"] if kind == "character" else cfg.get(f"pixai.{kind}", 1.0)) for m, s in scores.items()):
+                filtered[key] = {"tag": names[key], "why": f"{kind} tags are switched off under \"Kept without a vote\"",
+                                 "votes": {m: round(s, 3) for m, s in scores.items()}}
             continue
-        floor = cfg[f"{p}.pixai.character"] if kind == "character" else cfg.get(f"pixai.{kind}", 1.0)
-        kept = False
-        if px and px[1] == kind and px[0] >= floor:
-            kept = kind != "rating" or (best_rating is not None and best_rating[1] == key)
-        if kind == "character" and cn and cn[1] == "character" and cn[0] >= cfg[f"{p}.convnext.character"]:
-            kept = True
-        ca = by.get("canary")
-        if kind == "character" and ca and ca[1] == "character" and ca[0] >= cfg[f"{p}.canary.character"]:
-            kept = True
-        if kept:
-            status[key], why[key] = "meta", kind
-            votes[key] = {m: s for m, (s, c) in by.items() if c == kind}
+        if kind == "character":
+            named = {m: s for m, s in scores.items() if s >= cfg[f"{p}.{m}.character"]}
+            sure = max(scores.values(), default=0.0) >= cfg["sure.character"]
+            if not named:
+                continue
+            if mentioned(key):
+                put(key, "audit", "a character your hint mentions, so the model decides", "hint", named)
+            elif len(named) >= 2:
+                put(key, "meta", "character", f"name {len(named)}/3", named)
+            elif sure:
+                put(key, "meta", "character", "name sure", named)
+            else:
+                only = next(iter(named))
+                put(key, "audit", f"a character only {NAMES[only]} named, and not surely", f"name 1/3:{only}", named)
+        elif kind == "copyright":
+            px = scores.get("pixai", 0.0)
+            if px < cfg["pixai.copyright"]:
+                continue
+            if mentioned(key):
+                put(key, "audit", "a series your hint mentions, so the model decides", "hint", scores)
+            elif px >= cfg["sure.copyright"]:
+                put(key, "meta", "copyright", "series sure", scores)
+            else:
+                put(key, "audit", "a series PixAI named, but not surely", "series unsure", scores)
+        else:
+            px = scores.get("pixai", 0.0)
+            if px >= cfg.get(f"pixai.{kind}", 1.0) and (kind != "rating" or (best_rating is not None and best_rating[1] == key)):
+                put(key, "meta", kind, f"meta:{kind}", scores)
     # Visual tags: the vote.
     for key, by in raw.items():
         if key in kinds:
@@ -448,57 +495,52 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
         general = {m: s for m, (s, c) in by.items() if c == "general"}
         voted = {m: s for m, s in general.items() if s >= cfg[f"{p}.{m}.general"]}
         n = len(voted)
-        if stated(key) and general:
-            status[key], why[key], votes[key] = "keep", "your hint states it", voted or general
-        elif n == 3:
-            status[key], why[key], votes[key] = "keep", "all three taggers agree", voted
-        elif n == 2 and "convnext" in voted:
-            status[key], why[key], votes[key] = "keep", f"{NAMES[next(m for m in voted if m != 'convnext')]} and ConvNeXtV2 agree", voted
-        elif b and len(general) == 3 and all(s >= cfg["b.consensus"] for s in general.values()):
-            status[key], why[key], votes[key] = "keep", "all three taggers lean the same way", general
-        elif n == 0:
+        if n == 0:
             continue
+        if mentioned(key):
+            put(key, "audit", "your hint mentions it, so the model decides", "hint", voted)
+        elif n == 3:
+            put(key, "keep", "all three taggers agree", "3/3", voted)
+        elif n == 2 and "convnext" in voted:
+            put(key, "keep", f"{NAMES[next(m for m in voted if m != 'convnext')]} and ConvNeXtV2 agree", "2/3+cn", voted)
+        elif b and len(general) == 3 and all(s >= cfg["b.consensus"] for s in general.values()):
+            put(key, "keep", "all three taggers lean the same way", "3/3 lean", general)
+        elif n == 2:
+            put(key, "audit", "PixAI and Canary only (the same family)", "2/3 eva", voted)
         else:
-            votes[key] = voted
-            status[key] = "audit"
-            if n == 2:
-                why[key] = "PixAI and Canary only (the same family)"
-            else:
-                only = next(iter(voted))
-                why[key] = f"{NAMES[only]} only"
-                if b:
-                    others = [m for m in MODELS if m != only]
-                    known = [m for m in others if m not in vocab or key in vocab[m]]
-                    quiet = all(general.get(m, 0.0) < cfg["b.others"] for m in others)
-                    if voted[only] < cfg[f"b.weak.{only}"] and quiet and known \
-                            and not any(fnmatch.fnmatchcase(key, pattern) for pattern in PROTECTED):
-                        status[key], why[key] = "drop", f"weak: {NAMES[only]} alone at {voted[only]:.2f}"
-                    elif not known:
-                        why[key] = f"{NAMES[only]} only (the other two do not know this tag)"
+            only = next(iter(voted))
+            put(key, "audit", f"{NAMES[only]} only", f"1/3:{only}", voted)
+            if b:
+                others = [m for m in MODELS if m != only]
+                known = [m for m in others if m not in vocab or key in vocab[m]]
+                quiet = all(general.get(m, 0.0) < cfg["b.others"] for m in others)
+                if voted[only] < cfg[f"b.weak.{only}"] and quiet and known \
+                        and not any(fnmatch.fnmatchcase(key, pattern) for pattern in PROTECTED):
+                    status[key], why[key], route[key] = "drop", f"weak: {NAMES[only]} alone at {voted[only]:.2f}", f"weak 1/3:{only}"
+                elif not known:
+                    why[key] = f"{NAMES[only]} only (the other two do not know this tag)"
+    # Tags that cannot all be true. When a group has two or more members, none of them is kept by code, however
+    # many taggers agreed: version B asks the model to pick, version A puts them all in its audit list.
     conflicts: dict[str, list[str]] = {}
-    if b:
-        live = [k for k, s in status.items() if s in ("keep", "audit")]
-        solo = "solo" in status and status["solo"] in ("keep", "audit")
-        groups: dict[str, list[str]] = {}
-        if solo:
-            groups["eye color"] = [k for k in live if _EYES.match(k)]
-            groups["hair color"] = [k for k in live if _HAIR.match(k)]
-            groups["hair length"] = [k for k in live if k in HAIR_LENGTHS]
-        series = [k for k, s in status.items() if s == "meta" and why[k] == "copyright" and k != "original"]
-        if len(series) > 1:
-            conflicts["series"] = series
-            for k in series:
-                status[k] = "conflict"
-        for name, members in groups.items():
-            if len(members) > 1 and any(status[k] == "audit" for k in members):
-                conflicts[name] = members
-                for k in members:
-                    if status[k] == "audit":
-                        status[k] = "conflict"
-        # The framing is picked from the menu, so the taggers' own unagreed framing tags wait for that pick.
-        for k in list(status):
-            if status[k] == "audit" and k in {same(f) for f in FRAMINGS}:
-                status[k] = "framing"
+    live = [k for k, state in status.items() if state in ("keep", "audit", "meta")]
+    solo = status.get("solo") in ("keep", "audit")
+    groups: dict[str, list[str]] = {"series": [k for k in live if kinds.get(k) == "copyright"]}
+    if solo:
+        groups["eye color"] = [k for k in live if _EYES.match(k)]
+        groups["hair color"] = [k for k in live if _HAIR.match(k)]
+        groups["hair length"] = [k for k in live if k in HAIR_LENGTHS]
+    for name, members in groups.items():
+        if len(members) < 2:
+            continue
+        conflicts[name] = members
+        for k in members:
+            status[k] = "conflict" if b else "audit"
+            why[k] = f"cannot all be true ({name}): {', '.join(names[m] for m in members)}"
+            route[k] = f"conflict:{name}"
+    # The framing is picked from the menu, so every framing tag from the taggers waits for that pick.
+    for k in [k for k, state in status.items() if state in ("keep", "audit") and k in FRAME_KEYS]:
+        status[k], route[k] = "framing", "framing"
+        why[k] = "a framing tag: the model picks the framing from the menu"
 
     def top(key: str) -> float:
         return max(votes.get(key, {"": 0.0}).values())
@@ -509,43 +551,46 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
         v = votes.get(key) or {}
         label = "EVA02-only" if set(v) == {"pixai", "canary"} else ""
         scores = ", ".join(f"{NAMES[m]} {v[m]:.2f}" for m in MODELS if m in v)
-        line[key] = f"{names[key]} [{len(v)}/3{' ' + label if label else ''}: {scores}]"
-    count = {s: sum(1 for v in status.values() if v == s) for s in ("meta", "keep", "audit", "conflict", "framing", "drop")}
-    return {"names": names, "order": order, "status": status, "why": why, "votes": votes, "line": line,
-            "conflicts": conflicts, "counts": count}
+        what = {"character": "character name, ", "copyright": "series name, "}.get(kinds.get(key, ""), "")
+        line[key] = f"{names[key]} [{what}{len(v)}/3{' ' + label if label else ''}: {scores}]"
+    count = {state: sum(1 for v in status.values() if v == state) for state in ("meta", "keep", "audit", "conflict", "framing", "drop")}
+    return {"names": names, "order": order, "status": status, "why": why, "route": route, "votes": votes, "line": line,
+            "conflicts": conflicts if b else {}, "competing": conflicts, "kinds": kinds,
+            "filtered": sorted(filtered.values(), key=lambda f: f["tag"]), "counts": count}
 
 
 # -- the audit request and its answer ----------------------------------------------------------------
 
-def audit_needed(system: str, pool: dict[str, Any]) -> bool:
-    """Version B always asks (the menus). Version A asks only when there is something to audit."""
-    return system == "hybrid-b" or pool["counts"]["audit"] > 0
-
-
-def audit_text(system: str, pool: dict[str, Any], hint: str, facts: str) -> str:
-    """The message sent with the image."""
+def audit_text(system: str, pool: dict[str, Any], hint: str, facts: str, recipe: dict[str, Any] | None = None) -> str:
+    """The message sent with the image: the candidates, the conflict groups (version B), the two menus, then the
+    dataset hint and the image's hint on the recipe's own lines."""
     names, status = pool["names"], pool["status"]
     queue = [k for k in pool["order"] if status[k] == "audit"]
     parts = []
     if system == "hybrid-a":
-        parts.append("Candidate tags: " + ", ".join(names[k] for k in queue))
+        parts.append("Candidate tags: " + (", ".join(names[k] for k in queue) if queue else "(none)"))
     else:
         parts.append("Candidate tags to audit:\n" + ("\n".join(pool["line"][k] for k in queue) if queue else "(none)"))
         if pool["conflicts"]:
             parts.append("Conflict groups (pick the correct one or ones in each):\n" + "\n".join(
                 f"{name}: {', '.join(names[k] for k in members)}" for name, members in pool["conflicts"].items()))
-        parts.append("Viewpoint menu (pick 0 to 2): " + json.dumps(VIEWPOINTS))
-        parts.append("Framing menu (pick exactly 1): " + json.dumps(FRAMINGS))
-    if tagcheck.tidy_hint(facts):
-        parts.append(f"Facts about every image in this dataset, from the owner: {tagcheck.tidy_hint(facts)}")
-    if tagcheck.tidy_hint(hint):
-        parts.append(f"Note from the owner: {tagcheck.tidy_hint(hint)}")
+    parts.append("Viewpoint menu (pick 0 to 2): " + json.dumps(VIEWPOINTS))
+    waiting = [names[k] for k in pool["order"] if status[k] == "framing"]
+    parts.append("Framing menu (pick exactly 1): " + json.dumps(FRAMINGS)
+                 + (f"\nThe taggers suggested: {', '.join(waiting)}" if waiting else ""))
+    recipe = recipe or {"facts_line": "Facts about every image in this dataset, from the owner: {facts}", "note_line": "Note from the owner: {note}"}
+    if tagcheck.tidy_hint(facts) and recipe.get("facts_line"):
+        parts.append(recipe["facts_line"].replace("{facts}", tagcheck.tidy_hint(facts)))
+    if tagcheck.tidy_hint(hint) and recipe.get("note_line"):
+        parts.append(recipe["note_line"].replace("{note}", tagcheck.tidy_hint(hint)))
     return "\n\n".join(parts)
 
 
-def audit_chat(system: str, image_url: str, pool: dict[str, Any], hint: str, facts: str, http_url: str | None = None) -> list[dict[str, Any]]:
-    return [{"role": "system", "content": AUDIT_A if system == "hybrid-a" else AUDIT_B},
-            {"role": "user", "content": [image_part(image_url, http_url), text_part(audit_text(system, pool, hint, facts))]}]
+def audit_chat(system: str, image_url: str, pool: dict[str, Any], hint: str, facts: str, http_url: str | None = None,
+               recipe: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    prompt = (recipe or {}).get("system") or (AUDIT_A if system == "hybrid-a" else AUDIT_B)
+    return [{"role": "system", "content": prompt},
+            {"role": "user", "content": [image_part(image_url, http_url), text_part(audit_text(system, pool, hint, facts, recipe))]}]
 
 
 def read_json(reply: str) -> dict[str, Any] | None:
@@ -567,6 +612,16 @@ def _list(value: Any) -> list[str]:
     return [str(v) for v in value if isinstance(v, (str, int, float)) and str(v).strip()] if isinstance(value, list) else []
 
 
+def _removals(answer: dict[str, Any]) -> list[str]:
+    """Every tag the reply asks to remove: the "remove" list, and any "remove" list inside a section (an older or
+    a custom prompt may split the audit into sections)."""
+    out = _list(answer.get("remove"))
+    for name, part in answer.items():
+        if isinstance(part, dict) and name != "conflicts":
+            out += _list(part.get("remove"))
+    return out
+
+
 def settle(system: str, pool: dict[str, Any], answer: dict[str, Any] | None, asked: bool = True) -> dict[str, Any]:
     """Turn the model's JSON into what happens to each tag. Without a readable answer every tag is kept.
 
@@ -583,26 +638,18 @@ def settle(system: str, pool: dict[str, Any], answer: dict[str, Any] | None, ask
     answer = answer or {}
     queue = {k for k in live if status[k] == "audit"}
     removed: list[str] = []
-    said: list[tuple[str, str]] = []
-    if system == "hybrid-a":
-        said = [(same(t), "the model: contradicted by the image") for t in _list(answer.get("remove"))]
-    else:
-        for section, label in (("objects_setting", "not there"), ("pose_hands_expression", "wrong pose, hands or expression"),
-                               ("clothing_attributes", "wrong clothing or trait")):
-            part = answer.get(section)
-            said += [(same(t), f"the model: {label}") for t in _list(part.get("remove") if isinstance(part, dict) else part)]
     unknown = []
-    for key, reason in said:
+    for key in [same(t) for t in _removals(answer)]:
         if key in queue and key not in removed:
             removed.append(key)
-            by[key] = reason
+            by[key] = "the model: contradicted by the image"
         elif key not in queue:
             unknown.append(names.get(key, key))
     if unknown:
         notes.append("The model asked to remove tags that were not up for audit (agreed on, or not in the list), so nothing "
                      f"happened: {', '.join(dict.fromkeys(unknown))}.")
     add: list[str] = []
-    if system == "hybrid-b":
+    if pool["conflicts"]:
         picks = answer.get("conflicts") if isinstance(answer.get("conflicts"), dict) else {}
         picks = {same(str(name)): {same(t) for t in _list(value)} for name, value in picks.items()}
         for name, members in pool["conflicts"].items():
@@ -612,40 +659,45 @@ def settle(system: str, pool: dict[str, Any], answer: dict[str, Any] | None, ask
                              f"{', '.join(names[k] for k in members)}.")
                 continue
             for key in members:
-                if key not in chosen and status[key] == "conflict":
+                if key not in chosen and key not in removed:
                     removed.append(key)
                     by[key] = f"the model picked {', '.join(names[k] for k in members if k in chosen)} for {name}"
-        menu = {same(f): f for f in FRAMINGS}
-        framing = same(str(answer.get("framing") or ""))
-        waiting = [k for k in live if status[k] == "framing"]
-        if framing in menu:
-            for key in waiting:
-                if key != framing:
-                    removed.append(key)
-                    by[key] = f"the model picked \"{menu[framing]}\" for the framing"
-            if framing not in status or status[framing] == "drop":
-                add.append(menu[framing])
-                by[framing] = "picked from the framing menu"
-        elif answer.get("framing"):
-            notes.append(f"The model's framing \"{answer.get('framing')}\" is not in the menu, so it was left out.")
-        views = {same(v): v for v in VIEWPOINTS}
-        seen = _list(answer.get("viewpoint"))
-        outside = [v for v in seen if same(v) not in views]
-        if outside:
-            notes.append(f"Viewpoints that are not in the menu were left out: {', '.join(outside)}.")
-        for view in [v for v in seen if same(v) in views][:2]:
-            key = same(view)
-            if (key not in status or status[key] == "drop") and views[key] not in add:
-                add.append(views[key])
-                by[key] = "picked from the viewpoint menu"
-        # A tag that only made sense with a removed thing goes with it, unless the taggers agreed on it.
-        roots = [k for k in removed if status[k] == "audit"]
-        for root in roots:
-            holds = re.compile(rf"^\w+ing (?:\w+ )*{re.escape(root)}$|^holding (?:.* )?{re.escape(root)}(?: .*)?$")
-            for key in live:
-                if key not in removed and status[key] in ("audit", "conflict", "framing") and holds.match(key):
-                    removed.append(key)
-                    by[key] = f"went with \"{names[root]}\""
+    menu = {same(f): f for f in FRAMINGS}
+    framing = same(str(answer.get("framing") or ""))
+    waiting = [k for k in live if status[k] == "framing"]
+    if framing in menu:
+        for key in waiting:
+            if key != framing:
+                removed.append(key)
+                by[key] = f"the model picked \"{menu[framing]}\" for the framing"
+        if framing not in status or status[framing] == "drop":
+            add.append(menu[framing])
+            by[framing] = "picked from the framing menu"
+    elif answer.get("framing"):
+        notes.append(f"The model's framing \"{answer.get('framing')}\" is not in the menu, so it was left out"
+                     + (f" and the taggers' own were kept: {', '.join(names[k] for k in waiting)}." if waiting else "."))
+    views = {same(v): v for v in VIEWPOINTS}
+    seen = _list(answer.get("viewpoint"))
+    outside = [v for v in seen if same(v) not in views]
+    if outside:
+        notes.append(f"Viewpoints that are not in the menu were left out: {', '.join(outside)}.")
+    gone = set(removed)
+    tilted = [names[k] for k in live if k in TILTS and k not in gone] + [views[same(v)] for v in seen if same(v) in TILTS]
+    for view in [v for v in seen if same(v) in views][:2]:
+        key = same(view)
+        if key == "straight-on" and tilted:
+            notes.append(f"The model picked \"straight-on\", which was left out because the list already has {', '.join(dict.fromkeys(tilted))}.")
+            continue
+        if (key not in status or status[key] == "drop") and views[key] not in add:
+            add.append(views[key])
+            by[key] = "picked from the viewpoint menu"
+    # A tag that only made sense with a removed thing goes with it, unless the taggers agreed on it.
+    for root in [k for k in removed if status[k] == "audit"]:
+        holds = re.compile(rf"^\w+ing (?:\w+ )*{re.escape(root)}$|^holding (?:.* )?{re.escape(root)}(?: .*)?$")
+        for key in live:
+            if key not in removed and status[key] in ("audit", "conflict", "framing") and holds.match(key):
+                removed.append(key)
+                by[key] = f"went with \"{names[root]}\""
     gone = set(removed)
     return {"keep": [names[k] for k in live if k not in gone], "remove": [names[k] for k in live if k in gone], "add": add,
             "unsure": [], "unplaced": [], "notes": notes, "whole": True, "by": {names.get(k, k): v for k, v in by.items()}}
@@ -670,16 +722,20 @@ def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: d
         "dropped": [{"tag": names[k], "why": why[k]} for k in order if status[k] == "drop"],
         "conflicts": {name: [names[k] for k in members] for name, members in pool["conflicts"].items()},
         "why": {names[k]: why[k] for k in order}, "by": settled.get("by") or {},
+        "route": {names[k]: pool["route"].get(k, "") for k in order},
+        "competing": {name: [names[k] for k in members] for name, members in pool["competing"].items()},
+        "filtered": pool["filtered"],
         "votes": {names[k]: pool["votes"].get(k) or {} for k in order},
         "tagger_seconds": {m: ((scores.get("models") or {}).get(m) or {}).get("seconds", 0) for m in MODELS},
-        "thresholds": {k: v for k, v in cfg.items() if k == "keep_meta" or k.startswith(("pixai.", "b." if system == "hybrid-b" else "a."))},
+        "thresholds": {k: v for k, v in cfg.items() if k == "keep_meta" or k.startswith(("pixai.", "sure.", "b." if system == "hybrid-b" else "a."))},
     }
 
 
 async def audit_one(client: ModelClient, model: str, project: Project, image: dict[str, Any], system: str, app_settings: dict[str, Any],
                     url: str, http_url: str | None, hint: str, facts: str, thinking: bool,
                     live: Callable[[str, str], Awaitable[None]] | None = None, seed: int | None = None,
-                    limit: float = tagcheck.LIMIT, vocab: dict[str, set[str]] | None = None) -> dict[str, Any]:
+                    limit: float = tagcheck.LIMIT, vocab: dict[str, set[str]] | None = None,
+                    recipe: dict[str, Any] | None = None) -> dict[str, Any]:
     """One image through one hybrid system, from its recorded tagger scores: sort, ask the model, settle.
     Returns the parts of a tag review: original, held, check (with `hybrid`, the detail), and the pool's text."""
     cfg = config(app_settings)
@@ -691,7 +747,8 @@ async def audit_one(client: ModelClient, model: str, project: Project, image: di
     for key in [k for k in pool["status"] if k in {same(h) for h in held}]:
         pool["status"].pop(key)
         pool["order"].remove(key)
-    asked = audit_needed(system, pool)
+    recipe = recipe or audit_recipe(project.store.settings(), system)
+    asked = True          # both versions always ask: the viewpoint and the framing come from the model's menus
     if asked:
         async def on_text(text: str) -> None:
             if live:
@@ -701,7 +758,7 @@ async def audit_one(client: ModelClient, model: str, project: Project, image: di
             if live:
                 await live("thinking", text)
 
-        sent = await tagcheck.ask(client, model, audit_chat(system, url, pool, hint, facts, http_url), thinking,
+        sent = await tagcheck.ask(client, model, audit_chat(system, url, pool, hint, facts, http_url, recipe), thinking,
                                   settings=model_settings(app_settings), on_text=on_text, on_think=on_think, limit=limit, seed=seed,
                                   cut_off="The reply was cut off at the token limit before the JSON was finished.")
         answer = read_json(sent["reply"]) if not sent["error"] else None
@@ -716,10 +773,11 @@ async def audit_one(client: ModelClient, model: str, project: Project, image: di
         settled["notes"].append("Every tag was agreed on, so the model was not asked.")
     pool_tags = [pool["names"][k] for k in pool["order"] if pool["status"][k] != "drop"]
     check = {**sent, "audit_reply": sent["reply"], "reply": four_lines(settled),
+             "audit_recipe": {"id": recipe["id"], "name": recipe["name"], "system": recipe["system"]},
              "fields": {"KEEP": settled["keep"], "REMOVE": settled["remove"], "ADD": settled["add"], "UNSURE": []} if settled["whole"] else None,
              "settled": {k: v for k, v in settled.items() if k != "by"}, "hybrid": detail(system, pool, settled, scores, cfg)}
     return {"system": system, "original": list(held) + pool_tags, "held": list(held), "check": check, "asked": asked,
-            "message": audit_text(system, pool, hint, facts) if asked else ""}
+            "message": audit_text(system, pool, hint, facts, recipe) if asked else ""}
 
 
 # -- the batch in Label Maker (Tags) ---------------------------------------------------------------------

@@ -92,7 +92,7 @@ def test_a_copy_keeps_its_own_changes():
     with pytest.raises(recipes.RecipeError, match=r"\{tags\}"):
         recipes.save_recipe(copy["id"], {"tags_line": "Tags follow"})
     recipes.delete_recipe(copy["id"])
-    assert [r["id"] for r in recipes.load_recipes()] == ["prompt-c", "style", "character", "concept", "writing-v2", "old-baseline"]
+    assert [r["id"] for r in recipes.load_recipes()] == ["prompt-c", "audit-a", "audit-b", "style", "character", "concept", "writing-v2", "old-baseline"]
 
 
 def test_each_kind_has_a_default_and_a_copy_can_take_its_place(data_dir):
@@ -394,12 +394,12 @@ def test_recipe_and_test_routes(settings, dataset, mock_url):
         assert kept["temperature"] == 0.5 and kept["top_k"] == 40          # only the setting named changes
         assert app.get("/api/recipes").json()["model_settings"]["temperature"] == 0.5
         listed = app.get("/api/recipes").json()
-        assert [r["id"] for r in listed["recipes"]] == ["prompt-c", "style", "character", "concept", "writing-v2", "old-baseline"]
+        assert [r["id"] for r in listed["recipes"]] == ["prompt-c", "audit-a", "audit-b", "style", "character", "concept", "writing-v2", "old-baseline"]
         assert listed["recipes"][-1]["not_ready"] and listed["thinking_control"] == "chat_template_kwargs"
         assert listed["dataset_kind"] == "style" and listed["tag_recipe"] == "prompt-c"
         assert app.put("/api/recipes/writing-v2", json={"request": ""}).status_code == 422
         made = app.post("/api/recipes/writing-v2/duplicate", json={"name": "v3 try"}).json()
-        assert made["id"] == "v3-try" and len(made["recipes"]) == 7
+        assert made["id"] == "v3-try" and len(made["recipes"]) == 9
         assert app.post("/api/recipes/v3-try/default").status_code == 422          # any kind: no default to take
         app.put("/api/recipes/v3-try", json={"kind": "character"})
         assert app.post("/api/recipes/v3-try/default").json()["recipes"][-1]["default"]

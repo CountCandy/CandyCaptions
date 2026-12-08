@@ -68,7 +68,12 @@ an alternative to the tagger plus tag check, picked per dataset (`tag_system`). 
 optional `taggers` extra; `install-taggers.bat` on Windows) record their scores once per image in the store's
 `multitag` column; Hybrid A and B are both worked out from those. The result is an ordinary tag-review record
 (`system: "hybrid-a"` or `"hybrid-b"`), so the review, tag notes, saving and Candy Factory are unchanged.
-`tagsystems.py` is Taste Test's comparison of the systems. The owner will keep one of A and B after testing;
+The audit prompts are recipes with step "audit" (`audit-a`, `audit-b`), picked per dataset and system
+(`audit_recipe_a`, `audit_recipe_b`); the app adds the candidates, pick-one groups and menus after them and
+reads JSON with "remove", "conflicts", "viewpoint" and "framing". Rules from round 1 (8 December): a hint never
+keeps or drops a tag by itself (a mentioned tag goes to the model); a name is kept by code only on two taggers
+or one sure one; members of a conflict group are never kept by code.
+`tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The owner will keep one of A and B after testing;
 remove the other then. The tests fake the taggers; the real ones cannot be downloaded or run in a cloud session.
 
 Flavor Profile is the one feature that summarizes across a dataset. The owner starts it and approves what it finds,

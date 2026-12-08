@@ -624,6 +624,7 @@ def recipes_payload() -> dict[str, Any]:
     return {"recipes": [dict(r, not_ready=recipes.ready(r)) for r in recipes.load_recipes()],
             "kinds": recipes.KINDS, "dataset_kind": kind if kind in recipes.KINDS else None,
             "tag_recipe": recipes.tag_recipe(proj.store.settings())["id"] if proj else None,
+            "audit_recipe": {s: recipes.audit_recipe(proj.store.settings(), s)["id"] for s in multitag.SYSTEMS} if proj else {},
             # Which settings this server is sent, and whether the app can switch thinking for each request.
             "sent": sorted(sent), "thinking_control": caps.get("thinking_control"), "backend": settings.get("backend"),
             "model_settings": model_settings(settings)}
@@ -1040,6 +1041,10 @@ def tags_payload() -> dict[str, Any]:
         "recipes": [{"id": r["id"], "name": r["name"], "default": r["default"], "edited": bool(r.get("edited"))}
                     for r in recipes.load_recipes() if r["step"] == "tags"],
         "recipe": recipes.tag_recipe(ds)["id"],
+        # The audit prompts the hybrid systems can use, and the one each uses on this dataset.
+        "audit_recipes": [{"id": r["id"], "name": r["name"], "edited": bool(r.get("edited"))}
+                          for r in recipes.load_recipes() if r["step"] == "audit"],
+        "audit_recipe": {s: recipes.audit_recipe(ds, s)["id"] for s in multitag.SYSTEMS},
         "counts": {"images": len(rows), "tagged": sum(1 for r in rows if r["tags_now"]),
                    # Pictures replaced under the same name since they were tagged: "missing" tags them again.
                    "replaced": sum(1 for i in proj.store.images() if (i.get("tagging") or {}).get("stale")

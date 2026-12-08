@@ -565,6 +565,9 @@ select.pantry-order { width: auto; height: var(--h-small); font-size: var(--text
 .taste-arm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--s2) var(--s3); align-items: center; padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
 .taste-arm select { grid-column: 1 / 3; }
 .taste-arm .icon { grid-column: 3; grid-row: 1; }
+/* A tagging-system arm: the system and its prompt side by side. */
+.taste-sysarm { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto; }
+.taste-sysarm select { grid-column: auto; }
 .taste-arm:first-child { padding-top: 0; }
 .taste-arm:last-of-type + button { margin-top: var(--s2); }
 .taste-result .tagrev-row { margin-top: var(--s2); }

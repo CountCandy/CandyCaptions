@@ -14,10 +14,11 @@
     let shownHints = null;      // 'with' or 'without', when a test ran both
     const picked = { arms: new Set(['writing-v2']), images: 'all', hints: 'without', tags: localStorage.getItem('tasteTags') === 'reviewed' ? 'reviewed' : 'files', seeds: '1, 2', limit: 600, label: '' };
     // What is tested: 'caption', 'tags' (the tag check), 'tagging' (the tagging systems) or 'levels' (the tagger's threshold lists).
-    const sysPicked = { systems: new Set(['classic', 'hybrid-a', 'hybrid-b']), hints: 'with', seeds: '1' };
-    const SYSTEMS = [['classic', 'Classic', 'the tag file as it is now, then the tag check with this dataset\'s prompt'],
-        ['hybrid-a', 'Hybrid A', 'three taggers vote; the model returns the tags the image contradicts'],
-        ['hybrid-b', 'Hybrid B', 'looser thresholds, weak lone tags dropped, pick-one questions, viewpoint and framing menus']];
+    // Each arm is a system with the prompt the model gets; an empty recipe means "the one this dataset uses".
+    const sysPicked = { arms: [{ system: 'classic', recipe: '' }, { system: 'hybrid-a', recipe: '' }, { system: 'hybrid-b', recipe: '' }], hints: 'with', seeds: '1' };
+    const SYSTEMS = [['classic', 'Classic', 'the tag file as it is now, then the tag check'],
+        ['hybrid-a', 'Hybrid A', 'three taggers vote; the model returns the tags the image contradicts and picks the viewpoint and framing from menus'],
+        ['hybrid-b', 'Hybrid B', 'looser thresholds, weak lone tags dropped, pick-one questions, the same audit and menus']];
     let what = ['caption', 'tags', 'tagging', 'levels'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
@@ -125,7 +126,7 @@
         const pinned = page.images.filter((i) => i.pinned).length;
         const busy = running();
         const kindName = { style: 'Style', character: 'Character', concept: 'Concept' };
-        const arms = book.recipes.filter((r) => r.step !== 'tags').map((r) => choice('checkbox', r.name, {
+        const arms = book.recipes.filter((r) => r.step === 'caption').map((r) => choice('checkbox', r.name, {
             checked: picked.arms.has(r.id), disabled: !!r.not_ready || busy, title: r.not_ready || r.about || '',
             help: r.not_ready ? 'Not ready yet: open it in Recipe Box (Prompts) to see why.'
                 : [kindName[r.kind] ? `${kindName[r.kind]}${r.default ? ' default' : ''}` : null, r.thinking.caption ? 'thinking on' : 'thinking off'].filter(Boolean).join(' · '),
@@ -223,13 +224,24 @@
         const set = inTest(), busy = running();
         const modes = sysPicked.hints === 'both' ? 2 : 1;
         const seeds = sysPicked.seeds.split(/[\s,]+/).filter(Boolean);
-        const total = sysPicked.systems.size * set.length * seeds.length * modes;
+        const total = sysPicked.arms.length * set.length * seeds.length * modes;
         const pinned = page.images.filter((i) => i.pinned).length;
-        const hybrid = [...sysPicked.systems].some((x) => x !== 'classic');
+        const has = (system) => sysPicked.arms.some((a) => a.system === system);
+        const hybrid = has('hybrid-a') || has('hybrid-b'), classic = has('classic');
         const unread = set.filter((i) => !i.scored).length, untagged = set.filter((i) => !i.tags).length, reviewed = set.filter((i) => i.saved_review).length;
-        const go = h('button', { disabled: busy || sysPicked.systems.size < 2 || !set.length, onclick: (e) => act(e.target, async () => {
+        const promptsFor = (system) => book.recipes.filter((r) => r.step === (system === 'classic' ? 'tags' : 'audit'));
+        const twice = sysPicked.arms.some((a, n) => sysPicked.arms.some((o, m) => m < n && o.system === a.system && o.recipe === a.recipe));
+        const armRow = (arm, n) => h('div', { class: 'taste-arm taste-sysarm' },
+            h('select', { 'aria-label': `Arm ${n + 1}: the tagging system`, disabled: busy, onchange: (e) => { arm.system = e.target.value; arm.recipe = ''; renderLeft(); } },
+                SYSTEMS.map(([id, name]) => h('option', { value: id, selected: id === arm.system }, name))),
+            h('select', { 'aria-label': `Arm ${n + 1}: the prompt`, disabled: busy, onchange: (e) => { arm.recipe = e.target.value; renderLeft(); } },
+                h('option', { value: '', selected: !arm.recipe }, 'This dataset\'s prompt'),
+                promptsFor(arm.system).map((r) => h('option', { value: r.id, selected: r.id === arm.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`))),
+            h('button', { class: 'ghost small icon', title: 'Remove this arm', 'aria-label': `Remove arm ${n + 1}`, disabled: busy || sysPicked.arms.length < 3,
+                onclick: () => { sysPicked.arms.splice(n, 1); renderLeft(); } }, '✕'));
+        const go = h('button', { disabled: busy || sysPicked.arms.length < 2 || twice || !set.length, onclick: (e) => act(e.target, async () => {
             live.clear();
-            const started = await api('/api/trials/start', 'POST', { kind: 'tagging', label: picked.label, systems: [...sysPicked.systems], images: picked.images,
+            const started = await api('/api/trials/start', 'POST', { kind: 'tagging', label: picked.label, arms: sysPicked.arms, images: picked.images,
                 hints: sysPicked.hints, seeds, limit: picked.limit });
             page = started;
             watch();
@@ -240,17 +252,20 @@
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Take a Bite', h('span', { class: 't-plain' }, 'run a test'))),
             whatField(busy),
-            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Each system makes its tag list for the same images. Nothing changes in Label Maker (Tags) or in any tag file: the results stay in the test.'),
-            field('Systems to compare', h('div', null, SYSTEMS.map(([id, name, about]) => choice('checkbox', name, { checked: sysPicked.systems.has(id), disabled: busy, help: about,
-                onchange: (e) => { if (e.target.checked) sysPicked.systems.add(id); else sysPicked.systems.delete(id); renderLeft(); } }))),
-                { help: 'Tick at least two. The hybrid thresholds are the ones set in Label Maker (Tags); a copy is kept with the test.' }),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Each arm makes its tag list for the same images. Nothing changes in Label Maker (Tags) or in any tag file: the results stay in the test.'),
+            field('Arms', h('div', null, sysPicked.arms.map(armRow),
+                h('button', { class: 'ghost small', disabled: busy || sysPicked.arms.length >= 6, onclick: () => { sysPicked.arms.push({ system: 'hybrid-a', recipe: '' }); renderLeft(); } }, 'Add an arm')),
+                { plain: 'a tagging system, and the prompt the model gets', help: 'Two to six. "This dataset\'s prompt" is the one picked in Label Maker (Tags). To compare two wordings, add the same system twice with different prompts; make the second prompt by duplicating one in Recipe Box (Prompts). The hybrid thresholds are the ones set in Label Maker; a copy is kept with the test.' }),
+            twice ? notice('warn', 'Two arms are the same system with the same prompt.', 'Change one of them, or remove it.') : null,
+            h('details', { style: 'margin-bottom:12px' }, h('summary', { class: 't-help' }, 'What the three systems do'),
+                h('ul', { class: 't-help', style: 'margin:8px 0 0 16px' }, SYSTEMS.map(([, name, about]) => h('li', null, h('b', null, name), `: ${about}`)))),
             hybrid && !page.hybrid_installed && unread ? notice('warn', 'The hybrid taggers need PyTorch, an extra install.',
                 'Close the app, run install-taggers.bat in the app folder, and start it again.') : null,
             hybrid && unread && page.hybrid_installed ? notice('info', `${plural(unread, 'image')} will be read by the three taggers first.`,
                 'That happens once per image and is kept, so the next test and Label Maker reuse it. The first run also downloads the taggers.') : null,
-            sysPicked.systems.has('classic') && reviewed ? notice('warn', `${plural(reviewed, 'tag file')} ${reviewed === 1 ? 'holds' : 'hold'} a reviewed list you saved.`,
+            classic && reviewed ? notice('warn', `${plural(reviewed, 'tag file')} ${reviewed === 1 ? 'holds' : 'hold'} a reviewed list you saved.`,
                 'Classic starts from the tag file. For those images it would check a list that was already cleaned up, not the Classic tagger\'s own output, which flatters Classic. For a fair test, run the Classic tagger on them again in Label Maker (Tags) first. The export names them.') : null,
-            sysPicked.systems.has('classic') && untagged ? notice('warn', `${plural(untagged, 'image')} ${untagged === 1 ? 'has' : 'have'} no tag file.`,
+            classic && untagged ? notice('warn', `${plural(untagged, 'image')} ${untagged === 1 ? 'has' : 'have'} no tag file.`,
                 'Classic starts from the tag file, so for those it has nothing to check. Run the tagger in Label Maker (Tags) first for a fair comparison.') : null,
             field('Images', segmented([['all', `Every image (${page.images.length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); }, { label: 'Images', disabled: busy })),
             field('Hints', segmented([['with', 'With'], ['without', 'Without'], ['both', 'Both']], sysPicked.hints, (value) => { sysPicked.hints = value; renderLeft(); }, { label: 'Hints', disabled: busy }),
@@ -496,10 +511,15 @@
     // was removed, added and left out.
     function systemCell(c, block, arm) {
         const only = new Set((c.only || []).map((t) => t.toLowerCase()));
-        const why = (t) => { const w = (c.by || {})[t] || (c.why || {})[t]; return w ? `${w[0].toUpperCase()}${w.slice(1)}` : ''; };
+        const names = { pixai: 'PixAI', canary: 'Canary', convnext: 'ConvNeXtV2' };
+        const why = (t) => {
+            const w = (c.by || {})[t] || (c.why || {})[t], v = (c.votes || {})[t] || {}, code = (c.route || {})[t];
+            const scores = Object.keys(names).filter((m) => m in v).map((m) => `${names[m]} ${Math.round(v[m] * 100)}%`).join(', ');
+            return w ? `${w[0].toUpperCase()}${w.slice(1)}${scores ? ` (${scores})` : ''}${code ? ` [${code}]` : ''}` : '';
+        };
         const line = (name, items, title) => (items.length ? h('div', { class: 'taste-sys-line' }, h('span', { class: 'tagrev-name', title }, name), h('div', { class: 'chips' }, items)) : null);
         const check = c.check || {};
-        const meta = [`seed ${c.seed}`, `${(c.final || []).length} tags`, c.asked ? `model ${c.seconds} s` : 'model not asked', arm.id === 'classic' ? null : `taggers ${c.tagger_seconds} s`,
+        const meta = [`seed ${c.seed}`, `${(c.final || []).length} tags`, c.asked ? `model ${c.seconds} s` : 'model not asked', arm.system === 'classic' ? null : `taggers ${c.tagger_seconds} s`,
             c.asked ? `thinking ${check.thought ? 'seen' : 'not seen'}` : null].filter(Boolean);
         return h('div', { class: 'taste-result' + (c.error ? ' failed' : '') },
             h('div', { class: 'spread' },
@@ -510,8 +530,9 @@
             !c.error && c.compared === false ? h('p', { class: 't-help' }, 'Nothing to compare with: the other systems need a look on this image.') : null,
             line('FINAL', (c.final || []).map((t) => (only.has(t.toLowerCase()) ? chip('info', t, { title: `Only this system kept it. ${why(t)}` }) : tag(t, { title: why(t) }))), 'The list this system hands to your review. Highlighted: no other system kept it.'),
             line('REMOVED', (c.removed || []).map((t) => chip('bad', h('s', null, t), { title: why(t) })), 'Taken out by the model, or by a rule'),
-            line('ADDED', (c.added || []).map((t) => chip('ok', `+ ${t}`, { title: why(t) })), arm.id === 'classic' ? 'Added by the tag check' : 'Picked by the model from the fixed menus'),
+            line('ADDED', (c.added || []).map((t) => chip('ok', `+ ${t}`, { title: why(t) })), arm.system === 'classic' ? 'Added by the tag check' : 'Picked by the model from the fixed menus'),
             line('LEFT OUT', (c.dropped || []).map((d) => tag(d.tag, { class: 'taste-below', title: d.why })), 'Left out by code as weak lone tags, before the model'),
+            line('RULED OUT', (c.filtered || []).map((f) => tag(f.tag, { class: 'taste-below', title: f.why })), 'Taken out by a rule before the vote: your never-write list, a Leave-Out Jar, or a kind you switched off'),
             line('UNSURE', (c.unsure || []).map((t) => tag(t)), 'Kept, but the model is unsure'),
             (c.problems || []).length ? h('p', { class: 't-help' }, c.problems.join(' ')) : null,
             check.reply ? h('details', null, h('summary', { class: 'hint' }, 'The model\'s reply'), h('pre', { class: 'payload' }, check.reply)) : null,
@@ -543,12 +564,13 @@
                     h('th', { class: 'num', title: 'Left out by code as weak lone tags, in all' }, 'Left out'),
                     h('th', { class: 'num', title: 'Per image: the model request + the three taggers together' }, 'Seconds'))),
                 h('tbody', null, d.summary.filter((s) => s.hints === (shownHints === 'with')).map((s) => h('tr', null, h('td', { style: 'white-space:nowrap' }, s.name), h('td', { class: 'num' }, s.images), h('td', { class: 'num' }, zero(s.failed)),
-                    h('td', { class: 'num' }, s.tags), h('td', { class: 'num' }, zero(s.only)), h('td', { class: 'num' }, s.arm === 'classic' ? '–' : s.agreed), h('td', { class: 'num' }, s.audited),
-                    h('td', { class: 'num' }, zero(s.removed)), h('td', { class: 'num' }, zero(s.added)), h('td', { class: 'num' }, s.arm === 'classic' ? '–' : zero(s.dropped)),
-                    h('td', { class: 'num', title: s.arm === 'classic' ? 'The model request' : 'The model request + the three taggers' }, s.arm === 'classic' ? s.seconds : `${s.seconds} + ${s.tagger_seconds}`)))))),
+                    h('td', { class: 'num' }, s.tags), h('td', { class: 'num' }, zero(s.only)), h('td', { class: 'num' }, s.system === 'classic' ? '–' : s.agreed), h('td', { class: 'num' }, s.audited),
+                    h('td', { class: 'num' }, zero(s.removed)), h('td', { class: 'num' }, zero(s.added)), h('td', { class: 'num' }, s.system === 'classic' ? '–' : zero(s.dropped)),
+                    h('td', { class: 'num', title: s.system === 'classic' ? 'The model request' : 'The model request + the three taggers' }, s.system === 'classic' ? s.seconds : `${s.seconds} + ${s.tagger_seconds}`)))))),
             h('p', { class: 't-help', style: 'margin-top:8px' }, 'How to read it against your four measures. Recall gain: the highlighted "only here" tags that are true. False positives: tags in a final list that are wrong. ',
                 'Over-pruning: true tags under REMOVED or LEFT OUT. Speed: the seconds column (model + taggers). Which tags are true is for you, or your scoring model, to judge. Classic\'s tagger time is not measured here, because its tag file already exists.'),
-            h('div', { class: 'taste-grid taste-head', style: `grid-template-columns:${columns}` }, h('span'), d.arms.map((a) => h('b', { title: a.about }, a.name))),
+            h('div', { class: 'taste-grid taste-head', style: `grid-template-columns:${columns}` }, h('span'), d.arms.map((a) => h('b', { title: `${a.about}. Prompt: ${(a.recipe || {}).name || 'not recorded'}` }, a.name,
+                (a.recipe || {}).name && !a.name.includes(a.recipe.name) ? h('span', { class: 't-plain' }, a.recipe.name) : null))),
             d.images.map((block) => h('div', { class: 'taste-grid', style: `grid-template-columns:${columns}` },
                 h('div', null,
                     h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),

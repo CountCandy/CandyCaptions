@@ -88,7 +88,7 @@ what your server supports.
 | Pantry | 2 · Images | Open a folder. Health checks (Freshness Check) run at once. Write the **dataset hint** (what is true of every image; it is also in Label Maker and Candy Factory), and a hint for any image the model is likely to misread. |
 | Flavor Profile | 3 · Style check | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
 | Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. |
-| Taste Test | 5 · Test bench | Four kinds of test, each exported for scoring. **Tagging systems:** Classic, Hybrid A and Hybrid B on the same images, with the tags only one system kept marked, what each removed, added and left out, and the seconds. **Captions:** caption recipes side by side on the same images, tags and seeds. **Tag check:** tag-check prompts with their thinking side by side, your tag notes replayed in every arm (the thinking test is both on against both off). **Tagger thresholds:** each image's tags at 35 to 75% (characters 50 to 80%), from one tagger run. Arms that differ in more than one thing are named. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
+| Taste Test | 5 · Test bench | Four kinds of test, each exported for scoring. **Tagging systems:** arms of a system plus its prompt (Classic, Hybrid A, Hybrid B; the same system twice compares two prompts) on the same images, with the tags only one system kept marked, what each removed, added and left out, and the seconds. **Captions:** caption recipes side by side on the same images, tags and seeds. **Tag check:** tag-check prompts with their thinking side by side, your tag notes replayed in every arm (the thinking test is both on against both off). **Tagger thresholds:** each image's tags at 35 to 75% (characters 50 to 80%), from one tagger run. Arms that differ in more than one thing are named. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
 | Candy Factory | 6 · Run | The whole folder, step after step: where the hints, tags, tag check and your review stand; the tag check started from here; then the captions, one request per image with the reviewed tags and hint, with pause, resume and cancel. Captions are kept in the app and flagged by the code checks until **Save to the files** writes them to `_nl.txt`, with the reviewed tags to the tag files and the old files in history. **Export** gives every image step by step. |
 | Sorting Table | 7 · Review | Optional. Every caption as a plain paragraph, the ones worth a look first: flagged by the code checks, failed, cut off, out of date, then no hint. Edit a caption (straight into its `_nl.txt`, the old text in history), mark it as looked at, add a hint, write it again in Candy Factory, or use **Sweet Talk** (the review chat): say what is wrong, and the model answers with the caption changed only there, the changed sentences marked. Nothing is saved until you click "Use this caption". |
 | Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The Leave-Out Jars, each with the tags and caption words it keeps out, and the word lists are at the bottom. |
@@ -145,16 +145,27 @@ ConvNeXtV2-Huge dbv4) and record how sure each one is of each tag. That reading 
 versions, and any change to the thresholds, are worked out from it.
 
 - **Hybrid A.** A tag two taggers agree on, or a tag the third tagger does not know, is kept without asking the
-  model. Series, artists, medium and rating come from PixAI and are kept; a character name is kept when any
-  one of the three taggers is sure enough of it. Everything else goes to
+  model. Everything else goes to
   the model in one request with the image, and it returns only the tags the image contradicts.
 - **Hybrid B.** Looser thresholds, so more tags come in. A tag only one tagger gave weakly is dropped by code
   (never hands, held things, the camera or scenes). Tags that cannot all be true (two eye colors, two hair
   lengths) become a pick-one question. The model checks the rest in three groups and picks the viewpoint and
   the framing from fixed menus.
 
-In both, your hints and the dataset hint are sent as true, the trigger word is never sent, a tag a hint states is
-kept, and the "never write" lists apply. The result lands in the same review as Classic: click tags, write tag
+In both (changed after the first round of tests, 8 December):
+
+- The model also picks the viewpoint and the framing from fixed menus. "straight-on" is left out when the list
+  already has a tilt such as "from below".
+- A character or series name is kept by code only when two taggers name it or one is at least 80% sure. A name
+  on one tagger's unsure word goes to the model.
+- Tags that cannot all be true (two eye colors, two series) are never kept by code. Hybrid B asks the model to
+  pick; Hybrid A puts them all in its audit list.
+- A tag your hint mentions is always sent to the model, with the hint. Code never keeps or drops it by itself,
+  because "not wings" mentions wings.
+- The audit prompt is a recipe. Pick it per system in Label Maker, edit or duplicate it in Recipe Box.
+
+Your hints and the dataset hint are sent as true, the trigger word is never sent, and the "never write" lists
+apply. The result lands in the same review as Classic: click tags, write tag
 notes, save to the tag files. Hover over a tag to see why it is where it is and what each tagger gave it. Nothing
 is written to a tag file until you save. To compare the systems on the same images, use **Taste Test, "Tagging
 systems"**.

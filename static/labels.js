@@ -60,7 +60,7 @@
     function systemCard() {
         const about = {
             classic: 'One tagger writes the tag files, then the model checks each list with your hints (steps 1 and 2 below).',
-            'hybrid-a': 'Three taggers vote. Tags they agree on are kept; the model is sent only the rest and returns the ones the image contradicts.',
+            'hybrid-a': 'Three taggers vote. Tags they agree on are kept; the model is sent only the rest and returns the ones the image contradicts. It also picks the viewpoint and framing from fixed menus.',
             'hybrid-b': 'Three taggers at looser settings. Weak lone tags are dropped, tags that cannot all be true become a pick-one question, and the model picks the viewpoint and framing from fixed menus.',
         }[page.system];
         return h('div', { class: 'card' },
@@ -80,9 +80,9 @@
         const hy = page.hybrid, job = hy.job || {}, running = job.state === 'running', system = page.system, b = system === 'hybrid-b';
         const cfg = hy.config, todo = hy.to_do[system], c = page.counts;
         const number = (key, label, help) => field(label, h('input', { type: 'number', min: 0.01, max: 0.99, step: 0.01, value: cfg[key], disabled: running,
-            title: `The specification's value: ${hy.defaults[key]}`,
+            title: `Starting value: ${hy.defaults[key]}`,
             onchange: (e) => act(null, async () => {
-                try { page = await api('/api/tags/hybrid/settings', 'PUT', { [key]: Number(e.target.value) }); } finally { renderLeft(); }
+                try { page = await api('/api/tags/hybrid/settings', 'PUT', { [key]: Number(e.target.value) }); } finally { renderLeft(); drawList(false); updateFoot(); }
             }) }), help ? { help } : {});
         const p = b ? 'b' : 'a';
         const kinds = [['character', 'Characters'], ['copyright', 'Series'], ['style', 'Artists and styles'], ['meta', 'Medium and meta'], ['rating', 'Rating']];
@@ -112,6 +112,13 @@
                 ['Open ', h('a', { href: 'https://huggingface.co/animetimm/convnextv2_huge.dbv4-full', target: '_blank', rel: 'noopener' }, 'its page'),
                     ', log in and click the button to agree. Then make an access token (Settings, Access Tokens, type Read) and paste it into Candy Shop (Connect), Advanced, "Hugging Face token".']) : null,
             datasetHintBox({ disabled: running, onsave: () => refreshSoon() }),
+            field('Prompt', h('select', { disabled: running, onchange: (e) => act(null, async () => {
+                await saveDataset({ [b ? 'audit_recipe_b' : 'audit_recipe_a']: e.target.value });
+                page.audit_recipe[system] = e.target.value;
+                renderLeft();
+            }) }, page.audit_recipes.map((r) => h('option', { value: r.id, selected: r.id === page.audit_recipe[system] }, `${r.name}${r.edited ? ' · edited' : ''}`))),
+                { plain: 'the audit prompt, from Recipe Box (Prompts)', help: [`What the model is told for ${SYSTEM_NAMES[system]} on this dataset. Images already audited keep the prompt they were audited with until you run them again. To try another wording, duplicate a prompt in Recipe Box and pick it here. `,
+                    h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.tabs.recipes.open(page.audit_recipe[system]); } }, 'Open this prompt in Recipe Box'), '.'] }),
             h('div', { class: 'stack', style: 'margin-bottom:8px' },
                 toggle('Think during the audit', { checked: page.thinking.check, disabled: running, onchange: (e) => saveThinking({ check: e.target.checked }) }),
                 toggle('Think when applying tag notes', { checked: page.thinking.notes, disabled: running, onchange: (e) => saveThinking({ notes: e.target.checked }) })),
@@ -120,16 +127,17 @@
                 help: `${hy.scored} of ${c.images} images already have all three readings; without this they are reused.`,
                 onchange: (e) => { hybridAgain = e.target.checked; } }) : null,
             h('details', null, h('summary', null, `Thresholds for ${SYSTEM_NAMES[system]}`),
-                h('p', { class: 't-help', style: 'margin:8px 0' }, 'How sure each tagger must be for its vote to count. They start at the middle of each range in your specification; hover over a box to see that value. A change needs no new reading by the taggers.'),
+                h('p', { class: 't-help', style: 'margin:8px 0' }, 'How sure each tagger must be for its vote to count. Hover over a box to see its starting value. A change needs no new reading by the taggers, but lists already made are marked out of date until you run them again.'),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     number(`${p}.pixai.general`, 'PixAI, general'), number(`${p}.canary.general`, 'Canary, general'), number(`${p}.convnext.general`, 'ConvNeXtV2, general'),
                     number(`${p}.pixai.character`, 'PixAI, character'), number(`${p}.canary.character`, 'Canary, character'), number(`${p}.convnext.character`, 'ConvNeXtV2, character')),
-                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A character name is kept when any one tagger is this sure of it; names are not voted on and not sent to the model. "Canary, character" is not in your specification: it starts at the Canary\'s own published threshold for Hybrid A, lower for Hybrid B.'),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A character name counts for a tagger at or above its character threshold. It is kept without the model when two taggers name it, or when one is at least "Sure of a character". A name on one tagger\'s unsure word is sent to the model. A series name comes from PixAI alone: kept at "Sure of a series" or more, sent to the model below that.'),
+                h('div', { class: 'fields', style: '--cols: 3' }, number('sure.character', 'Sure of a character'), number('sure.copyright', 'Sure of a series')),
                 b ? h('div', { class: 'fields', style: '--cols: 3' }, number('b.consensus', 'All three lean', 'All three at or above this agree, even below their own thresholds.')) : null,
                 b ? h('div', { class: 'fields', style: '--cols: 4' },
                     number('b.weak.pixai', 'Weak: PixAI'), number('b.weak.canary', 'Weak: Canary'), number('b.weak.convnext', 'Weak: ConvNeXtV2'), number('b.others', 'Others under')) : null,
                 b ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'A tag only one tagger voted for is dropped when it scored under "Weak" there and the other two gave it less than "Others under". Hands, held things, the camera and scenes are never dropped this way.') : null,
-                h('h3', null, 'Kept without a vote', h('span', { class: 't-plain' }, 'never sent to the model; all but characters come from PixAI alone')),
+                h('h3', null, 'Names and metadata', h('span', { class: 't-plain' }, 'untick a kind to leave it out of the lists entirely')),
                 h('div', { class: 'choices-row', style: 'margin-bottom:12px' }, kinds.map(([key, label]) => choice('checkbox', label, { checked: cfg.keep_meta.includes(key), disabled: running,
                     onchange: (e) => act(null, async () => {
                         const keep = e.target.checked ? [...cfg.keep_meta, key] : cfg.keep_meta.filter((k) => k !== key);
@@ -138,7 +146,8 @@
                     }) }))),
                 h('div', { class: 'fields', style: '--cols: 4' },
                     number('pixai.copyright', 'Series'), number('pixai.style', 'Artists'), number('pixai.meta', 'Meta'), number('pixai.rating', 'Rating')),
-                h('button', { class: 'quiet small', disabled: running, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/hybrid/settings', 'PUT', { reset: true }); renderLeft(); }) }, 'Put the specification\'s values back')),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Artists, medium and rating are kept without a vote and never sent to the model. To keep single tags such as "original" or "character name" out, add them to "Tags never to write" under Leave-Out Jars below.'),
+                h('button', { class: 'quiet small', disabled: running, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/hybrid/settings', 'PUT', { reset: true }); renderLeft(); refreshSoon(); }) }, 'Put the starting values back')),
             hybridSlot,
             h('div', { class: 'card-foot' }, go,
                 h('span', { class: 'push' },
@@ -512,7 +521,8 @@
         const votes = hy.votes[tagText] || {};
         const scores = Object.keys(TAGGERS).filter((m) => m in votes).map((m) => `${TAGGERS[m]} ${Math.round(votes[m] * 100)}%`).join(', ');
         const why = hy.by[tagText] || hy.why[tagText];
-        return why ? `${why[0].toUpperCase()}${why.slice(1)}${scores ? ` (${scores})` : ''}. ` : '';
+        const code = (hy.route || {})[tagText];
+        return why ? `${why[0].toUpperCase()}${why.slice(1)}${scores ? ` (${scores})` : ''}${code ? ` [${code}]` : ''}. ` : '';
     }
     const byWhom = (row, item) => (row.hybrid && item.by === 'check' ? (row.hybrid.by[item.tag] ? 'by the audit' : 'by the taggers') : BY[item.by]);
 
@@ -537,6 +547,8 @@
         return h('div', null,
             h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
             Object.keys(hy.conflicts || {}).length ? h('p', { class: 't-meta' }, 'Pick-one questions: ', Object.entries(hy.conflicts).map(([name, tags]) => `${name} (${tags.join(', ')})`).join('; ')) : null,
+            (hy.filtered || []).length ? h('details', null, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
+                h('div', { class: 'chips', style: 'margin-top:8px' }, hy.filtered.map((f) => tag(f.tag, { class: 'taste-below', title: `${f.why}. ${Object.entries(f.votes).map(([m, s]) => `${TAGGERS[m]} ${Math.round(s * 100)}%`).join(', ')}` })))) : null,
             dropped.length ? h('details', null, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, dropped.map((d) => mark(tag(d.tag, { class: 'clickable taste-below', title: `${d.why}. Click to add it.`, onclick: () => hand(row.id, 'add', d.tag) }), d.tag)))) : null);
     }

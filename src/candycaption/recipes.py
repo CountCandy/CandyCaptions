@@ -58,6 +58,19 @@ def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str,
             "thinking": {"caption": thinking}}
 
 
+AUDIT_NOTE = ("The list of candidate tags, the conflict groups and the menus are added by the app; this recipe is the "
+              "instruction in front of them. Label Maker (Tags) reads JSON with \"remove\", \"conflicts\", \"viewpoint\" and "
+              "\"framing\", so a changed prompt still has to ask for those. Either hybrid system can use any audit prompt.")
+AUDIT_DEFAULTS = {"hybrid-a": "audit-a", "hybrid-b": "audit-b"}
+AUDIT_SETTING = {"hybrid-a": "audit_recipe_a", "hybrid-b": "audit_recipe_b"}
+
+
+def _audit(recipe_id: str, name: str, prompt_file: str, about: str) -> dict[str, Any]:
+    return {"id": recipe_id, "name": name, "step": "audit", "kind": "", "builtin": True, "about": f"{about} {AUDIT_NOTE}",
+            "system": _prompt(prompt_file), "request": "", "tags_line": "", "facts_line": FACTS_LINE,
+            "note_line": "Note from the owner: {note}", "thinking": {}}
+
+
 def builtin_recipes() -> list[dict[str, Any]]:
     return [
         {"id": "prompt-c", "name": "Prompt C (tag check)", "step": "tags", "kind": "", "builtin": True,
@@ -65,6 +78,10 @@ def builtin_recipes() -> list[dict[str, Any]]:
                   "Label Maker (Tags) reads those four lines, so a changed prompt still has to ask for them.",
          "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE,
          "note_line": "Note from the owner: {note}", "thinking": {}},
+        _audit("audit-a", "Audit A (flat drop list)", "audit_a.txt",
+               "The audit of the Hybrid A system: one \"remove\" list, and the viewpoint and framing menus."),
+        _audit("audit-b", "Audit B (scores and pick-one groups)", "audit_b.txt",
+               "The audit of the Hybrid B system: one \"remove\" list, pick-one conflict groups, and the viewpoint and framing menus."),
         _caption("style", "Style", "style",
                  "Writing prompt v2 for a style LoRA: the style item is left out, and one rule "
                  "keeps the caption from naming the style, the medium or the rendering. Not tested yet.", "style.txt"),
@@ -120,7 +137,11 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
             out[key] = str(data[key] or "").replace("\r\n", "\n").strip()
     if not out["name"]:
         raise RecipeError("Give the recipe a name.")
-    if out["step"] == "tags":
+    if out["step"] == "audit":
+        out["kind"], out["tags_line"], out["request"] = "", "", ""
+        if not out.get("system"):
+            raise RecipeError("An audit needs its system prompt: it asks for the JSON the review reads.")
+    elif out["step"] == "tags":
         out["kind"] = ""
         if not out.get("tags_line"):
             raise RecipeError("A tag check needs the tags line: it is how the model gets the tag list. Put {tags} where the list goes.")
@@ -142,7 +163,7 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         raise RecipeError("The hint line needs {note} where the hint goes. Leave the line empty to send no hint.")
     for key in MOVED_KEYS:
         out.pop(key, None)
-    if out["step"] == "tags":
+    if out["step"] in ("tags", "audit"):
         out["thinking"] = {}          # switched in Label Maker (Tags), for the check and the notes apart
         return out
     thinking = dict(out.get("thinking") or {})
@@ -186,7 +207,7 @@ def load_recipes() -> list[dict[str, Any]]:
         out.append(dict(recipe, builtin=False))
     picked = {key: default_id(key, out) for key in BUILTIN_DEFAULTS}
     for recipe in out:
-        key = "tags" if recipe["step"] == "tags" else recipe["kind"]
+        key = "tags" if recipe["step"] == "tags" else "" if recipe["step"] == "audit" else recipe["kind"]
         recipe["default"] = bool(key) and picked.get(key) == recipe["id"]
     return out
 
@@ -250,9 +271,22 @@ def duplicate_recipe(recipe_id: str, name: str = "") -> dict[str, Any]:
     return new
 
 
+def audit_recipe(dataset_settings: dict[str, Any], system: str, picked: str = "") -> dict[str, Any]:
+    """The audit prompt a hybrid system uses on this dataset: `picked` if given, else the one chosen in Label
+    Maker (Tags), else the system's own built-in one."""
+    recipes = load_recipes()
+    for wanted in (picked, str(dataset_settings.get(AUDIT_SETTING[system]) or ""), AUDIT_DEFAULTS[system]):
+        for recipe in recipes:
+            if wanted and recipe["id"] == wanted and recipe["step"] == "audit":
+                return recipe
+    raise RecipeError("The audit prompt is gone.")
+
+
 def make_default(recipe_id: str) -> dict[str, Any]:
     """Make a recipe the default for its kind, or the default tag check."""
     recipe = get_recipe(recipe_id)
+    if recipe["step"] == "audit":
+        raise RecipeError("An audit prompt is picked for each dataset in Label Maker (Tags); there is no default to set.")
     key = "tags" if recipe["step"] == "tags" else recipe["kind"]
     if not key:
         raise RecipeError(f"\"{recipe['name']}\" is for any kind of dataset. Pick Style, Character or Concept for it first, then make it a default.")
