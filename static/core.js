@@ -257,9 +257,10 @@ function viewImage(id, rel, actions = [], hint = null) {
 // The Hint box: one line telling the model what is in this image. It is sent to the model as fact
 // whenever the image is captioned, and saved the moment you click away.
 function hintBox(id, value, onsave, attrs = {}) {
-    const status = h('span', { class: 'plain' }, 'one line telling the model what is in this image');
+    const status = h('span', { class: 'plain' }, 'telling the model what is in this image');
     const area = keepSaved(h('textarea', {
-        rows: 2, value: value || '', placeholder: 'An elf girl sits on a tree stump and plays an ocarina.',
+        rows: 4, value: value || '', spellcheck: 'true', 'aria-label': 'Hint for this image',
+        placeholder: 'An elf girl sits on a tree stump and plays an ocarina.',
     }), (text) => act(null, async () => {
         const saved = (await api(`/api/image/${id}/note`, 'PUT', { text })).note;
         status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';

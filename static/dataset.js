@@ -5,7 +5,7 @@
     let filter = null;     // health check key, or null for everything
     let shown = 240;
     let order = localStorage.getItem('pantryOrder') || 'az';
-    let size = ['small', 'medium', 'large', 'huge'].includes(localStorage.getItem('pantrySize')) ? localStorage.getItem('pantrySize') : 'small';
+    let size = ['small', 'medium', 'large', 'huge', 'xxl'].includes(localStorage.getItem('pantrySize')) ? localStorage.getItem('pantrySize') : 'small';
     let view = localStorage.getItem('pantryView') === 'grid' ? 'grid' : 'list';
 
     async function openFolder(path, button) {
@@ -142,7 +142,7 @@
         images.sort(sorters[order] || sorters.az);
         const controls = h('div', { class: 'row' },
             segmented([['list', 'List'], ['grid', 'Grid']], view, (value) => { view = value; localStorage.setItem('pantryView', view); render(); }, { label: 'View' }),
-            view === 'list' ? segmented([['small', 'S'], ['medium', 'M'], ['large', 'L'], ['huge', 'XL']], size, (value) => { size = value; localStorage.setItem('pantrySize', size); render(); }, { label: 'Picture size' }) : null,
+            view === 'list' ? segmented([['small', 'S'], ['medium', 'M'], ['large', 'L'], ['huge', 'XL'], ['xxl', 'XXL']], size, (value) => { size = value; localStorage.setItem('pantrySize', size); render(); }, { label: 'Picture size' }) : null,
             h('select', { class: 'pantry-order', 'aria-label': 'Order', onchange: (e) => { order = e.target.value; localStorage.setItem('pantryOrder', order); render(); } },
                 [['az', 'File name, A to Z'], ['za', 'File name, Z to A'], ['todo', 'Not captioned first'], ['problems', 'Most freshness notes first']]
                     .map(([value, label]) => h('option', { value, selected: order === value }, label))));
@@ -167,7 +167,7 @@
                     },
                 }, '★');
                 const open = () => { if (!unreadable) viewImage(image.id, image.rel, image.has_caption ? [['Open in the Sorting Table', () => App.tabs.review.open(image.id)]] : [], { value: image.note, onsave: (saved) => { image.note = saved; render(); } }); };
-                const roomy = view === 'list' && (size === 'large' || size === 'huge');     // these need a sharper picture than the small thumbnail
+                const roomy = view === 'list' && ['large', 'huge', 'xxl'].includes(size);     // these need a sharper picture than the small thumbnail
                 const picture = unreadable ? h('div', { class: 'img pantry-unreadable' }, 'cannot be read') : h('img', { src: thumbUrl(image.id, roomy ? 'preview' : 'thumb'), loading: 'lazy', alt: image.rel });
                 // One badge per kind of problem: an image that is a near duplicate of four others shows it once.
                 const kinds = [...new Map(image.health.map((b) => [b.check, { check: b.check, detail: image.health.filter((x) => x.check === b.check).map((x) => x.detail).filter(Boolean).join('; ') }])).values()];
@@ -190,12 +190,16 @@
                 const captioned = image.has_caption ? chip('ok', 'caption', { title: 'Has a caption file' }) : null;
                 if (view === 'list') {
                     // One row per image with its hint line: fill in only the ones the model needs help with.
+                    // A textarea, like every other box for prose, so spell-check extensions such as LanguageTool work in it.
                     const saved = h('span', { class: 't-meta pantry-saved' });
-                    const hint = h('input', {
-                        type: 'text', value: image.note || '', disabled: unreadable, placeholder: 'Hint (optional): one line telling the model what is in this image',
+                    const hint = keepSaved(h('textarea', {
+                        rows: 4, value: image.note || '', disabled: unreadable, spellcheck: 'true', class: 'pantry-hint',
+                        placeholder: 'Hint (optional): tell the model what is in this image',
                         'aria-label': `Hint for ${image.rel}`,
-                        onchange: () => act(null, async () => { image.note = (await api(`/api/image/${image.id}/note`, 'PUT', { text: hint.value })).note; hint.value = image.note; saved.textContent = image.note ? 'saved' : 'cleared'; }),
-                    });
+                    }), (text) => act(null, async () => {
+                        image.note = (await api(`/api/image/${image.id}/note`, 'PUT', { text })).note;
+                        saved.textContent = image.note ? 'saved' : 'cleared';
+                    }));
                     return h('div', { class: 'pantry-row' },
                         h('div', { class: 'thumb', title: 'Click to see the image at full size', onclick: open }, picture, unreadable ? null : pin),
                         h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges)),
