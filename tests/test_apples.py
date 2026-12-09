@@ -175,3 +175,31 @@ async def test_a_caption_test_can_be_checked_and_a_bad_reply_marks_the_caption(s
         apples.plan(project, {"methods": ["code"], "source": "999"}, settings)
     # The cross-checks alone need no model at all.
     assert apples.plan(project, {"methods": ["code"], "source": "files"}, {**settings, "model": ""})["critic_model"] == ""
+
+
+def test_the_fixes_from_the_first_critic_runs():
+    # A cowboy shot ends around mid-thigh: a caption that names mid-calf or mid-shin is flagged, wherever it says so
+    # and whatever it calls the shot.
+    for caption in ("A girl stands. She smiles. Filler here. Her body cuts off at mid-calf.", "A cowboy shot of a girl, which cuts off at mid-calf.",
+                    "A girl. She smiles. Filler. She is cut off at mid-shin."):
+        assert kinds(caption, ["1girl", "cowboy shot"]) == [("high", "framing")], caption
+    assert kinds("A girl. She smiles. Filler. She is cut off at mid-thigh.", ["1girl", "cowboy shot"]) == []
+    # Stockings name the pantyhose and a bow names the ribbon, so neither is "left out".
+    said = "She wears black and white striped thigh-high stockings and a black bow."
+    assert kinds(said, ["1girl"], sure=["pantyhose", "striped pantyhose", "ribbon"]) == []
+    assert kinds("She wears a hat.", ["1girl"], sure=["striped pantyhose", "ribbon"]) == [("low", "left out")]
+    assert kinds("A red ribbon in her hair and a black bow at her collar.", ["1girl", "red ribbon"]) == []      # two things, for color
+    # A gaze the caption denies is not a gaze it states.
+    assert kinds("She is looking forward rather than at the viewer.", ["1girl", "solo", "looking ahead"]) == []
+    assert kinds("Her eyes are directed forward, not toward the viewer.", ["1girl", "solo", "looking ahead"]) == []
+    assert kinds("She is not looking away.", ["1girl", "solo", "looking at viewer"]) == []
+    assert kinds("She looks at the viewer.", ["1girl", "solo", "looking ahead"]) == [("high", "gaze")]
+    # The critic's quote matches whichever quotation marks it used.
+    caption = 'The monitor bezel shows "TOS" and a sign reads “Open”.'
+    for quote in ("the monitor bezel shows 'TOS'", 'bezel shows "TOS"', "a sign reads ‘Open’"):
+        flags, _ = apples.read_reply('{"ok": false, "issues": [{"category": "text", "severity": "high", "quote": %s, "problem": "x"}]}' % __import__("json").dumps(quote), caption)
+        assert flags[0]["loose"] is False and flags[0]["severity"] == "high", quote
+    # Two more style words.
+    from candycaption.wordlists import DEFAULT_WORDLISTS
+    ban = next(j for j in DEFAULT_WORDLISTS["leave_out"] if j["id"] == "style")["phrases"]
+    assert [f["found"]["banned"] for f in checks.check("Drawn on plain paper and rendered with soft colors.", ban)] == [["plain paper", "rendered with"]]

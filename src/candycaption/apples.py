@@ -16,6 +16,7 @@ goes round twice. Whether a flag is right is for the owner, or the owner's scori
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Awaitable, Callable
 
@@ -149,7 +150,9 @@ def critic_messages(recipe: dict[str, Any], image_url: str, caption: str, tags: 
 
 
 def _plain(text: str) -> str:
-    return " ".join(text.lower().replace("“", '"').replace("”", '"').replace("’", "'").split()).strip(" \"'.,")
+    """Text for comparing a quote with the caption: one case, single spaces, and every kind of quotation mark as
+    one character. A critic often turns the caption's "TOS" into 'TOS' inside its JSON."""
+    return " ".join(re.sub("[\"'“”‘’`«»]", "'", text.lower()).split()).strip(" '.,")
 
 
 def read_reply(reply: str, caption: str) -> tuple[list[dict[str, Any]] | None, bool | None]:

@@ -43,7 +43,7 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
          "tag_groups": ["style"],
          "phrases": ["cel shading", "cel-shaded", "line work", "linework", "lineart", "shading",
                      "brushstroke", "brushstrokes", "brush stroke", "brush strokes", "paint splatter", "paint splatters",
-                     "ink splatter", "ink splatters", "art style", "hatching", "cross-hatching", "crosshatching"]},
+                     "ink splatter", "ink splatters", "plain paper", "rendered with", "art style", "hatching", "cross-hatching", "crosshatching"]},
         {"id": "camera", "name": "Camera and lighting terms", "on": [],
          "why": "for sets of flat illustrations, where these are almost always made up",
          "tags": ["depth of field", "blurry background", "blurry foreground", "bokeh", "lens flare", "chromatic aberration",

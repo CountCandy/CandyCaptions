@@ -19,7 +19,7 @@
     const SYSTEMS = [['classic', 'Classic', 'the tag file as it is now, then the tag check'],
         ['hybrid-b', 'Hybrid B', 'three taggers vote; weak lone tags are dropped by code; the model audits the rest, picks one where tags cannot all be true, and picks the viewpoint, framing and gaze from menus']];
     // Bad Apples (the caption check): which methods run, on which captions, and which results are shown.
-    const applePicked = { methods: new Set(['code', 'critic', 'both']), source: 'files', sourceArm: '', recipe: 'critic', thinking: true, show: 'all' };
+    const applePicked = { methods: new Set(['both']), source: 'files', sourceArm: '', recipe: 'critic', thinking: true, show: 'all' };
     let what = ['caption', 'tags', 'tagging', 'levels', 'apples'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
@@ -345,7 +345,7 @@
             nothing ? notice('warn', 'None of these images has a caption file yet.', 'Write captions in Candy Factory (Run) first, or pick a caption test above.') : null,
             field('Methods', h('div', { class: 'stack' }, APPLE_METHODS.map(([id, name, about]) => choice('checkbox', name, { checked: applePicked.methods.has(id), disabled: busy, help: about,
                 onchange: (e) => { if (e.target.checked) applePicked.methods.add(id); else applePicked.methods.delete(id); renderLeft(); } }))),
-                { help: 'Tick one to see what it finds alone, or several to see them side by side on the same captions.' }),
+                { help: 'A + B is the one to use: in the owner\'s tests it flagged only captions with real mistakes and ran faster than B alone. Tick the others to see them side by side on the same captions.' }),
             asks ? field('Critic prompt', h('select', { disabled: busy, onchange: (e) => { applePicked.recipe = e.target.value; } },
                 prompts.map((r) => h('option', { value: r.id, selected: r.id === applePicked.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`))),
                 { help: 'Edit it, or make a copy, in Recipe Box (Prompts).' }) : null,

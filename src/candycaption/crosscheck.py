@@ -77,8 +77,13 @@ THINGS: dict[str, tuple[str, ...]] = {
     "earrings": ("earring",), "bracelet": ("bracelet", "bangle"), "mask": ("mask",), "headphones": ("headphones", "headset"),
     "bottle": ("bottle",), "guitar": ("guitar",), "gun": ("gun", "pistol", "rifle", "handgun"), "cat": ("cat", "kitten"),
     "dog": ("dog", "puppy"), "bird": ("bird",), "hair ornament": ("hair ornament", "hairpin", "hair clip", "hairclip", "barrette", "ornament", "clip"),
-    "animal ears": ("ears",), "hair ribbon": ("ribbon",), "hair bow": ("bow",), "belt": ("belt",), "collar": ("collar",),
+    "animal ears": ("ears",), "belt": ("belt",), "collar": ("collar",),
     "pillow": ("pillow", "cushion"), "couch": ("couch", "sofa"), "cake": ("cake",), "balloon": ("balloon",),
+    # For "left out" only: a caption that says "stockings" has named the pantyhose, and a "bow" the ribbon. The
+    # color check above keeps them apart, since a red ribbon and a black bow can be two things.
+    "pantyhose": ("pantyhose", "tights", "hosiery", "stocking", "thigh-high", "thigh high", "thighhigh"),
+    "thighhighs": ("thighhigh", "thigh-high", "thigh high", "stocking", "pantyhose", "tights"),
+    "ribbon": ("ribbon", "bow"), "hair ribbon": ("ribbon", "bow"), "bow": ("bow", "ribbon"), "hair bow": ("bow", "ribbon"),
     "microphone": ("microphone", "mic"), "camera": ("camera",), "bicycle": ("bicycle", "bike"), "lantern": ("lantern",),
     "fan": ("fan",), "staff": ("staff",), "shield": ("shield",), "crown": ("crown", "tiara"), "tiara": ("tiara", "crown"),
 }
@@ -149,30 +154,39 @@ def feature_colors(text: str, noun: str) -> list[tuple[str, list[str]]]:
     return out
 
 
+_NOT = re.compile(r"(?:\bnot|n't|\bnever|\brather than|\binstead of|\baway from|\bwithout|\bneither|\bnor)\s+(?:\w+\s+){0,2}$", re.I)
+
+
+def _gaze(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """The first place the text states this gaze. One that is denied does not count: "rather than at the viewer",
+    "not looking away"."""
+    return next((m for m in pattern.finditer(text) if not _NOT.search(text[:m.start()])), None)
+
+
 def gaze_of(text: str) -> set[str]:
-    return ({"viewer"} if _VIEWER.search(text) else set()) | ({"away"} if _AWAY.search(text) else set())
+    return ({"viewer"} if _gaze(_VIEWER, text) else set()) | ({"away"} if _gaze(_AWAY, text) else set())
 
 
-def cut_of(text: str, gate: bool = True) -> list[tuple[str, tuple[float, float]]]:
-    """Where the text says the body is cut off: [(the words, (highest, lowest) rung of the ladder)]. With `gate`,
-    only sentences about the framing count: the first two, or one that speaks of the image, frame or shot."""
-    out: list[tuple[str, tuple[float, float]]] = []
+def cut_of(text: str, gate: bool = True) -> list[tuple[str, tuple[float, float], bool]]:
+    """Where the text says the body is cut off: [(the words, (highest, lowest) rung of the ladder, stated)].
+    `stated` is true for a place the text names ("cuts off at mid-calf") and false for the name of a shot
+    ("a full-body view"). With `gate`, a shot's name counts only in a sentence about the framing: the first two,
+    or one that speaks of the image, frame or shot. A stated cut counts wherever it is written."""
+    out: list[tuple[str, tuple[float, float], bool]] = []
     for number, sentence in enumerate(sentences(text)):
         plain = unquoted(sentence)
         framing = number < 2 or bool(_VIEW.search(plain))
-        if gate and not framing:
-            continue
-        for pattern, span in SHOTS:
+        for pattern, span in SHOTS if framing or not gate else ():
             if (m := re.search(pattern, plain, re.I)):
-                out.append((m.group(0), span))
+                out.append((m.group(0), span, False))
         if not _CUE.search(plain):
             continue
         for m in re.finditer(rf"\bfrom the ((?:upper |lower |mid[- ]?)?(?:{_PART}))(?:s|es)? up\b", plain, re.I):
-            out.append((m.group(0), _rung(m.group(1))))
+            out.append((m.group(0), _rung(m.group(1)), True))
         for m in _CUT.finditer(plain):
             if re.search(r"\bcropped (?:top|jacket|shirt|sweater|hoodie|pants|jeans|vest|tee|t-shirt)\b", plain, re.I):
                 continue
-            out.append((m.group(0), _rung(m.group(1))))
+            out.append((m.group(0), _rung(m.group(1)), True))
     return out
 
 
@@ -223,18 +237,21 @@ def run(caption: str, tags: list[str], sheet: str = "", sure: list[str] | None =
         said = gaze_of(text)
         if len(tagged) == 1 and len(said) == 1 and tagged != said:
             tag = "looking at viewer" if tagged == {"viewer"} else next(t for t in tags if t in AWAY_TAGS)
-            found = (_AWAY if said == {"away"} else _VIEWER).search(text)
+            found = _gaze(_AWAY if said == {"away"} else _VIEWER, text)
             flag("gaze", tag, found.group(0), f"The tags say \"{tag}\"; the caption says \"{found.group(0)}\".", gaze_of(subject) == said)
 
     # Framing.
     framing = [t for t in tags if t in FRAMING]
     if len(framing) == 1:
         low, high = FRAMING[framing[0]]
+        # A place the caption names outweighs the name it gives the shot: "a cowboy shot that cuts off at mid-calf"
+        # is flagged for the mid-calf. With no place named, every shot name has to be off.
         said = cut_of(caption or "")
-        off = [(words, span) for words, span in said if span[1] < low or span[0] > high]
-        if off and len(off) == len(said):
+        stated = [cut for cut in said if cut[2]] or said
+        off = [(words, span) for words, span, _ in stated if span[1] < low or span[0] > high]
+        if off and (len(off) == len(stated) or any(cut[2] for cut in said)):
             sheet_cuts = cut_of(_sheet_line(sheet, "FRAMING"), gate=False)
-            echoed = bool(sheet_cuts) and all(span[1] < low or span[0] > high for _, span in sheet_cuts)
+            echoed = bool(sheet_cuts) and any(span[1] < low or span[0] > high for _, span, _ in sheet_cuts)
             flag("framing", framing[0], off[0][0], f"The tags say \"{framing[0]}\"; the caption says \"{off[0][0]}\".", echoed)
 
     # Clothing color.
