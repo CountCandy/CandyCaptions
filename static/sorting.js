@@ -48,7 +48,7 @@
             h('div', { class: 'stack', style: 'margin:12px 0' },
                 Object.entries(FILTERS).map(([key, [label]]) => choice('radio', `${label} (${n(key)})`, {
                     name: 'sortingShow', value: key, checked: showing === key,
-                    help: { look: 'Flagged, failed, cut off or out of date, and not marked as looked at.', flagged: 'A sentence with a banned word, a hedge, or a body part\'s own left or right.',
+                    help: { look: 'Flagged, failed, cut off or out of date, and not marked as looked at.', flagged: 'A sentence with a banned word, a hedge, a body part\'s own left or right, or a slip in form (a raw tag, a rating code, a line break, a double space).',
                         nohint: 'The model had no hint for these. In the hand tests they did worse.' }[key] || null,
                     onchange: () => { showing = key; localStorage.setItem('sortingShow', key); drawList(); } }))),
             field('Order', segmented([['look', 'Worth a look first'], ['name', 'By name']], order, (value) => act(null, async () => {
@@ -56,7 +56,7 @@
             }), { label: 'Order' })),
             field('Find', h('input', { type: 'search', value: query, placeholder: 'a file name or words in a caption', 'aria-label': 'Find captions',
                 oninput: debounce((e) => { query = same(e.target.value.trim()); drawList(); }, 150) })),
-            h('p', { class: 't-help', style: 'margin-top:12px' }, `${plural(c.looked, 'caption')} marked as looked at. Code checks: banned words (this dataset's Leave-Out Jars${page.banned.length ? '' : ', none ticked'}), hedges, and a body part's own left or right. They only flag.`),
+            h('p', { class: 't-help', style: 'margin-top:12px' }, `${plural(c.looked, 'caption')} marked as looked at. Code checks: banned words (this dataset's Leave-Out Jars${page.banned.length ? '' : ', none ticked'}), hedges, a body part's own left or right, and slips in form (a raw tag, a rating code, a line break, a double space). They only flag.`),
             h('p', { class: 't-help', style: 'margin-top:8px' }, h('b', null, 'Sweet Talk'), ' (the review chat): tell the model what is wrong with one caption, and it answers with the caption changed only there. Nothing is saved until you use it.'));
     }
 

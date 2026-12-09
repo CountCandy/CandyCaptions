@@ -117,7 +117,7 @@ const App = {
 
 // A caption with each sentence the code checks flagged marked, and what tripped it on hover. The checks only
 // flag: the caption is shown exactly as the model wrote it.
-const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right' };
+const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right', format: 'format' };
 function markFlags(caption, flags) {
     const out = [];
     let at = 0;

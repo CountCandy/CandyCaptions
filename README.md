@@ -173,6 +173,13 @@ Added after round 3 (each can be switched off in the hybrid card, to test with a
   because "not wings" mentions wings.
 - The audit prompt is a recipe. Pick it per system in Label Maker, edit or duplicate it in Recipe Box.
 
+- **Parent and child tags.** After the audit, code drops a general tag that a kept, more specific tag covers:
+  "apron" under "maid apron", "grey vest" and "sweater vest" under "grey sweater vest". A tag that says what is
+  done with a thing ("holding wand") never drops the thing. Pairs with different words, such as
+  "sweater vest -> sweater" or "fox ears -> animal ears", come from a list you can edit in the hybrid card.
+  Each dropped tag is shown with the removed ones and one click puts it back.
+- Artists and ratings are not kept. The "Ratings" Leave-Out Jar also keeps rating tags out for Classic.
+
 Your hints and the dataset hint are sent as true, the trigger word is never sent, and the "never write" lists
 apply. The result lands in the same review as Classic: click tags, write tag
 notes, save to the tag files. Hover over a tag to see why it is where it is and what each tagger gave it. Nothing
@@ -191,6 +198,27 @@ ConvNeXtV2 asks for a free Hugging Face login first: open
 access token (Settings, Access Tokens, type Read), and paste it into Candy Shop, Advanced, "Hugging Face
 token". Its weights are GPL-3.0; the app downloads them and does not include them. PixAI's tagger runs its own
 loading code from its Hugging Face page, which is how its makers publish it.
+
+### Two-step captions
+
+Since 9 December the default caption recipes ("Style, two-step" and the same for Character and Concept) send
+two requests for each image, each as a batch over the whole folder:
+
+1. **The fact sheet.** The model sees the image, the dataset hint and the image's hint, and no tags. It fills
+   in nine labeled lines: color mode, style and medium, framing and crop, subject, clothing, pose and hands,
+   background and props, text, and drawn effects.
+2. **The caption.** The model gets the fact sheet, the reviewed tags and the hints, and no image, and writes
+   the caption. Your hints win over the fact sheet, and the fact sheet wins over the tags; the tags supply
+   names and exact terms.
+
+The fact sheet is kept for each image and shown under its caption in Candy Factory. It is made again only when
+the image, its hint, the dataset hint or the fact sheet prompt changes; a changed tag or caption prompt reuses
+it. The one-request recipes ("Style", "Character", "Concept", "Writing prompt v2") are still in Recipe Box, and
+Taste Test can run both kinds side by side. Any recipe becomes two-step when its "Fact sheet prompt" is filled
+in, and one request again when that box is emptied.
+
+The code checks also flag slips in form: a raw tag with an underscore, a rating code, a line break or a literal
+"\n", and a double space. The word "signature" is not flagged when the image's hint speaks of one.
 
 ### Hints and the dataset hint
 

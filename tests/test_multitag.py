@@ -93,12 +93,14 @@ def test_version_a_keeps_what_is_agreed_and_audits_the_rest():
     assert pool["conflicts"] == {"eye color": ["blue eyes", "green eyes"]}       # version A asks the model to pick too
     assert got["upper body"] == "framing"                                        # waits for the framing menu
     # The never list takes a tag out before the vote, and says so.
-    assert "watermark" not in got and pool["filtered"][0]["tag"] == "watermark" and pool["filtered"][0]["votes"]["pixai"] == 0.9
+    assert "watermark" not in got and pool["filtered"][-1]["tag"] == "watermark" and pool["filtered"][-1]["votes"]["pixai"] == 0.9
     assert got["senko (sewayaki kitsune no senko-san)"] == "meta" and pool["route"]["senko (sewayaki kitsune no senko-san)"] == "name sure"
-    assert got["artist name"] == "meta" and got["sensitive"] == "meta" and "general" not in got      # only the surest rating
-    # Metadata the owner unticks is left out, and listed as taken out by that rule.
-    off = multitag.sort_pool(RED, "hybrid-b", {**CFG, "keep_meta": ["character"]})
-    assert "artist name" not in status_of(off) and any(f["tag"] == "artist name" for f in off["filtered"])
+    # Artists and the rating are no longer kept (9 December): they are listed as taken out by that rule.
+    assert "artist name" not in got and "sensitive" not in got and "general" not in got
+    assert {"artist name", "sensitive"} <= {f["tag"] for f in pool["filtered"]}
+    # Ticked again, they are kept without a vote, and only the surest rating.
+    on = status_of(multitag.sort_pool(RED, "hybrid-b", {**CFG, "keep_meta": ["character", "style", "rating"]}))
+    assert on["artist name"] == "meta" and on["sensitive"] == "meta" and "general" not in on
 
 
 def test_a_hint_never_keeps_or_drops_a_tag_by_itself():
@@ -422,7 +424,7 @@ def test_hybrid_a_is_retired_but_what_it_made_still_opens(folder):
 
     assert list(multitag.SYSTEMS) == ["hybrid-b"] and DEFAULT_DATASET["tag_system"] == "hybrid-b"       # the default for a new dataset
     assert not any(key.startswith("a.") for key in CFG)
-    assert [r["id"] for r in recipes.load_recipes() if r["step"] == "audit"] == ["audit-b"]
+    assert [r["id"] for r in recipes.load_recipes() if r["step"] == "audit"] == ["audit-b", "audit-b2"]
     # A review Hybrid A made still shows, under its old name; the next Hybrid B run takes the image again.
     project = open_project(folder)
     red = project.store.image_by_rel("red.png")

@@ -18,12 +18,12 @@ import time
 from typing import Any, Callable
 
 from .backends import effective_caps, profile
-from .capstep import DEFAULT_LIMIT, build_request, write_caption
+from .capstep import DEFAULT_LIMIT, build_request, build_sheet_request, write_caption
 from .client import ModelClient, ModelServerError, redact
 from .config import load_settings, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
-from .recipes import RecipeError, get_recipe, ready, split_tags, user_text
+from .recipes import SHEET_KEYS, RecipeError, get_recipe, ready, sheet_text, split_tags, two_step, user_text
 from . import checks, multitag, tagcheck, tagsystems, tagtests
 from .store import natural_key
 
@@ -329,7 +329,8 @@ class TrialJob:
                 self.in_flight.pop(order, None)
             finished[order] = {"image_id": image_id, "rel": image["rel"], "arm": arm["id"], "seed": seed,
                                "hints": with_hints, "tags": ", ".join(split_tags(tags)), "tags_from": tags_from, "note": note.strip(),
-                               "message": user_text(arm, tags, note, config.get("facts") or ""), **result}
+                               "message": user_text(arm, tags, note, config.get("facts") or "", ((result.get("sheet") or {}).get("text") or "")),
+                               **result}
             self.done += 1
             self.failed += 1 if result["error"] else 0
             store.update_trial(self.trial_id, results=keep())
@@ -393,6 +394,12 @@ async def preview(project: Project, app_settings: dict[str, Any], image: dict[st
         url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]),
                                       project.store.settings().get("background", "#ffffff"))
         facts = tagcheck.known_facts(project)
+        if two_step(recipe):
+            # Two requests: the fact sheet (shown here: the image and the hints, no tags), then the caption from it.
+            _, body = build_sheet_request(client, app_settings.get("model") or "", recipe, url, note, seed, settings=settings, facts=facts)
+            return {"endpoint": "/v1/chat/completions", "body": redact(body), "two_step": True,
+                    "message": sheet_text(recipe, note, facts), "then": user_text(recipe, tags, note, facts),
+                    "thinking_control": client.caps.get("thinking_control")}
         _, body = build_request(client, app_settings.get("model") or "", recipe, url, tags, note, seed, settings=settings, facts=facts)
         return {"endpoint": "/v1/chat/completions", "body": redact(body), "message": user_text(recipe, tags, note, facts),
                 "thinking_control": client.caps.get("thinking_control")}
@@ -411,8 +418,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
         return tagsystems.detail(trial)
     if config.get("kind") == "tags":
         return tagtests.detail(trial, arm_differences(config["arms"]))
-    arms = [{"id": arm["id"], "name": arm["name"], "thinking": bool((arm.get("thinking") or {}).get("caption"))}
-            for arm in config["arms"]]
+    arms = [{"id": arm["id"], "name": arm["name"], "thinking": bool((arm.get("thinking") or {}).get("caption")),
+             "two_step": two_step(arm)} for arm in config["arms"]]
     by_image: dict[int, dict[str, Any]] = {}
     for result in trial["results"]:
         block = by_image.setdefault(result["image_id"], {"image_id": result["image_id"], "rel": result["rel"],
@@ -424,7 +431,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
         block["cells"].setdefault(key, []).append({k: result[k] for k in (
             "seed", "caption", "words", "seconds", "thought", "thinking", "error", "shown") if k in result} | {
             "partial": result.get("partial", ""), "request": result.get("request"), "message": result.get("message", ""),
-            "flags": checks.check(result.get("caption") or "", banned)})
+            "sheet": {k: (result.get("sheet") or {}).get(k) for k in ("text", "seconds", "thinking", "error", "request")} if result.get("sheet") else None,
+            "flags": checks.check(result.get("caption") or "", banned, result.get("note") or "")})
         cell = block["cells"][key][-1]
         cell["flag_line"] = checks.summary(cell["flags"]) if cell["flags"] else ""
     same_text = 0
@@ -448,7 +456,7 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
                 "words_low": min((r["words"] for r in mine), default=0), "words_high": max((r["words"] for r in mine), default=0),
                 "seconds": round(sum(r["seconds"] for r in asked) / len(asked), 1) if asked else 0,
                 "thought": sum(1 for r in asked if r["thought"]),
-                "flagged": sum(1 for r in mine if checks.check(r["caption"], banned)),
+                "flagged": sum(1 for r in mine if checks.check(r["caption"], banned, r.get("note") or "")),
             })
     return {"kind": "caption", "id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
             "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"], "arms": arms,
@@ -470,21 +478,24 @@ def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[
         "test": trial["label"], "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(trial["created"])),
         "state": trial["state"], "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"],
         "settings_not_sent_to_this_server": config.get("not_sent") or [],
-        "note": "Each result is one request: one image, one recipe (arm), one seed. \"shown\" says what the model was "
-                "given besides the image. Nothing was scored by the app.",
+        "note": "Each result is one image, one recipe (arm), one seed. A one-request recipe sends the image with the tags "
+                "and hints. A two-step recipe sends two requests: \"fact_sheet\" is what the model wrote from the image and "
+                "the hints alone (no tags), and the caption was then written from that fact sheet, the tags and the hints, "
+                "with no image. \"shown\" says what the caption request was given. Nothing was scored by the app.",
         # Tests run before the model settings moved to Candy Shop (Connect) kept them with each arm instead.
         "model_settings": config.get("model_settings"),
         "dataset_hint": config.get("facts") or "",
         "one_change_warnings": arm_differences(config["arms"]),
-        "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line", "thinking",
-                                           "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
+        "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line", *SHEET_KEYS,
+                                           "thinking", "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
         "tags_from": config.get("tags", "files"),
         "code_checks": {"what": "Flags only; no caption was changed. Banned words (the dataset's Leave-Out Jars), hedges, "
                                 "and a body part's own left or right. Text in quotation marks is skipped.",
                         "banned_words": list(banned or [])},
         "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "tags", "tags_from", "note", "message", "caption", "words",
                                             "seconds", "thought", "thinking", "error", "shown", "request")}
-                    | {"flags": checks.check(r.get("caption") or "", banned)}
+                    | ({"fact_sheet": {k: r["sheet"].get(k) for k in ("text", "seconds", "thinking", "error", "request")}} if r.get("sheet") else {})
+                    | {"flags": checks.check(r.get("caption") or "", banned, r.get("note") or "")}
                     for r in trial["results"]],
     }
 
@@ -515,7 +526,9 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
              *([f"- Not sent to this model server, so the server's own value applied: "
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
              *([f"- Model settings (Candy Shop): {settings_line(config['model_settings'])}"] if config.get("model_settings") else []),
-             "- Each caption below is one request with one image. Nothing here was scored by the app.",
+             "- A one-request recipe writes each caption with the image in front of the model. A two-step recipe first has the "
+             "model fill in a fact sheet from the image and the hints alone (no tags), then write the caption from the fact sheet, "
+             "the tags and the hints, with no image; its fact sheet is shown under each caption. Nothing here was scored by the app.",
              "- Code checks (flags only, no caption was changed): banned words, hedges, and a body part's own left or right. "
              "Text in quotation marks is skipped.",
              f"- Banned words checked: {', '.join(banned) if banned else '(none)'}", "",
@@ -525,10 +538,13 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
                   f"- Thinking: {'on' if (arm.get('thinking') or {}).get('caption') else 'off'}",
                   *([f"- Settings: {settings_line({**(arm.get('sampling') or {}), 'max_tokens': arm.get('max_tokens')})}"]
                     if "sampling" in arm else []),
+                  *(["- Two-step: yes. Step 1 (fact sheet) thinking: " + ("on" if (arm.get("thinking") or {}).get("sheet") else "off"),
+                     f"- Step 1 request: {arm.get('sheet_request')}", f"- Fact sheet line in step 2: {arm.get('sheet_line')}"] if two_step(arm) else []),
                   f"- Request: {arm['request']}",
                   f"- Tags line: {arm.get('tags_line') or '(tags are not sent)'}",
                   f"- Dataset hint line: {arm.get('facts_line') or '(the dataset hint is not sent)'}",
                   f"- Hint line: {arm.get('note_line') or '(hints are not sent)'}", "",
+                  *(["Fact sheet prompt (step 1):", "", "```text", arm["sheet_system"], "```", ""] if two_step(arm) else []),
                   "System prompt:", "", "```text", arm.get("system") or "(none)", "```", ""]
     lines += ["## The captions", ""]
     blocks: dict[str, list[dict[str, Any]]] = {}
@@ -548,7 +564,10 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
             if r["caption"] and r["error"]:
                 body += f"\n\n(Warning: {r['error']})"
             lines += [head, "", body, ""]
-            flags = checks.check(r["caption"] or "", banned)
+            if r.get("sheet"):
+                lines += [f"<details><summary>Fact sheet (step 1, {r['sheet'].get('seconds')} s)</summary>", "", "```text",
+                          r["sheet"].get("text") or f"(failed: {r['sheet'].get('error')})", "```", "", "</details>", ""]
+            flags = checks.check(r["caption"] or "", banned, r.get("note") or "")
             if flags:
                 lines += [f"Code checks: {checks.summary(flags)}", *[f"- \"{f['sentence']}\"" for f in flags], ""]
     return "\n".join(lines).rstrip() + "\n"

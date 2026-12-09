@@ -176,7 +176,26 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
 
-        if "write the caption for this image" in lower or "please describe this image in full detail" in lower:
+        if "fill in the fact sheet for this image" in lower:
+            # Step 1 of a two-step caption recipe: a fact sheet that shows what the request held. It must hold an
+            # image and no tags. "mock_sheet_error" in a hint fails it; "mock_bw" makes the image black and white.
+            if "mock_sheet_error" in lower:
+                return 500, "mock server error", {}
+            hint = re.search(r"^Note from the owner: (.*)$", text, re.M)
+            facts = re.search(r"^Facts about every image in this dataset, from the owner: (.*)$", text, re.M)
+            lines = [f"COLOR MODE: {'black and white' if 'mock_bw' in lower else 'full color'}",
+                     "STYLE AND MEDIUM: flat digital drawing",
+                     "FRAMING AND CROP: two squares, centered, nothing cut off",
+                     f"SUBJECT: two squares, seed {int(body.get('seed') or 0)}",
+                     "CLOTHING AND ACCESSORIES: none",
+                     "POSE, HANDS AND EXPRESSION: none",
+                     f"BACKGROUND AND PROPS: a flat background{'; the owner says: ' + hint.group(1).strip() if hint else ''}",
+                     f"TEXT: {'tags were sent' if re.search(r'^Tags: ', text, re.M) else 'none'}",
+                     f"EFFECTS: {'no image was sent' if not image else 'none'}{'; dataset: ' + facts.group(1).strip() if facts else ''}"]
+            return 200, "\n".join(lines), {}
+
+        if ("write the caption for this image" in lower or "please describe this image in full detail" in lower
+                or "write the caption from this fact sheet" in lower):
             # The new caption step: one paragraph, different for each seed, that shows what the request held.
             if "mock_loop" in lower:
                 return 200, "The same sentence comes around again. " * 60, {}
@@ -188,6 +207,11 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             words = ["quiet", "bright", "plain", "busy"]
             sentence = f"A {words[int(body.get('seed') or 0) % len(words)]} drawing of two squares on a flat background."
             sentence += f" The request listed {count} tags." if count else " The request listed no tags."
+            if "write the caption from this fact sheet" in lower:
+                # Step 2: no image, and the fact sheet in its place.
+                sheet = re.search(r"^SUBJECT: (.*)$", text, re.M)
+                sentence += f" Written from a fact sheet ({sheet.group(1).strip() if sheet else 'missing'})" \
+                            f"{', with an image' if image else ', with no image'}."
             if hint:
                 sentence += f" The owner's hint says: {hint.group(1).strip()}"
             if "mock_same" in lower:

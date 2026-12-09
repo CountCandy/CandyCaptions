@@ -1,5 +1,9 @@
 """Step 5 of the new design: the code checks. They only flag; a caption is never changed.
 
+Since 9 December there is a fourth, "format": a literal "\\n", more than one paragraph, a double space, a raw tag
+(an underscore, as in grey_sweater_vest) or a rating code. And the banned word "signature" is let through when the
+image's hint speaks of a signature, because the caption prompt allows it then.
+
 Three checks, as design doc 4 (section 7, step 5) sets them, cut down from `lint.py` on `safer-captions`:
 
 - banned words: the words the dataset's ticked Leave-Out Jars (leave-out presets) keep out of the descriptions;
@@ -27,7 +31,10 @@ KINDS = {
     "banned": "uses a word this dataset leaves out",
     "hedge": "hedges",
     "side": "uses a body part's own left or right",
+    "format": "is not clean prose",
 }
+_RAW_TAG = re.compile(r"(?<![\w/\\.])[a-z0-9]+(?:_[a-z0-9()]+)+(?![\w/])", re.I)
+_RATING = re.compile(r"\brating:\s?\w+", re.I)
 
 
 def unquoted(text: str) -> str:
@@ -61,17 +68,31 @@ def _phrase(word: str) -> re.Pattern[str]:
     return re.compile(r"(?<!\w)" + re.escape(" ".join(word.split())).replace(r"\ ", r"\s+") + r"(?!\w)", re.I)
 
 
-def check(caption: str, banned: list[str] | None = None) -> list[dict[str, Any]]:
+def check(caption: str, banned: list[str] | None = None, hint: str = "") -> list[dict[str, Any]]:
     """Every sentence that trips a check: {"sentence", "number" (from 0), "kinds", "found" ({kind: what tripped it})}.
-    An empty list means the caption passes. The caption itself is not touched."""
-    patterns = [(word.strip(), _phrase(word)) for word in banned or [] if word.strip()]
+    An empty list means the caption passes. The caption itself is not touched. `hint` is the image's hint: when it
+    speaks of a signature, the word "signature" is not flagged."""
+    signed = bool(re.search(r"\bsignature\b", hint or "", re.I))
+    patterns = [(word.strip(), _phrase(word)) for word in banned or []
+                if word.strip() and not (signed and word.strip().lower() == "signature")]
     out = []
+    paragraphs = len([part for part in re.split(r"\n\s*", (caption or "").strip()) if part.strip()]) > 1
     for number, sentence in enumerate(sentences(caption or "")):
         plain = unquoted(sentence)
+        form = []
+        if "\\n" in sentence:
+            form.append("a literal \\n")
+        if paragraphs and number == 0:
+            form.append("more than one paragraph")
+        if re.search(r"\S {2,}\S", sentence) or (number == 0 and re.search(r"[.!?\"”] {2,}\S", caption or "")):
+            form.append("a double space")
+        form += [f"a raw tag ({m.group(0)})" for m in _RAW_TAG.finditer(plain)]
+        form += [f"a rating ({m.group(0)})" for m in _RATING.finditer(plain)]
         found = {
             "banned": [word for word, pattern in patterns if pattern.search(plain)],
             "hedge": list(dict.fromkeys(m.group(0) for m in _HEDGE.finditer(plain))),
             "side": list(dict.fromkeys(m.group(0) for m in _SIDE.finditer(plain))),
+            "format": list(dict.fromkeys(form)),
         }
         found = {kind: words for kind, words in found.items() if words}
         if found:
@@ -79,7 +100,7 @@ def check(caption: str, banned: list[str] | None = None) -> list[dict[str, Any]]
     return out
 
 
-NAMES = {"banned": "banned words", "hedge": "hedges", "side": "left or right"}
+NAMES = {"banned": "banned words", "hedge": "hedges", "side": "left or right", "format": "format"}
 
 
 def summary(flags: list[dict[str, Any]]) -> str:

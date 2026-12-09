@@ -32,19 +32,26 @@ from .config import MODEL_DEFAULTS, load_json, save_json
 PROMPTS = Path(__file__).parent / "prompts"
 FILE = "recipes.json"
 
-STEPS = ("caption",)        # the model steps a caption recipe can switch thinking for
+STEPS = ("caption", "sheet")        # the model steps a caption recipe can switch thinking for
+# A two-step caption recipe (owner, 9 December): step 1 shows the model the image and the hints, no tags, and it
+# fills in a fact sheet (`sheet_system`, `sheet_request`); step 2 is given the fact sheet (`sheet_line`), the tags
+# and the hints, no image, and writes the caption (`system`, `request`). A recipe with no `sheet_system` is one
+# request with the image, as before.
+SHEET_KEYS = ("sheet_system", "sheet_request", "sheet_line")
+SHEET_LINE = "Fact sheet, from looking at the image:\n{sheet}"
+RECIPE_KEYS = ("id", "name", "kind", "system", "request", "tags_line", "facts_line", "note_line", *SHEET_KEYS, "thinking")
 KINDS = {"style": "Style", "character": "Character", "concept": "Concept", "": "Any kind"}
 SAMPLING_KEYS = ("temperature", "top_k", "top_p", "min_p", "repeat_penalty")
 # What recipes held before the model settings moved to Candy Shop (Connect), and the old "locked" mark (every recipe
 # can be edited now). Dropped when a recipe is read.
 MOVED_KEYS = ("sampling", "max_tokens", "max_tokens_thinking", "long_side", "locked")
 # What an edit to a built-in recipe keeps. Its name and id stay as they came.
-EDITABLE = ("kind", "system", "request", "tags_line", "facts_line", "note_line", "thinking")
+EDITABLE = ("kind", "system", "request", "tags_line", "facts_line", "note_line", "sheet_system", "sheet_request", "sheet_line", "thinking")
 # The line that carries the dataset's known facts (owner, 6 December). Recipes saved before it existed get it.
 FACTS_LINE = "Facts about every image in this dataset, from the owner: {facts}"
 # The Concept recipe's line for the owner to fill in, and the test that it was.
 CONCEPT_BLANK = "(write the concept here"
-BUILTIN_DEFAULTS = {"style": "style", "character": "character", "concept": "concept", "tags": "prompt-c"}
+BUILTIN_DEFAULTS = {"style": "style-2step", "character": "character-2step", "concept": "concept-2step", "tags": "prompt-c"}
 
 
 def _prompt(name: str) -> str:
@@ -56,6 +63,18 @@ def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str,
             "system": _prompt(prompt_file), "request": "Write the caption for this image.",
             "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE, "note_line": "Note from the owner: {note}",
             "thinking": {"caption": thinking}}
+
+
+def _two_step(recipe_id: str, name: str, kind: str, about: str, prompt_file: str) -> dict[str, Any]:
+    return {"id": recipe_id, "name": name, "step": "caption", "kind": kind, "builtin": True, "about": about,
+            "sheet_system": _prompt("sheet.txt"), "sheet_request": "Fill in the fact sheet for this image.", "sheet_line": SHEET_LINE,
+            "system": _prompt(prompt_file), "request": "Write the caption from this fact sheet.",
+            "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE, "note_line": "Note from the owner: {note}",
+            "thinking": {"caption": True, "sheet": True}}
+
+
+def two_step(recipe: dict[str, Any]) -> bool:
+    return bool((recipe.get("sheet_system") or "").strip())
 
 
 AUDIT_NOTE = ("The list of candidate tags, the conflict groups and the menus are added by the app; this recipe is the "
@@ -81,6 +100,20 @@ def builtin_recipes() -> list[dict[str, Any]]:
         _audit("audit-b", "Audit B", "audit_b.txt",
                "The audit Hybrid B starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
                "groups, and the viewpoint, framing and gaze menus (v4, after round 3)."),
+        _audit("audit-b2", "Audit B, strict on hidden things", "audit_b2.txt",
+               "Audit B with two more rules, to test against it: a tag for something out of frame, fully hidden or only "
+               "known from the character's lore is removed whatever its votes, and one garment keeps one noun."),
+        _two_step("style-2step", "Style, two-step", "style",
+                  "Two requests for a style LoRA. First the model sees the image and your hints, no tags, and fills in a fact "
+                  "sheet. Then, without the image, it writes the caption from the fact sheet, the tags and your hints, "
+                  "leaving out the style but keeping drawn effects. Not tested yet.", "style_2step.txt"),
+        _two_step("character-2step", "Character, two-step", "character",
+                  "Two requests for a character LoRA: a fact sheet from the image, then the caption from the fact sheet, the "
+                  "tags and your hints, leaving out the character's fixed traits and name. Not tested yet.", "character_2step.txt"),
+        _two_step("concept-2step", "Concept, two-step", "concept",
+                  "Two requests for a concept LoRA: a fact sheet from the image, then the caption from the fact sheet, the "
+                  "tags and your hints, leaving the concept out. Write your concept on the line near the top of the caption "
+                  "prompt first. Not tested yet.", "concept_2step.txt"),
         _caption("style", "Style", "style",
                  "Writing prompt v2 for a style LoRA: the style item is left out, and one rule "
                  "keeps the caption from naming the style, the medium or the rendering. Not tested yet.", "style.txt"),
@@ -131,7 +164,7 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
     out.setdefault("step", "caption")
     out.setdefault("kind", "")
     out.setdefault("facts_line", FACTS_LINE)
-    for key in ("name", "system", "request", "tags_line", "facts_line", "note_line"):
+    for key in ("name", "system", "request", "tags_line", "facts_line", "note_line", *SHEET_KEYS):
         if key in data:
             out[key] = str(data[key] or "").replace("\r\n", "\n").strip()
     if not out["name"]:
@@ -154,6 +187,15 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
             out["kind"] = kind
         if not out["request"]:
             raise RecipeError("The request cannot be empty. It is the message sent with the image.")
+        if two_step(out):
+            if not out.get("sheet_request"):
+                raise RecipeError("A two-step recipe needs the fact sheet's request: it is the message sent with the image in step 1.")
+            if "{sheet}" not in (out.get("sheet_line") or ""):
+                raise RecipeError("A two-step recipe needs the fact sheet line, with {sheet} where the fact sheet goes: it is how step 2 gets it.")
+            if not out.get("system"):
+                raise RecipeError("A two-step recipe needs its caption prompt: step 2 has no image, so the prompt must say to write from the fact sheet.")
+        else:
+            out["sheet_system"] = out["sheet_request"] = out["sheet_line"] = ""
     if out.get("tags_line") and "{tags}" not in out["tags_line"]:
         raise RecipeError("The tags line needs {tags} where the tag list goes. Leave the line empty to send no tags.")
     if out.get("facts_line") and "{facts}" not in out["facts_line"]:
@@ -326,10 +368,34 @@ def tidy(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str = "") -> str:
-    """The message that goes with the image: the request (a tag check has none), then the tags, the dataset's
-    known facts and the image's hint, each when there is one."""
+def sheet_text(recipe: dict[str, Any], note: str = "", facts: str = "") -> str:
+    """Step 1's message, sent after the image: the request, the dataset hint and the image's hint. Never the tags."""
+    parts = [recipe["sheet_request"]] if recipe.get("sheet_request") else []
+    if tidy(facts) and recipe.get("facts_line"):
+        parts.append(recipe["facts_line"].replace("{facts}", tidy(facts)))
+    if note.strip() and recipe.get("note_line"):
+        parts.append(recipe["note_line"].replace("{note}", " ".join(note.split())))
+    return "\n\n".join(parts)
+
+
+def sheet_messages(recipe: dict[str, Any], image_url: str, note: str = "", http_url: str | None = None,
+                   facts: str = "") -> list[dict[str, Any]]:
+    """Step 1 of a two-step recipe: the fact sheet prompt, then the image followed by its message."""
+    return [{"role": "system", "content": recipe["sheet_system"]},
+            {"role": "user", "content": [image_part(image_url, http_url), text_part(sheet_text(recipe, note, facts))]}]
+
+
+def sheet_key(recipe: dict[str, Any]) -> str:
+    """What step 1 is asked, as one string: a fact sheet made with another wording is not this recipe's fact sheet."""
+    return "\n\x1f".join(str(recipe.get(key) or "") for key in ("sheet_system", "sheet_request", "facts_line", "note_line"))
+
+
+def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str = "", sheet: str = "") -> str:
+    """The message of the caption request: the request (a tag check has none), then the fact sheet (a two-step
+    recipe), the tags, the dataset's known facts and the image's hint, each when there is one."""
     parts = [recipe["request"]] if recipe.get("request") else []
+    if two_step(recipe):
+        parts.append((recipe.get("sheet_line") or SHEET_LINE).replace("{sheet}", sheet.strip() or "(the fact sheet from step 1 goes here)"))
     listed = ", ".join(split_tags(tags))
     if listed and recipe.get("tags_line"):
         parts.append(recipe["tags_line"].replace("{tags}", listed))
@@ -341,12 +407,16 @@ def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str
 
 
 def caption_messages(recipe: dict[str, Any], image_url: str, tags: str = "", note: str = "",
-                     http_url: str | None = None, facts: str = "") -> list[dict[str, Any]]:
-    """One request, one image: the system prompt, then the image followed by the message."""
+                     http_url: str | None = None, facts: str = "", sheet: str = "") -> list[dict[str, Any]]:
+    """The caption request. One request with the image, or, for a two-step recipe, step 2: the fact sheet in place
+    of the image."""
     messages: list[dict[str, Any]] = []
     if recipe.get("system"):
         messages.append({"role": "system", "content": recipe["system"]})
-    messages.append({"role": "user", "content": [image_part(image_url, http_url), text_part(user_text(recipe, tags, note, facts))]})
+    if two_step(recipe):
+        messages.append({"role": "user", "content": user_text(recipe, tags, note, facts, sheet)})
+    else:
+        messages.append({"role": "user", "content": [image_part(image_url, http_url), text_part(user_text(recipe, tags, note, facts))]})
     return messages
 
 

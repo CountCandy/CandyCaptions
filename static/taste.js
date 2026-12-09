@@ -80,7 +80,7 @@
         if (!first || !arm) { toast('Pick at least one image and one recipe first.', true); return; }
         act(null, async () => {
             const data = await api('/api/trials/request', 'POST', { id: first.id, recipe: arm, hints: picked.hints !== 'without', tags: picked.tags });
-            requestOverlay(`${recipe(arm).name}, ${first.rel}`, data.body, data.message);
+            requestOverlay(`${recipe(arm).name}, ${first.rel}`, data.body, data.message, null, data.then || '');
         });
     }
 
@@ -104,12 +104,24 @@
         }, { label: 'What to test', disabled: busy }));
     }
 
-    function requestOverlay(title, body, message) {
-        const system = ((body.messages || []).find((m) => m.role === 'system') || {}).content || '(none)';
+    // `sheet`: step 1 of a two-step recipe ({ request, message } and, once it ran, text), shown before the caption request.
+    // `then`: for a preview, what step 2's message will be once the fact sheet exists.
+    function requestOverlay(title, body, message, sheet = null, then = '') {
+        const system = (((body || {}).messages || []).find((m) => m.role === 'system') || {}).content || '(none)';
+        const first = sheet ? ((((sheet.request || {}).messages || []).find((m) => m.role === 'system') || {}).content || '(none)') : '';
         overlay(h('div', { class: 'modal' },
             h('h2', null, 'Exact request: ', title),
-            h('p', { class: 'hint', style: 'margin:6px 0 12px' }, 'This is everything the model is sent for this caption: one image and the text below. Nothing from any other image is in it.'),
-            h('h3', null, 'The message sent with the image'), h('pre', { class: 'payload' }, message),
+            h('p', { class: 'hint', style: 'margin:6px 0 12px' }, sheet || then ? 'A two-step recipe sends two requests for this caption. Step 1: one image and your hints, no tags. Step 2: the fact sheet, the tags and your hints, no image. Nothing from any other image is in either.'
+                : 'This is everything the model is sent for this caption: one image and the text below. Nothing from any other image is in it.'),
+            sheet ? [h('h3', null, 'Step 1: the message sent with the image'), h('pre', { class: 'payload' }, sheet.message || (((sheet.request || {}).messages || []).filter((m) => m.role === 'user').map((m) => (Array.isArray(m.content) ? m.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : m.content))[0]) || ''),
+                sheet.text || sheet.error ? [h('h3', { style: 'margin-top:12px' }, 'The fact sheet it wrote'), h('pre', { class: 'payload' }, sheet.text || `(failed: ${sheet.error})`)] : null,
+                h('details', null, h('summary', { class: 't-meta' }, 'Step 1\'s system prompt'), h('pre', { class: 'payload' }, first)),
+                h('details', null, h('summary', { class: 't-meta' }, 'Step 1\'s whole request, as sent'), h('pre', { class: 'payload' }, JSON.stringify(sheet.request || {}, null, 2))),
+                h('h3', { style: 'margin-top:12px' }, 'Step 2: the message, with no image')] : null,
+            then ? [h('h3', null, 'Step 1: the message sent with the image'), h('pre', { class: 'payload' }, message),
+                h('h3', { style: 'margin-top:12px' }, 'Step 2: the message, with no image'), h('pre', { class: 'payload' }, then),
+                h('p', { class: 'hint' }, 'Shown below: step 1\'s request. Step 2\'s system prompt is the recipe\'s caption prompt.')] : null,
+            sheet || then ? null : h('h3', null, 'The message sent with the image'), then ? null : h('pre', { class: 'payload' }, message),
             h('h3', { style: 'margin-top:12px' }, 'System prompt'), h('pre', { class: 'payload' }, system),
             h('h3', { style: 'margin-top:12px' }, 'The whole request, as sent'), h('pre', { class: 'payload' }, JSON.stringify(body, null, 2))), { center: true });
     }
@@ -369,15 +381,16 @@
     }
 
     function resultCell(result, title) {
-        const meta = [`seed ${result.seed}`, `${result.words} words`, `${result.seconds} s`, result.thought ? 'thinking seen' : 'no thinking seen'];
+        const meta = [`seed ${result.seed}`, `${result.words} words`, result.sheet ? `${result.sheet.seconds} s fact sheet + ${result.seconds} s caption` : `${result.seconds} s`, result.thought ? 'thinking seen' : 'no thinking seen'];
         return h('div', { class: 'taste-result' + (result.error && !result.caption ? ' failed' : '') },
             h('div', { class: 'spread' },
                 h('span', { class: 't-meta' }, meta.join(' · '),
                     result.shown ? ` · shown: ${result.shown.tags ? `tags: ${result.shown.tags}` : 'tags: none'}, hint: ${result.shown.hint ? 'yes' : 'no'}` : ''),
                 h('span', null,
                     result.same_text ? chip('warn', 'same text for every seed', { title: 'Both seeds gave word-for-word the same caption. Either the seed did not reach the model, or the answer is very settled.' }) : null,
-                    h('button', { class: 'ghost small', onclick: () => requestOverlay(title, result.request || {}, result.message || '') }, 'Request'))),
+                    h('button', { class: 'ghost small', onclick: () => requestOverlay(title, result.request || {}, result.message || '', result.sheet || null) }, 'Request'))),
             result.caption ? h('p', null, markFlags(result.caption, result.flags || [])) : null,
+            result.sheet && result.sheet.text ? h('details', null, h('summary', { class: 'hint' }, 'Fact sheet (step 1)'), h('pre', { class: 'payload' }, result.sheet.text)) : null,
             (result.flags || []).length ? h('p', { class: 't-help taste-flags' }, chip('warn', 'code checks'), ' ', result.flag_line, '. Flags only: the caption is as the model wrote it.') : null,
             result.error ? notice('error', result.error) : null,
             result.partial ? h('details', null, h('summary', { class: 'hint' }, 'What it had written when it was stopped'), h('p', { class: 'hint' }, result.partial)) : null,

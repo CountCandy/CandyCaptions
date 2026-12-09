@@ -430,7 +430,7 @@ def test_label_maker_routes(settings, tagged):
         page = app.get("/api/tags").json()
         assert page["counts"] == {"images": 4, "tagged": 3, "replaced": 0, "checked": 0, "to_check": 3, "notes_waiting": 0, "need_look": 0, "stale": 0,
                                   "to_save": 0}
-        assert page["thinking"] == {"check": True, "notes": True} and [j["id"] for j in page["jars"]][:2] == ["marks", "labels"]
+        assert page["thinking"] == {"check": True, "notes": True} and [j["id"] for j in page["jars"]][:3] == ["marks", "ratings", "labels"]
         assert app.put("/api/tags/settings", json={"check": False}).json()["thinking"] == {"check": False, "notes": True}
         assert app.post("/api/tags/adjust").status_code == 409
         app.post("/api/tags/check", json={})

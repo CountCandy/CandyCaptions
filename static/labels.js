@@ -152,6 +152,13 @@
                         help: 'The taggers\' gaze tags ("looking at viewer" and the like) become suggestions under a fixed menu, and the model\'s pick replaces them. The audit prompt has to ask for "gaze"; a copy made before this needs that added.',
                         onchange: (e) => setHybrid({ gaze_menu: e.target.checked }) })),
                 h('div', { class: 'fields', style: '--cols: 2' }, number('keep_floor', 'Sure enough to skip the model')),
+                h('h3', null, 'Parent and child tags', h('span', { class: 't-plain' }, 'after the audit, by code')),
+                choice('checkbox', 'Drop a general tag when a more specific one is kept', { checked: cfg.collapse, disabled: running,
+                    help: 'A shorter tag goes when a kept longer tag ends in the same word and holds its other words: "apron" under "maid apron", "grey vest" and "sweater vest" under "grey sweater vest". A tag that says what is done with a thing or where it is ("holding wand", "arms behind back") never drops the thing. Each dropped tag is listed with the removed ones, naming the tag that covers it, and one click puts it back.',
+                    onchange: (e) => setHybrid({ collapse: e.target.checked }) }),
+                field('Pairs with different words', h('textarea', { rows: 8, spellcheck: false, disabled: running || !cfg.collapse, value: cfg.collapse_list,
+                    onchange: (e) => setHybrid({ collapse_list: e.target.value }) }),
+                    { plain: 'specific tag -> general tag, one per line', help: 'For a specific tag that does not end in the general tag\'s word. Several specific tags can share a line, split by " / ". The same words before them still count: "sweater vest -> sweater" also drops "grey sweater" under "grey sweater vest".' }),
                 h('h3', null, 'The audit\'s model settings', h('span', { class: 't-plain' }, 'for the hybrid audit only')),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     field('Asked', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 1, max: 5, step: 2, value: cfg.audit_votes, disabled: running, title: `Starting value: ${hy.defaults.audit_votes}`,
@@ -548,7 +555,8 @@
         const code = (hy.route || {})[tagText];
         return why ? `${why[0].toUpperCase()}${why.slice(1)}${scores ? ` (${scores})` : ''}${code ? ` [${code}]` : ''}. ` : '';
     }
-    const byWhom = (row, item) => (row.hybrid && item.by === 'check' ? (row.hybrid.by[item.tag] ? 'by the audit' : 'by the taggers') : BY[item.by]);
+    const byWhom = (row, item) => (row.hybrid && item.by === 'check'
+        ? (!row.hybrid.by[item.tag] ? 'by the taggers' : row.hybrid.by[item.tag].startsWith('collapsed') ? 'collapsed' : 'by the audit') : BY[item.by]);
 
     function fieldsView(row) {
         const line = (name, items, title) => h('div', { class: 'tagrev-row' },

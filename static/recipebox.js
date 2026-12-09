@@ -45,7 +45,7 @@
         const marks = [];
         if (r.default) marks.push(chip('ok', 'default'));
         if (r.not_ready) marks.push(chip('warn', 'not ready'));
-        else if (r.step === 'caption') marks.push(h('span', { class: 't-meta' }, r.thinking.caption ? 'thinking on' : 'thinking off'));
+        else if (r.step === 'caption') marks.push(h('span', { class: 't-meta' }, (r.sheet_system || '').trim() ? `two-step${r.thinking.caption && r.thinking.sheet ? '' : ' · thinking off'}` : r.thinking.caption ? 'thinking on' : 'thinking off'));
         return h('button', {
             class: 'quiet', role: 'listitem', 'aria-current': r.id === openId ? 'true' : null,
             onclick: () => { if (r.id === openId || !leave()) return; openId = r.id; startDraft(); render(); },
@@ -143,6 +143,7 @@
             render();
         }) }, 'Save recipe');
         const who = r.builtin ? (r.edited ? 'built in, edited' : 'built in') : 'yours';
+        const twoStep = () => !!(draft.sheet_system || '').trim();
         const kindSelect = h('select', { onchange: (e) => { draft.kind = e.target.value; changed(); } },
             GROUPS.filter(([key]) => key !== 'tags' && key !== 'audit').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
         return h('div', { class: 'card' },
@@ -152,11 +153,21 @@
             h('div', { class: 'fields' },
                 r.builtin ? null : field('Name', h('input', { type: 'text', value: draft.name, oninput: (e) => { draft.name = e.target.value; changed(); } })),
                 tags ? null : field('Kind of dataset', kindSelect, { help: 'Which group it is listed in, and which default it can be.' })),
-            field('System prompt', box('system', 18, { class: 'recipe-system' }), {
-                plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model',
+            tags ? null : h('div', { class: 'well', style: 'margin-bottom:16px' },
+                h('h3', null, 'Step 1: the fact sheet', h('span', { class: 't-plain' }, 'only for a two-step recipe; leave the prompt empty for one request')),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, twoStep() ? 'This recipe sends two requests for each image. Step 1: the model sees the image, the dataset hint and the image\'s hint, never the tags, and fills in a fact sheet. Step 2: it gets the fact sheet, the tags and the hints, with no image, and writes the caption with the system prompt below.'
+                    : 'This recipe sends one request: the image with the tags and hints. Write a fact sheet prompt here to make it two-step.'),
+                field('Fact sheet prompt', box('sheet_system', twoStep() ? 14 : 3, { class: 'recipe-system', onchange: () => render() }), { plain: 'step 1\'s standing instructions' }),
+                twoStep() ? h('div', { class: 'fields' },
+                    field('Step 1 request', box('sheet_request', 2), { plain: 'the message sent with the image', help: 'The dataset hint line and the hint line below are added after it. The tags line is not.' }),
+                    field('Fact sheet line', box('sheet_line', 2), { plain: 'in step 2', help: 'How step 2 is given the fact sheet; {sheet} is the fact sheet.' })) : null,
+                twoStep() ? choice('checkbox', 'Thinking on for the fact sheet', { checked: !!draft.thinking.sheet,
+                    onchange: (e) => { draft.thinking.sheet = e.target.checked; changed(); } }) : null),
+            field(tags ? 'System prompt' : twoStep() ? 'Caption prompt (step 2)' : 'System prompt', box('system', 18, { class: 'recipe-system' }), {
+                plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : twoStep() && !tags ? 'the standing instructions for writing the caption; the model has the fact sheet, not the image' : 'the standing instructions for the model',
                 help: audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze", so the prompt has to ask for those. The candidate tags, the pick-one groups and the three menus are added after it by the app.'
                     : tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
-            audit ? null : field('Request', box('request', tags ? 2 : 3), { plain: 'the message sent with the image',
+            audit ? null : field('Request', box('request', tags ? 2 : 3), { plain: twoStep() && !tags ? 'the message step 2 starts with' : 'the message sent with the image',
                 help: tags ? 'Optional. Sent before the tags. Prompt C sends none.' : null }),
             h('div', { class: 'fields' },
                 audit ? null : field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),

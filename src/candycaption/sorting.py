@@ -38,7 +38,7 @@ def row(project: Project, image: dict[str, Any], banned: list[str]) -> dict[str,
     if not in_file and not record.get("at"):
         return None
     text = in_file or app
-    flags = checks.check(text, banned)
+    flags = checks.check(text, banned, image.get("note") or "")
     stale = factory.out_of_date(project, image) if record.get("at") else ""
     hint = (image.get("note") or "").strip()
     failed = bool(record.get("at")) and not app and not in_file

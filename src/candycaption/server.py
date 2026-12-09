@@ -775,7 +775,7 @@ def factory_payload() -> dict[str, Any]:
         "kind": kind, "kinds": {k: v for k, v in recipes.KINDS.items() if k},
         "recipe": recipe["id"], "recipe_not_ready": recipes.ready(recipe),
         "recipes": [{"id": r["id"], "name": r["name"], "kind": r["kind"], "default": r["default"] and r["kind"] == kind,
-                     "not_ready": recipes.ready(r), "thinking": bool(r["thinking"].get("caption"))}
+                     "not_ready": recipes.ready(r), "thinking": bool(r["thinking"].get("caption")), "two_step": recipes.two_step(r)}
                     for r in recipes.load_recipes() if r["step"] == "caption"],
         "images": rows,
         "job": state.factory.status() if state.factory else {"state": "idle"},
@@ -843,7 +843,8 @@ async def factory_start(body: dict = Body(default={})):
     ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
     images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
-    job.start(images, factory.caption_recipe(proj.store.settings()))
+    # A run of chosen images ("Write it again") makes their fact sheets again too; so does "Every image" when asked.
+    job.start(images, factory.caption_recipe(proj.store.settings()), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
     state.factory = job
     return await asyncio.to_thread(factory_payload)
 
@@ -887,11 +888,19 @@ async def factory_control(action: str):
 @app.get("/api/factory/{image_id}/request")
 async def factory_request(image_id: int):
     """One image's caption request exactly as it was sent, with the model's thinking."""
-    record = image_or_404(image_id).get("captionrun") or {}
+    image = image_or_404(image_id)
+    record = image.get("captionrun") or {}
     if not record.get("at"):
         raise fail(404, "This image has no caption from the run yet.")
-    return {k: record.get(k) for k in ("request", "message", "thinking", "thought", "thinking_asked", "recipe", "tags",
-                                       "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
+    out = {k: record.get(k) for k in ("request", "message", "thinking", "thought", "thinking_asked", "recipe", "tags",
+                                      "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
+    sheet = image.get("factsheet") or {}
+    if recipes.two_step(record.get("recipe") or {}) and sheet.get("at"):
+        # Step 1, as it was sent: the image and the hints, no tags. `current` is false when the fact sheet has been
+        # made again since this caption was written.
+        out["sheet"] = {k: sheet.get(k) for k in ("text", "request", "message", "thinking", "thought", "thinking_asked", "seconds",
+                                                  "error", "model", "at")} | {"current": (record.get("sheet") or {}).get("at") == sheet.get("at")}
+    return out
 
 
 # -- Sorting Table (Review): the captions, the ones worth a look first -------------------------
@@ -1146,7 +1155,8 @@ async def tags_hybrid_settings(body: dict = Body(...)):
     try:
         checked = {} if body.get("reset") else multitag.check_config(body, multitag.config(settings))
         # Only what differs from the starting values is saved, so a later change to those reaches you.
-        start = {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS, **multitag.FLAGS, "keep_meta": multitag.KEEP_META_DEFAULT}
+        start = {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS, **multitag.FLAGS, "keep_meta": multitag.KEEP_META_DEFAULT,
+                 "collapse_list": multitag.COLLAPSE_LIST}
         settings["hybrid"] = {key: value for key, value in checked.items() if value != start.get(key)}
         if settings["hybrid"]:
             settings["hybrid"]["_v"] = 2
