@@ -366,6 +366,19 @@ async def put_dataset_settings(body: dict = Body(...)):
     return {"settings": settings}
 
 
+@app.post("/api/dataset/clear")
+async def clear_dataset(body: dict = Body(...)):
+    """Delete tags, captions, fact sheets or tagger readings across the open folder, to start over. Never a hint.
+    With "dry", only count what would go."""
+    proj = project()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish, or stop it, before deleting.")
+    parts = body.get("parts")
+    if not isinstance(parts, list) or not [part for part in parts if part in proj.CLEAR_PARTS]:
+        raise fail(422, "Tick what to delete: tags, captions, fact sheets or the taggers' readings.")
+    return await asyncio.to_thread(proj.clear, parts, bool(body.get("dry")))
+
+
 @app.post("/api/dataset/fix")
 async def fix_images(body: dict = Body(...)):
     proj, settings = project(), load_settings()

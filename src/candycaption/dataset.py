@@ -98,6 +98,62 @@ class Project:
             self.store.add_history(image["id"], "tags", old, reason)
         path.write_text(text.strip() + "\n", encoding="utf-8")
 
+    # -- starting over ------------------------------------------------------
+
+    CLEAR_PARTS = ("tags", "captions", "sheets", "readings")
+
+    def clear(self, parts: list[str], dry: bool = False) -> dict[str, Any]:
+        """Delete tags and captions across the folder, to start over (owner, 9 December). Hints are never touched:
+        not an image's hint, not the dataset hint. Neither are the settings, the jars, the recipes or old tests.
+
+        - "tags": every tag file (picture.txt), and what the app holds about tags: the Classic tagger's record and
+          the tag reviews (Classic and Hybrid B), with their tag notes.
+        - "captions": every caption file (picture_nl.txt), and the captions held in the app from Candy Factory.
+        - "sheets": the fact sheets of two-step captions.
+        - "readings": the three taggers' scores for Hybrid B. Slow to make again, so asked for apart.
+
+        A deleted file is first copied to the app's backup folder. `dry` only counts. Returns the counts and the
+        backup folder.
+        """
+        parts = [part for part in self.CLEAR_PARTS if part in parts]
+        stamp = time.strftime("%Y-%m-%d %H%M%S")
+        backup = data_dir() / "backups" / self.id / f"cleared {stamp}"
+        count = {"images": 0, "tag_files": 0, "caption_files": 0, "tag_reviews": 0, "captions": 0, "sheets": 0, "readings": 0}
+
+        def remove(path: Path, rel: str) -> bool:
+            if not path.is_file():
+                return False
+            if not dry:
+                target = backup / Path(rel).with_name(path.name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+                path.unlink()
+            return True
+
+        for image in self.store.images(include_missing=True):
+            values: dict[str, Any] = {}
+            if "tags" in parts:
+                count["tag_files"] += remove(self.tags_path(image), image["rel"])
+                if image.get("tagcheck") or image.get("tagging"):
+                    count["tag_reviews"] += 1
+                    values.update(tagcheck=None, tagging=None)
+            if "captions" in parts:
+                count["caption_files"] += remove(self.caption_path(image), image["rel"])
+                if image.get("captionrun"):
+                    count["captions"] += 1
+                if image.get("captionrun") or image.get("reviewed"):
+                    values.update(captionrun=None, reviewed=0)
+            if "sheets" in parts and image.get("factsheet"):
+                count["sheets"] += 1
+                values.update(factsheet=None)
+            if "readings" in parts and image.get("multitag"):
+                count["readings"] += 1
+                values.update(multitag=None)
+            if values and not dry:
+                self.store.update_image(image["id"], **values)
+            count["images"] += 1
+        return {**count, "parts": parts, "backup": str(backup) if count["tag_files"] + count["caption_files"] else ""}
+
     # -- scanning -----------------------------------------------------------
 
     def scan(self) -> list[dict[str, Any]]:

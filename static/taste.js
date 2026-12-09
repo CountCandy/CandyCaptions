@@ -248,9 +248,9 @@
             h('select', { 'aria-label': `Arm ${n + 1}: the prompt`, disabled: busy, onchange: (e) => { arm.recipe = e.target.value; renderLeft(); } },
                 h('option', { value: '', selected: !arm.recipe }, 'Dataset\'s prompt'),
                 promptsFor(arm.system).map((r) => h('option', { value: r.id, selected: r.id === arm.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`))),
-            h('button', { class: 'ghost small icon', title: 'Remove this arm', 'aria-label': `Remove arm ${n + 1}`, disabled: busy || sysPicked.arms.length < 3,
+            h('button', { class: 'ghost small icon', title: 'Remove this arm', 'aria-label': `Remove arm ${n + 1}`, disabled: busy || sysPicked.arms.length < 2,
                 onclick: () => { sysPicked.arms.splice(n, 1); renderLeft(); } }, '✕'));
-        const go = h('button', { disabled: busy || sysPicked.arms.length < 2 || twice || !set.length, onclick: (e) => act(e.target, async () => {
+        const go = h('button', { disabled: busy || !sysPicked.arms.length || twice || !set.length, onclick: (e) => act(e.target, async () => {
             live.clear();
             const started = await api('/api/trials/start', 'POST', { kind: 'tagging', label: picked.label, arms: sysPicked.arms, images: picked.images,
                 hints: sysPicked.hints, seeds, limit: picked.limit });
@@ -263,10 +263,10 @@
         return h('div', { class: 'card' },
             h('div', { class: 'card-head' }, h('h2', null, 'Take a Bite', h('span', { class: 't-plain' }, 'run a test'))),
             whatField(busy),
-            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Each arm makes its tag list for the same images. Nothing changes in Label Maker (Tags) or in any tag file: the results stay in the test.'),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Each arm makes its tag list for the same images; one arm alone is fine. Nothing changes in Label Maker (Tags) or in any tag file: the results stay in the test.'),
             field('Arms', h('div', null, sysPicked.arms.map(armRow),
                 h('button', { class: 'ghost small', disabled: busy || sysPicked.arms.length >= 6, onclick: () => { sysPicked.arms.push({ system: 'hybrid-b', recipe: '' }); renderLeft(); } }, 'Add an arm')),
-                { plain: 'a tagging system, and the prompt the model gets', help: 'Two to six. "Dataset\'s prompt" is the one picked in Label Maker (Tags). To compare two wordings, add the same system twice with different prompts; make the second prompt by duplicating one in Recipe Box (Prompts). The hybrid thresholds are the ones set in Label Maker; a copy is kept with the test.' }),
+                { plain: 'a tagging system, and the prompt the model gets', help: 'One to six. One alone just shows what that system does; two or more are compared side by side. "Dataset\'s prompt" is the one picked in Label Maker (Tags). To compare two wordings, add the same system twice with different prompts; make the second prompt by duplicating one in Recipe Box (Prompts). The hybrid thresholds are the ones set in Label Maker; a copy is kept with the test.' }),
             twice ? notice('warn', 'Two arms are the same system with the same prompt.', 'Change one of them, or remove it.') : null,
             h('details', { style: 'margin-bottom:12px' }, h('summary', { class: 't-help' }, 'What the two systems do'),
                 h('ul', { class: 't-help', style: 'margin:8px 0 0 16px' }, SYSTEMS.map(([, name, about]) => h('li', null, h('b', null, name), `: ${about}`)))),
@@ -521,7 +521,7 @@
 
     // One image through one tagging system: its final list, with what only this system kept marked, and what
     // was removed, added and left out.
-    function systemCell(c, block, arm) {
+    function systemCell(c, block, arm, alone = false) {
         const only = new Set((c.only || []).map((t) => t.toLowerCase()));
         const names = { pixai: 'PixAI', canary: 'Canary', convnext: 'ConvNeXtV2' };
         const why = (t) => {
@@ -539,7 +539,7 @@
                 check.request ? h('button', { class: 'ghost small', onclick: () => requestOverlay(`${arm.name}, ${block.rel}`, check.request, ((check.request.messages || []).filter((m) => m.role === 'user').map((m) => (Array.isArray(m.content) ? m.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : m.content))[0]) || '') }, 'Request') : null),
             c.error ? notice('error', c.error) : null,
             c.error && (c.final || []).length ? h('p', { class: 't-help' }, 'Left out of the "only here" comparison, because this result needs a look.') : null,
-            !c.error && c.compared === false ? h('p', { class: 't-help' }, 'Nothing to compare with: the other systems need a look on this image.') : null,
+            !c.error && c.compared === false && !alone ? h('p', { class: 't-help' }, 'Nothing to compare with: the other systems need a look on this image.') : null,
             line('FINAL', (c.final || []).map((t) => (only.has(t.toLowerCase()) ? chip('info', t, { title: `Only this system kept it. ${why(t)}` }) : tag(t, { title: why(t) }))), 'The list this system hands to your review. Highlighted: no other system kept it.'),
             line('REMOVED', (c.removed || []).map((t) => chip('bad', h('s', null, t), { title: why(t) })), 'Taken out by the model, or by a rule'),
             line('ADDED', (c.added || []).map((t) => chip('ok', `+ ${t}`, { title: why(t) })), arm.system === 'classic' ? 'Added by the tag check' : 'Picked by the model from the fixed menus'),
@@ -588,7 +588,7 @@
                     h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),
                     h('div', { class: 'hint', style: 'word-break:break-all' }, block.rel),
                     block.note ? h('p', { class: 'hint' }, h('b', null, 'Hint: '), block.note) : null),
-                d.arms.map((a) => h('div', null, (block.cells[`${shownHints}|${a.id}`] || []).map((c) => systemCell(c, block, a)),
+                d.arms.map((a) => h('div', null, (block.cells[`${shownHints}|${a.id}`] || []).map((c) => systemCell(c, block, a, d.arms.length < 2)),
                     (block.cells[`${shownHints}|${a.id}`] || []).length ? null : h('span', { class: 'hint' }, 'not run'))))));
     }
 

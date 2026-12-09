@@ -257,7 +257,7 @@ def test_the_audit_uses_the_prompt_picked_for_it():
     # The built-in prompts are recipes: listed, editable, and picked per dataset and system.
     book = {r["id"]: r for r in recipes.load_recipes()}
     assert book["audit-b"]["step"] == "audit" and "one eye covered" in book["audit-b"]["system"]
-    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b" and recipes.audit_recipe({"audit_recipe_b": "audit-b"}, "hybrid-b")["id"] == "audit-b"
+    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b2" and recipes.audit_recipe({"audit_recipe_b": "audit-b"}, "hybrid-b")["id"] == "audit-b"
     made = recipes.duplicate_recipe("audit-b", "Audit A, shorter")
     assert made["step"] == "audit" and recipes.audit_recipe({}, "hybrid-b", made["id"])["id"] == made["id"]
     with pytest.raises(recipes.RecipeError, match="picked for each dataset"):
@@ -279,7 +279,7 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     assert set(check["settled"]["remove"]) == {"mock wrong hat", "upper body", "green eyes"} and "watermark" not in record["original"]
     assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.4
     assert len(check["votes"]) == 3 and check["audit_reply"].startswith("Vote 1:") and "Asked 3 times" in check["settled"]["notes"][0]
-    assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b"
+    assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b2"
     request = str(check["request"])
     assert "kandy" not in request and "1girl" not in request and "fox ears" in request     # only the audit queue is sent; never the trigger
     assert check["reply"].startswith("KEEP: ") and "\"remove\"" in check["audit_reply"]
@@ -347,7 +347,7 @@ async def test_version_b_runs_from_the_same_tagger_scores(settings, folder):
     assert record["system"] == "hybrid-b" and settled["add"] == ["full body", "from above"]
     assert {"mock wrong hat", "green eyes", "upper body"} <= set(settled["remove"]) and "blue eyes" in settled["keep"]
     assert {"tag": "wind", "why": "weak: Canary alone at 0.30"} in record["check"]["hybrid"]["dropped"]
-    assert record["check"]["audit_recipe"]["id"] == "audit-b"
+    assert record["check"]["audit_recipe"]["id"] == "audit-b2"
     assert "wind" not in record["original"]
     assert "Viewpoint menu (pick 0 to 2)" in str(record["check"]["request"]) and "eye color: blue eyes, green eyes" in str(record["check"]["request"])
 
@@ -373,10 +373,8 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     with pytest.raises(trials.TrialError, match="uv sync --extra taggers"):       # PyTorch is not installed where the tests run
         trials.plan(project, {"kind": "tagging", "systems": ["classic", "hybrid-b"]})
     monkeypatch.setattr(multitag, "status", lambda: {"installed": True, "models": []})
-    with pytest.raises(trials.TrialError, match="at least two"):
-        trials.plan(project, {"kind": "tagging", "systems": ["classic"]})
     with pytest.raises(trials.TrialError, match="in the test twice"):
-        trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": "audit-b"}]})
+        trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": "audit-b2"}]})
     with pytest.raises(trials.TrialError, match="not a tag-check prompt"):
         trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic", "recipe": "audit-b"}, {"system": "hybrid-b"}]})
     with pytest.raises(trials.TrialError, match="Hybrid A was retired"):
@@ -385,7 +383,7 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     mine = recipes.duplicate_recipe("audit-b", "Audit B, shorter")
     two = trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": mine["id"]}]})
     assert [a["id"] for a in two["arms"]] == ["hybrid-b", f"hybrid-b~{mine['id']}"]
-    assert [a["name"] for a in two["arms"]] == ["Hybrid B · Audit B", "Hybrid B · Audit B, shorter"]
+    assert [a["name"] for a in two["arms"]] == ["Hybrid B · Audit B, strict on hidden things", "Hybrid B · Audit B, shorter"]
     config = trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic"}, {"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": mine["id"]}],
                                    "hints": "with", "seeds": [1]})
     recipes.delete_recipe(mine["id"])                                             # the test keeps its own copy of the prompt
@@ -408,12 +406,12 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     d = trials.detail(trial)
     red = next(block for block in d["images"] if block["rel"] == "red.png")
     assert d["kind"] == "tagging" and red["only"]["with|classic"] == ["apron"] and red["only"]["with|hybrid-b"] == []
-    assert d["arms"][1]["recipe"] == {"id": "audit-b", "name": "Audit B"} and d["arms"][0]["system"] == "classic"
+    assert d["arms"][1]["recipe"] == {"id": "audit-b2", "name": "Audit B, strict on hidden things"} and d["arms"][0]["system"] == "classic"
     row = next(s for s in d["summary"] if s["arm"] == "hybrid-b")
     assert row["added"] == 2 and row["asked"] == 2 and row["system"] == "hybrid-b"
     text = trials.export_markdown(trial)
     assert "## Totals" in text and "- Only here:" in text and "fox ears [2/3 eva; px 0.90, ca 0.80]" in text
-    assert "Taken out by a rule before the vote: " in text and "watermark (your never-write list" in text and "<summary>Prompt: Audit B<" in text
+    assert "Taken out by a rule before the vote: " in text and "watermark (your never-write list" in text and "<summary>Prompt: Audit B, strict on hidden things<" in text
     assert "- Cannot all be true (eye color): blue eyes, green eyes" in text
     assert any(r["final"] for r in trials.export_json(trial)["results"])
 

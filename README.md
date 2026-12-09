@@ -220,6 +220,13 @@ in, and one request again when that box is emptied.
 The code checks also flag slips in form: a raw tag with an underscore, a rating code, a line break or a literal
 "\n", and a double space. The word "signature" is not flagged when the image's hint speaks of one.
 
+### Clean Slate: starting a test over
+
+At the bottom of Pantry, "Clean Slate" deletes a folder's tags and captions in one go: the tag files, the
+caption files, and what the app remembers about them (tag reviews, captions, and, if you tick them, fact sheets
+and the three taggers' readings). **Hints are never deleted**, and neither are settings, jars, recipes or old
+tests. Each deleted file is first copied to the app's backup folder, `data/backups/<dataset>/cleared <date>`.
+
 ### Hints and the dataset hint
 
 A vision model misreads some images every time: a small figure, an odd pose, an object it does not know.

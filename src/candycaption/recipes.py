@@ -80,7 +80,9 @@ def two_step(recipe: dict[str, Any]) -> bool:
 AUDIT_NOTE = ("The list of candidate tags, the conflict groups and the menus are added by the app; this recipe is the "
               "instruction in front of them. Label Maker (Tags) reads JSON with \"remove\", \"conflicts\", \"viewpoint\", "
               "\"framing\" and \"gaze\", so a changed prompt still has to ask for those. Pick the one Hybrid B uses in Label Maker (Tags).")
-AUDIT_DEFAULTS = {"hybrid-b": "audit-b"}
+# "Audit B, strict on hidden things" since 9 December: it did better than Audit B in the owner's test (framing on a
+# cropped foot, one noun per garment, a raised eyebrow that was not there).
+AUDIT_DEFAULTS = {"hybrid-b": "audit-b2"}
 AUDIT_SETTING = {"hybrid-b": "audit_recipe_b"}
 
 
@@ -98,11 +100,12 @@ def builtin_recipes() -> list[dict[str, Any]]:
          "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE,
          "note_line": "Note from the owner: {note}", "thinking": {}},
         _audit("audit-b", "Audit B", "audit_b.txt",
-               "The audit Hybrid B starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
+               "The audit before the two stricter rules, kept to compare with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
                "groups, and the viewpoint, framing and gaze menus (v4, after round 3)."),
         _audit("audit-b2", "Audit B, strict on hidden things", "audit_b2.txt",
-               "Audit B with two more rules, to test against it: a tag for something out of frame, fully hidden or only "
-               "known from the character's lore is removed whatever its votes, and one garment keeps one noun."),
+               "The audit Hybrid B uses unless you pick another. Audit B with two more rules: a tag for something out of "
+               "frame, fully hidden or only known from the character's lore is removed whatever its votes, and one "
+               "garment keeps one noun."),
         _two_step("style-2step", "Style, two-step", "style",
                   "Two requests for a style LoRA. First the model sees the image and your hints, no tags, and fills in a fact "
                   "sheet. Then, without the image, it writes the caption from the fact sheet, the tags and your hints, "

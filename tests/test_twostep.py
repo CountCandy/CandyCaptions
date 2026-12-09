@@ -205,3 +205,76 @@ def test_the_code_checks_flag_form_and_let_a_stated_signature_through():
     assert "rating:*" in tag_rules({})[1] and "explicit" in tag_rules({})[1]
     style = next(jar for jar in DEFAULT_WORDLISTS["leave_out"] if jar["id"] == "style")
     assert "halftone" not in style["phrases"] and "screentone" not in style["phrases"] and "halftone" not in style["tags"]
+
+
+# -- the polish pass after the owner's fifth tagging test (9 December) -----------------------------
+
+def test_the_style_jar_takes_bracketed_style_and_medium_tags():
+    from candycaption.tagger import arrange, tag_rules
+    from candycaption.wordlists import DEFAULT_WORDLISTS
+
+    assert "* (style)" in next(jar for jar in DEFAULT_WORDLISTS["leave_out"] if jar["id"] == "style")["tags"]
+    _, never = tag_rules({"leave_out": {"style": True}})
+    kept = arrange(["1girl", "toon (style)", "official style", "graphite (medium)", "hair ribbon"], [], never)
+    assert kept == ["1girl", "hair ribbon"]
+    # With the jar unticked (it starts unticked: only a style LoRA wants it) they stay.
+    assert "toon (style)" in arrange(["toon (style)"], [], tag_rules({"leave_out": {"style": False}})[1])
+
+
+def test_collapse_drops_only_the_bare_word_among_placed_ribbons_and_bows():
+    pairs = multitag.collapse_pairs(multitag.COLLAPSE_LIST)
+    assert multitag.collapse(["neck ribbon", "back ribbon", "hair ribbon", "ribbon"], pairs).keys() == {"ribbon"}
+    assert multitag.collapse(["hair bow", "back bow", "bow"], pairs).keys() == {"bow"}
+
+
+def test_both_audit_prompts_have_the_new_wording_and_the_strict_one_is_the_default(data_dir):
+    book = {r["id"]: r for r in recipes.load_recipes()}
+    for recipe_id in ("audit-b", "audit-b2"):
+        text = book[recipe_id]["system"]
+        assert 'Pick "straight-on" ONLY when the subject is facing directly and symmetrically head-on toward the camera.' in text
+        assert "For a normal eye-level 3/4 view with no tilt, return []." in text and "only when none of those apply" not in text
+        assert "Pick exactly one tag per conflict group, EXCEPT for color groups" in text and "heterochromia" in text
+        assert "Always pick only one tag for mutually exclusive groups like hair length or series." in text
+        assert "pick the tag or tags that are correct in the image" not in text
+    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b2"                 # strict on hidden things
+    assert recipes.audit_recipe({"audit_recipe_b": "audit-b"}, "hybrid-b")["id"] == "audit-b"      # Audit B is still there to pick
+
+
+async def test_one_tagging_system_alone_is_a_test(settings, folder, monkeypatch):
+    project = open_project(folder)
+    with pytest.raises(trials.TrialError, match="at least one"):
+        trials.plan(project, {"kind": "tagging", "arms": []})
+    config = trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic"}], "hints": "with", "seeds": [1]})
+    assert [a["id"] for a in config["arms"]] == ["classic"]
+    job = trials.TrialJob(project, settings, lambda e: None)
+    trial_id = job.start("classic alone", config)
+    await job.wait()
+    assert job.state == "done", job.message
+    d = trials.detail(project.store.trial(trial_id))
+    assert len(d["arms"]) == 1 and d["summary"][0]["only"] == 0 and "## Totals" in trials.export_markdown(project.store.trial(trial_id))
+
+
+async def test_clean_slate_deletes_tags_and_captions_and_never_a_hint(settings, folder, data_dir):
+    project = open_project(folder)
+    project.store.save_settings({**project.store.settings(), "known_facts": "All ink drawings."})
+    first = project.store.image_by_rel("a (1).png")
+    project.store.update_image(first["id"], note="She holds a wand.", multitag={"models": {}}, tagcheck={"system": "hybrid-b"})
+    await run(project, settings)
+    (folder / "a (1)_nl.txt").write_text("A caption.\n", encoding="utf-8")
+    # Counting first changes nothing.
+    would = project.clear(["tags", "captions", "sheets"], dry=True)
+    assert would["tag_files"] == 3 and would["caption_files"] == 1 and would["captions"] == 3 and would["sheets"] == 3 and would["tag_reviews"] == 1
+    assert (folder / "a (1).txt").exists() and project.store.image_by_rel("a (1).png")["captionrun"]
+    done = project.clear(["tags", "captions", "sheets"])
+    assert not list(folder.glob("*.txt")) and len(list(folder.glob("*.png"))) == 3           # the images stay
+    after = project.store.image_by_rel("a (1).png")
+    assert after["note"] == "She holds a wand." and project.store.settings()["known_facts"] == "All ink drawings."      # hints are kept
+    assert not after.get("captionrun") and not after.get("factsheet") and not after.get("tagcheck")
+    assert after["multitag"] == {"models": {}}                                              # the readings were not ticked
+    # The deleted files are in the backup folder, outside the dataset.
+    from pathlib import Path
+    backup = Path(done["backup"])
+    assert (backup / "a (1).txt").read_text(encoding="utf-8").startswith("kandy") and (backup / "a (1)_nl.txt").exists()
+    assert folder not in backup.parents
+    assert project.clear(["readings"])["readings"] == 1 and not project.store.image_by_rel("a (1).png").get("multitag")
+    assert factory.todo(project, "new") and len(factory.todo(project, "new")) == 3          # everything is to do again
