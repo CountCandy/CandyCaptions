@@ -43,12 +43,25 @@ def test_the_two_step_recipes_are_the_defaults_and_say_what_each_step_gets(data_
     text = first[1]["content"][1]["text"]
     assert first[0]["content"].startswith("You look at one image and fill in a fact sheet") and first[1]["content"][0]["type"] == "image_url"
     assert "Note from the owner: She is a mermaid." in text and "All ink drawings." in text and "Tags:" not in text
-    # Step 2: the fact sheet, the tags and the hints, and no image.
+    # Step 2: the image first, then the fact sheet, the tags and the hints.
     second = recipes.caption_messages(style, "data:image/png;base64,AA==", "1girl, mermaid", "She is a mermaid.", facts="All ink drawings.",
                                       sheet="COLOR MODE: full color")
-    assert isinstance(second[1]["content"], str) and "Fact sheet, from looking at the image:\nCOLOR MODE: full color" in second[1]["content"]
-    assert "Tags: 1girl, mermaid" in second[1]["content"] and "She is a mermaid." in second[1]["content"]
-    assert "Leave out the fact sheet's style and medium line" in style["system"] and "sparkles, bokeh circles" in style["system"]
+    parts = second[1]["content"]
+    assert [p["type"] for p in parts] == ["image_url", "text"] and style["step2_image"] is True
+    assert "Fact sheet, from looking at the image:\nCOLOR MODE: full color" in parts[1]["text"]
+    assert "Tags: 1girl, mermaid" in parts[1]["text"] and "She is a mermaid." in parts[1]["text"]
+    assert parts[1]["text"].index("Fact sheet") < parts[1]["text"].index("Tags:") < parts[1]["text"].index("Note from the owner")
+    for key in ("style-2step", "character-2step", "concept-2step"):
+        system = book[key]["system"]
+        assert "You are given the image, a fact sheet that was filled in from it, a list of tags" in system
+        assert "You do not see the image" not in system and "look at the image itself to verify what is actually drawn" in system
+        assert 'Never write that a body part, feature, or expression is "not visible"' in system
+    assert "Leave out the fact sheet's STYLE AND MEDIUM line entirely, AND strip any mention" in style["system"] and "sparkles, bokeh circles" in style["system"]
+    assert "Do not mistake pencil hatching or shading lines for fabric stripes" in style["sheet_system"]
+    assert "its own fill color (not the color of the text inside it)" in style["sheet_system"]
+    # A recipe can leave the image out of step 2: then the message is text alone.
+    blind = recipes.caption_messages({**style, "step2_image": False}, "data:image/png;base64,AA==", "1girl", "", sheet="COLOR MODE: full color")
+    assert isinstance(blind[1]["content"], str) and "COLOR MODE: full color" in blind[1]["content"]
     assert "fixed traits" in book["character-2step"]["system"] and "needs your concept" in recipes.ready(book["concept-2step"])
     # A copy stays two-step; emptying the fact sheet prompt makes it one request again; a half-made one is refused.
     mine = recipes.duplicate_recipe("style-2step", "Style, my two-step")
@@ -74,8 +87,9 @@ async def test_two_requests_write_one_caption(settings, folder):
     sheet = got["sheet"]
     assert sheet["error"] == "" and sheet["text"].startswith("COLOR MODE: full color") and "the owner says: She is a mermaid." in sheet["text"]
     assert "TEXT: none" in sheet["text"] and "EFFECTS: none" in sheet["text"]                 # step 1 had the image and no tags
-    assert len(sheet["request"]["messages"][1]["content"]) == 2 and isinstance(got["request"]["messages"][1]["content"], str)
-    assert "Written from a fact sheet (two squares, seed 3), with no image." in got["caption"] and "listed 2 tags" in got["caption"]
+    assert len(sheet["request"]["messages"][1]["content"]) == 2
+    assert [p["type"] for p in got["request"]["messages"][1]["content"]] == ["image_url", "text"]      # step 2: the image first
+    assert "Written from a fact sheet (two squares, seed 3), with an image." in got["caption"] and "listed 2 tags" in got["caption"]
     assert got["error"] == "" and got["shown"]["two_step"] is True
     # A failed fact sheet ends there: no caption request is sent.
     assert bad["caption"] == "" and bad["request"] is None and "The fact sheet (step 1) failed" in bad["error"]
@@ -96,7 +110,7 @@ async def test_candy_factory_makes_every_fact_sheet_first_and_keeps_them(setting
     image = project.store.image_by_rel("a (2).png")
     sheet, record = image["factsheet"], image["captionrun"]
     assert sheet["text"].startswith("COLOR MODE") and sheet["hint"] == "She is a mermaid." and "Tags:" not in sheet["message"]
-    assert record["recipe"]["id"] == "style-2step" and record["sheet"]["at"] == sheet["at"] and "with no image" in record["caption"]
+    assert record["recipe"]["id"] == "style-2step" and record["sheet"]["at"] == sheet["at"] and "with an image" in record["caption"]
     assert "Fact sheet, from looking at the image:\nCOLOR MODE" in record["message"] and "Tags: 1girl, mermaid" in record["message"]
     assert not factory.todo(project, "new") and factory.rows(project, [])[1]["sheet"].startswith("COLOR MODE")
 
@@ -152,7 +166,7 @@ async def test_taste_test_runs_a_two_step_recipe_beside_a_one_request_one(settin
     trial = project.store.trial(trial_id)
     two = next(r for r in trial["results"] if r["arm"] == "style-2step")
     one = next(r for r in trial["results"] if r["arm"] == "style")
-    assert two["sheet"]["text"].startswith("COLOR MODE") and "with no image" in two["caption"] and "sheet" not in one
+    assert two["sheet"]["text"].startswith("COLOR MODE") and "with an image" in two["caption"] and "sheet" not in one
     assert "Fact sheet, from looking at the image:\nCOLOR MODE" in two["message"]
     assert project.store.image_by_rel("a (1).png").get("factsheet") is None           # a test leaves Candy Factory's fact sheets alone
     d = trials.detail(trial)
@@ -278,3 +292,27 @@ async def test_clean_slate_deletes_tags_and_captions_and_never_a_hint(settings, 
     assert folder not in backup.parents
     assert project.clear(["readings"])["readings"] == 1 and not project.store.image_by_rel("a (1).png").get("multitag")
     assert factory.todo(project, "new") and len(factory.todo(project, "new")) == 3          # everything is to do again
+
+
+def test_step_2_can_be_switched_to_text_only_and_the_switch_is_kept(data_dir):
+    mine = recipes.duplicate_recipe("style-2step", "Style, two-step, blind")
+    assert mine["step2_image"] is True and recipes.step2_sees_image(mine)
+    saved = recipes.save_recipe(mine["id"], {"step2_image": False})
+    assert saved["step2_image"] is False and not recipes.step2_sees_image(recipes.get_recipe(mine["id"]))
+    # A two-step recipe saved before the switch existed sees the image; a one-request recipe has no such switch.
+    assert recipes.step2_sees_image({"sheet_system": "x"}) and "step2_image" not in recipes.save_recipe(mine["id"], {"sheet_system": ""})
+    recipes.delete_recipe(mine["id"])
+
+
+def test_the_checks_flag_the_new_style_words_and_not_visible():
+    from candycaption import checks
+    from candycaption.wordlists import DEFAULT_WORDLISTS
+    ban = next(j for j in DEFAULT_WORDLISTS["leave_out"] if j["id"] == "style")["phrases"]
+    found = lambda text, words=ban: [f["found"] for f in checks.check(text, words)]
+    assert found("A single brushstroke crosses the sky.") == [{"banned": ["brushstroke"]}]
+    assert found("Soft shading falls on her face.") == [{"banned": ["shading"]}]
+    assert found("Paint splatters and an ink splatter dot the wall.") == [{"banned": ["paint splatters", "ink splatter"]}]
+    assert found("She stands on shaded ground in the shade.") == []
+    # "not visible" is flagged for every recipe (no banned words needed), but not inside quotation marks.
+    assert found("Her feet are not visible.", []) == [{"format": ['"not visible" (a fact sheet placeholder)']}]
+    assert found('A sign reads "not visible".', []) == []

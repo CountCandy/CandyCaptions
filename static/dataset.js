@@ -230,7 +230,7 @@
         const picked = () => Object.keys(wipe).filter((key) => wipe[key]);
         const row = (key, label, help) => choice('checkbox', label, { checked: wipe[key], help, onchange: (e) => { wipe[key] = e.target.checked; render(); } });
         return h('div', { class: 'card' },
-            h('details', null,
+            h('details', { keep: 'pantry-clean-slate' },
                 h('summary', null, h('b', null, 'Clean Slate'), h('span', { class: 't-plain' }, 'delete tags and captions to start over')),
                 h('p', { class: 't-help', style: 'margin:12px 0' }, 'For testing: clears this folder\'s tags and captions, in the files and in what the app remembers, so the next run starts fresh. ',
                     h('b', null, 'Your hints are never deleted'), ': not an image\'s hint and not the dataset hint. Settings, jars, recipes and old tests in Taste Test stay too.'),
@@ -254,7 +254,7 @@
 
     function render() {
         if (!App.dataset.open) { panel.replaceChildren(openBar()); return; }
-        panel.replaceChildren(openBar(), factsCard(), healthCard(), grid(), wipeCard());
+        keepFocus(panel, () => panel.replaceChildren(openBar(), factsCard(), healthCard(), grid(), wipeCard()));
     }
 
     App.tabs.dataset = { show: () => act(null, async () => { if (App.dataset.open) await reload(); else render(); }), openFolder };

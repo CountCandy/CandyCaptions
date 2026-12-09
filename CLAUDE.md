@@ -26,7 +26,7 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - The browser never talks to the model server. Every model request goes through `client.py`, holds
   exactly one image and sets `stream` explicitly.
   Two exceptions: `style.explain` ("How does it differ?") sends four images to compare, and step 2 of a
-  two-step caption recipe sends none (it is given that image's fact sheet in its place).
+  two-step caption recipe with `step2_image` off sends none (it is given that image's fact sheet in its place).
 - A request holds only its own image's tags, hint and messages. Nothing from another image is ever sent.
   Earlier messages are resent in two places only, each within one image's own chat: the owner's tag notes, which
   continue that image's tag-check chat (step 3, and each arm of a tag-check test in Taste Test), and Sweet Talk
@@ -36,7 +36,8 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - Every step runs as a batch: one step over every image before the next step starts.
 - A caption recipe is one request with the image in front of the model, or two steps (the default since
   9 December, `recipes.two_step`): step 1 shows the model the image and the hints, never the tags, and it fills
-  in a fact sheet; step 2 gives it the fact sheet, the tags and the hints, no image, and it writes the caption.
+  in a fact sheet; step 2 gives it the image again, first, then the fact sheet, the tags and the hints, and it
+  writes the caption (a recipe's `step2_image: false` leaves the image out of step 2).
   The fact sheet is kept per image (the store's `factsheet` column) and goes out of date only with the image, its
   hint, the dataset hint or step 1's own wording; a changed tag or caption prompt reuses it. Either way the
   caption step returns only the caption, and the app does not rewrite it.

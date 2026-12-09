@@ -108,18 +108,21 @@
     // `then`: for a preview, what step 2's message will be once the fact sheet exists.
     function requestOverlay(title, body, message, sheet = null, then = '') {
         const system = (((body || {}).messages || []).find((m) => m.role === 'system') || {}).content || '(none)';
+        const users = ((body || {}).messages || []).filter((m) => m.role === 'user');
+        const sighted = !!users.length && Array.isArray(users[users.length - 1].content);
+        const step2Title = then || sighted ? 'Step 2: the message sent after the image' : 'Step 2: the message, with no image';
         const first = sheet ? ((((sheet.request || {}).messages || []).find((m) => m.role === 'system') || {}).content || '(none)') : '';
         overlay(h('div', { class: 'modal' },
             h('h2', null, 'Exact request: ', title),
-            h('p', { class: 'hint', style: 'margin:6px 0 12px' }, sheet || then ? 'A two-step recipe sends two requests for this caption. Step 1: one image and your hints, no tags. Step 2: the fact sheet, the tags and your hints, no image. Nothing from any other image is in either.'
+            h('p', { class: 'hint', style: 'margin:6px 0 12px' }, sheet || then ? 'A two-step recipe sends two requests for this caption. Step 1: one image and your hints, no tags. Step 2: the image again (unless the recipe switches that off), then the fact sheet, the tags and your hints. Nothing from any other image is in either.'
                 : 'This is everything the model is sent for this caption: one image and the text below. Nothing from any other image is in it.'),
             sheet ? [h('h3', null, 'Step 1: the message sent with the image'), h('pre', { class: 'payload' }, sheet.message || (((sheet.request || {}).messages || []).filter((m) => m.role === 'user').map((m) => (Array.isArray(m.content) ? m.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : m.content))[0]) || ''),
                 sheet.text || sheet.error ? [h('h3', { style: 'margin-top:12px' }, 'The fact sheet it wrote'), h('pre', { class: 'payload' }, sheet.text || `(failed: ${sheet.error})`)] : null,
                 h('details', null, h('summary', { class: 't-meta' }, 'Step 1\'s system prompt'), h('pre', { class: 'payload' }, first)),
                 h('details', null, h('summary', { class: 't-meta' }, 'Step 1\'s whole request, as sent'), h('pre', { class: 'payload' }, JSON.stringify(sheet.request || {}, null, 2))),
-                h('h3', { style: 'margin-top:12px' }, 'Step 2: the message, with no image')] : null,
+                h('h3', { style: 'margin-top:12px' }, step2Title)] : null,
             then ? [h('h3', null, 'Step 1: the message sent with the image'), h('pre', { class: 'payload' }, message),
-                h('h3', { style: 'margin-top:12px' }, 'Step 2: the message, with no image'), h('pre', { class: 'payload' }, then),
+                h('h3', { style: 'margin-top:12px' }, step2Title), h('pre', { class: 'payload' }, then),
                 h('p', { class: 'hint' }, 'Shown below: step 1\'s request. Step 2\'s system prompt is the recipe\'s caption prompt.')] : null,
             sheet || then ? null : h('h3', null, 'The message sent with the image'), then ? null : h('pre', { class: 'payload' }, message),
             h('h3', { style: 'margin-top:12px' }, 'System prompt'), h('pre', { class: 'payload' }, system),
@@ -268,7 +271,7 @@
                 h('button', { class: 'ghost small', disabled: busy || sysPicked.arms.length >= 6, onclick: () => { sysPicked.arms.push({ system: 'hybrid-b', recipe: '' }); renderLeft(); } }, 'Add an arm')),
                 { plain: 'a tagging system, and the prompt the model gets', help: 'One to six. One alone just shows what that system does; two or more are compared side by side. "Dataset\'s prompt" is the one picked in Label Maker (Tags). To compare two wordings, add the same system twice with different prompts; make the second prompt by duplicating one in Recipe Box (Prompts). The hybrid thresholds are the ones set in Label Maker; a copy is kept with the test.' }),
             twice ? notice('warn', 'Two arms are the same system with the same prompt.', 'Change one of them, or remove it.') : null,
-            h('details', { style: 'margin-bottom:12px' }, h('summary', { class: 't-help' }, 'What the two systems do'),
+            h('details', { style: 'margin-bottom:12px', keep: 'taste-systems-about' }, h('summary', { class: 't-help' }, 'What the two systems do'),
                 h('ul', { class: 't-help', style: 'margin:8px 0 0 16px' }, SYSTEMS.map(([, name, about]) => h('li', null, h('b', null, name), `: ${about}`)))),
             hybrid && !page.hybrid_installed && unread ? notice('warn', 'The hybrid taggers need PyTorch, an extra install.',
                 'Close the app, run install-taggers.bat in the app folder, and start it again.') : null,
@@ -390,7 +393,7 @@
                     result.same_text ? chip('warn', 'same text for every seed', { title: 'Both seeds gave word-for-word the same caption. Either the seed did not reach the model, or the answer is very settled.' }) : null,
                     h('button', { class: 'ghost small', onclick: () => requestOverlay(title, result.request || {}, result.message || '', result.sheet || null) }, 'Request'))),
             result.caption ? h('p', null, markFlags(result.caption, result.flags || [])) : null,
-            result.sheet && result.sheet.text ? h('details', null, h('summary', { class: 'hint' }, 'Fact sheet (step 1)'), h('pre', { class: 'payload' }, result.sheet.text)) : null,
+            result.sheet && result.sheet.text ? h('details', { keep: `taste-sheet-${title}` }, h('summary', { class: 'hint' }, 'Fact sheet (step 1)'), h('pre', { class: 'payload' }, result.sheet.text)) : null,
             (result.flags || []).length ? h('p', { class: 't-help taste-flags' }, chip('warn', 'code checks'), ' ', result.flag_line, '. Flags only: the caption is as the model wrote it.') : null,
             result.error ? notice('error', result.error) : null,
             result.partial ? h('details', null, h('summary', { class: 'hint' }, 'What it had written when it was stopped'), h('p', { class: 'hint' }, result.partial)) : null,
@@ -564,7 +567,7 @@
                     h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request and every tagger\'s scores' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
             h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Tagging systems · ${shownHints === 'with' ? 'with' : 'without'} hints shown · ${d.model || 'model not recorded'} · thinking ${(d.arms[0] || {}).thinking ? 'on' : 'off'} · seeds ${d.seeds.join(', ')} · ${d.count} results · ${d.state}. Nothing here is scored; export the test to hand it to your scoring model.`),
             d.classic_reviewed.length ? notice('warn', `Classic started from a reviewed list you had saved for ${plural(d.classic_reviewed.length, 'image')}, not from the tagger's own output.`, d.classic_reviewed.join(', ')) : null,
-            d.thresholds ? h('details', { style: 'margin-bottom:8px' }, h('summary', { class: 't-help' }, 'The hybrid thresholds this test ran with'),
+            d.thresholds ? h('details', { style: 'margin-bottom:8px', keep: 'taste-thresholds-used' }, h('summary', { class: 't-help' }, 'The hybrid thresholds this test ran with'),
                 h('p', { class: 't-meta', style: 'margin-top:4px' }, Object.entries(d.thresholds).filter(([k]) => k !== 'keep_meta').map(([k, v]) => `${k} ${v}`).join(' · '), ` · kept without a vote: ${(d.thresholds.keep_meta || []).join(', ') || 'none'}`)) : null,
             h('div', { class: 'table-wrap' }, h('table', null,
                 h('thead', null, h('tr', null, h('th', null, 'System'), h('th', { class: 'num', title: 'Tag lists made: one per image and seed' }, 'Lists'), h('th', { class: 'num' }, 'Need a look'),
@@ -651,7 +654,7 @@
 
     // The left column redraws on its own when you change a choice there, so nothing on the right moves.
     function renderLeft() {
-        if (leftSlot && leftSlot.isConnected) leftSlot.replaceChildren(runCard(), imagesCard());
+        if (leftSlot && leftSlot.isConnected) keepFocus(leftSlot, () => leftSlot.replaceChildren(runCard(), imagesCard()));
     }
 
     // A picture's width and height, so the page keeps room for it before it has loaded.

@@ -1,7 +1,7 @@
 """Step 5 of the new design: the code checks. They only flag; a caption is never changed.
 
 Since 9 December there is a fourth, "format": a literal "\\n", more than one paragraph, a double space, a raw tag
-(an underscore, as in grey_sweater_vest) or a rating code. And the banned word "signature" is let through when the
+(an underscore, as in grey_sweater_vest), a rating code, or the fact sheet's placeholder "not visible". And the banned word "signature" is let through when the
 image's hint speaks of a signature, because the caption prompt allows it then.
 
 Three checks, as design doc 4 (section 7, step 5) sets them, cut down from `lint.py` on `safer-captions`:
@@ -86,6 +86,8 @@ def check(caption: str, banned: list[str] | None = None, hint: str = "") -> list
             form.append("more than one paragraph")
         if re.search(r"\S {2,}\S", sentence) or (number == 0 and re.search(r"[.!?\"”] {2,}\S", caption or "")):
             form.append("a double space")
+        if re.search(r"\bnot visible\b", plain, re.I):
+            form.append("\"not visible\" (a fact sheet placeholder)")
         form += [f"a raw tag ({m.group(0)})" for m in _RAW_TAG.finditer(plain)]
         form += [f"a rating ({m.group(0)})" for m in _RATING.finditer(plain)]
         found = {

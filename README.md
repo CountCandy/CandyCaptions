@@ -207,9 +207,10 @@ two requests for each image, each as a batch over the whole folder:
 1. **The fact sheet.** The model sees the image, the dataset hint and the image's hint, and no tags. It fills
    in nine labeled lines: color mode, style and medium, framing and crop, subject, clothing, pose and hands,
    background and props, text, and drawn effects.
-2. **The caption.** The model gets the fact sheet, the reviewed tags and the hints, and no image, and writes
-   the caption. Your hints win over the fact sheet, and the fact sheet wins over the tags; the tags supply
-   names and exact terms.
+2. **The caption.** The model gets the image again, first, then the fact sheet, the reviewed tags and the
+   hints, and writes the caption. Your hints always win. Where the fact sheet and the tags disagree, or a tag
+   names something the fact sheet missed, the model looks at the image to settle it. (A recipe can switch the
+   image off in step 2, with "Step 2 sees the image too" in Recipe Box, to compare the two ways.)
 
 The fact sheet is kept for each image and shown under its caption in Candy Factory. It is made again only when
 the image, its hint, the dataset hint or the fact sheet prompt changes; a changed tag or caption prompt reuses

@@ -184,9 +184,9 @@
     }
 
     function render() {
-        panel.replaceChildren(h('div', { class: 'cols halves' },
+        keepFocus(panel, () => panel.replaceChildren(h('div', { class: 'cols halves' },
             h('div', null, serverCard(), advancedCard()),
-            h('div', null, stockCard(), modelCard(), soundCard())));
+            h('div', null, stockCard(), modelCard(), soundCard()))));
     }
 
     App.tabs.connect = { show: render };

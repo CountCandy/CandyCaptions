@@ -480,14 +480,14 @@ def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[
         "settings_not_sent_to_this_server": config.get("not_sent") or [],
         "note": "Each result is one image, one recipe (arm), one seed. A one-request recipe sends the image with the tags "
                 "and hints. A two-step recipe sends two requests: \"fact_sheet\" is what the model wrote from the image and "
-                "the hints alone (no tags), and the caption was then written from that fact sheet, the tags and the hints, "
-                "with no image. \"shown\" says what the caption request was given. Nothing was scored by the app.",
+                "the hints alone (no tags), and the caption was then written from the image again, that fact sheet, the tags and the "
+                "hints (\"step2_image\" false in \"shown\": without the image). \"shown\" says what the caption request was given. Nothing was scored by the app.",
         # Tests run before the model settings moved to Candy Shop (Connect) kept them with each arm instead.
         "model_settings": config.get("model_settings"),
         "dataset_hint": config.get("facts") or "",
         "one_change_warnings": arm_differences(config["arms"]),
         "arms": [{k: arm.get(k) for k in ("id", "name", "system", "request", "tags_line", "facts_line", "note_line", *SHEET_KEYS,
-                                           "thinking", "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
+                                           "step2_image", "thinking", "sampling", "max_tokens") if k in arm} for arm in config["arms"]],
         "tags_from": config.get("tags", "files"),
         "code_checks": {"what": "Flags only; no caption was changed. Banned words (the dataset's Leave-Out Jars), hedges, "
                                 "and a body part's own left or right. Text in quotation marks is skipped.",
@@ -527,8 +527,8 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
                 f"{', '.join(k.replace('_', ' ') for k in config['not_sent'])}"] if config.get("not_sent") else []),
              *([f"- Model settings (Candy Shop): {settings_line(config['model_settings'])}"] if config.get("model_settings") else []),
              "- A one-request recipe writes each caption with the image in front of the model. A two-step recipe first has the "
-             "model fill in a fact sheet from the image and the hints alone (no tags), then write the caption from the fact sheet, "
-             "the tags and the hints, with no image; its fact sheet is shown under each caption. Nothing here was scored by the app.",
+             "model fill in a fact sheet from the image and the hints alone (no tags), then write the caption from the image again, the fact "
+             "sheet, the tags and the hints (a recipe can switch the image off in step 2; each arm below says); its fact sheet is shown under each caption. Nothing here was scored by the app.",
              "- Code checks (flags only, no caption was changed): banned words, hedges, and a body part's own left or right. "
              "Text in quotation marks is skipped.",
              f"- Banned words checked: {', '.join(banned) if banned else '(none)'}", "",
@@ -538,7 +538,8 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
                   f"- Thinking: {'on' if (arm.get('thinking') or {}).get('caption') else 'off'}",
                   *([f"- Settings: {settings_line({**(arm.get('sampling') or {}), 'max_tokens': arm.get('max_tokens')})}"]
                     if "sampling" in arm else []),
-                  *(["- Two-step: yes. Step 1 (fact sheet) thinking: " + ("on" if (arm.get("thinking") or {}).get("sheet") else "off"),
+                  *(["- Two-step: yes. Step 1 (fact sheet) thinking: " + ("on" if (arm.get("thinking") or {}).get("sheet") else "off")
+                     + ". Step 2 sees the image: " + ("yes" if arm.get("step2_image") is not False else "no"),
                      f"- Step 1 request: {arm.get('sheet_request')}", f"- Fact sheet line in step 2: {arm.get('sheet_line')}"] if two_step(arm) else []),
                   f"- Request: {arm['request']}",
                   f"- Tags line: {arm.get('tags_line') or '(tags are not sent)'}",

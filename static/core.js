@@ -3,9 +3,18 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+// Fold-out sections (<details>) that stay as you left them. A page rebuilds its cards whenever a value changes, and
+// a rebuilt fold-out would snap shut; one made with { keep: 'a name' } remembers whether it was open.
+const KEPT_OPEN = new Map();
+
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs || {})) {
+        if (key === 'keep') {
+            if (KEPT_OPEN.get(value)) el.setAttribute('open', '');
+            el.addEventListener('toggle', () => KEPT_OPEN.set(value, el.open));
+            continue;
+        }
         if (value === false || value == null) continue;
         if (key === 'class') el.className = value;
         else if (key === 'html') el.innerHTML = value;
@@ -22,6 +31,26 @@ function h(tag, attrs, ...children) {
     children.forEach(add);
     if (tag === 'input' && el.type === 'range') rangeFill(el);
     return el;
+}
+
+// Rebuild part of a page without losing your place: the box you were in keeps the focus, what you had typed in it
+// and the cursor. `rebuild` replaces what is inside `container`; the new controls must come in the same order.
+function keepFocus(container, rebuild) {
+    const controls = () => (container ? [...container.querySelectorAll('input, select, textarea, button, summary')] : []);
+    const active = document.activeElement, at = container && container.contains(active) ? controls().indexOf(active) : -1;
+    const typed = at >= 0 && ['INPUT', 'TEXTAREA'].includes(active.tagName) && !['checkbox', 'radio'].includes(active.type)
+        ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
+    const scroll = window.scrollY;
+    rebuild();
+    const now = at >= 0 ? controls()[at] : null;
+    if (now && now.tagName === active.tagName) {
+        if (typed && now.type === active.type) {
+            now.value = typed.value;
+            try { now.setSelectionRange(typed.start, typed.end); } catch { /* number boxes have no selection */ }
+        }
+        now.focus({ preventScroll: true });
+    }
+    if (window.scrollY !== scroll) window.scrollTo({ top: scroll });
 }
 
 // A slider shows how far along it is: the part of the track before the knob is colored.

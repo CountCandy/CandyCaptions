@@ -1,6 +1,6 @@
 """The caption step. One request with the image in front of the model, or, for a two-step recipe (owner,
 9 December), two: the model first sees the image and the hints, no tags, and fills in a fact sheet; then it gets
-the fact sheet, the tags and the hints, no image, and writes the caption.
+the image again with the fact sheet, the tags and the hints, and writes the caption.
 
 Either way the model returns one paragraph. The paragraph is
 kept exactly as written; nothing here rewrites it. A loop guard stops a request that runs too long or
@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 
 from .client import ModelClient, ModelServerError, redact
 from .config import MODEL_DEFAULTS
-from .recipes import caption_messages, sampling_for, sheet_messages, split_tags, two_step
+from .recipes import caption_messages, sampling_for, sheet_messages, split_tags, step2_sees_image, two_step
 
 DEFAULT_LIMIT = 600          # seconds one request may take before the loop guard stops it
 REPEATS = 4                  # the same stretch of text this many times in a row is a loop
@@ -50,7 +50,8 @@ def build_request(client: ModelClient, model: str, recipe: dict[str, Any], image
                   note: str = "", seed: int | None = None, http_url: str | None = None,
                   settings: dict[str, Any] | None = None, facts: str = "", sheet: str = "") -> tuple[str, dict[str, Any]]:
     """(route, body): the caption request exactly as it will be sent. `settings` are the Candy Shop's model
-    settings. For a two-step recipe this is step 2: no image, and `sheet` is the fact sheet from step 1."""
+    settings. For a two-step recipe this is step 2: the image, then `sheet` (the fact sheet from step 1), the tags and
+    the hints."""
     settings = {**MODEL_DEFAULTS, **(settings or {})}
     return client.build(model, caption_messages(recipe, image_url, tags, note, http_url, facts, sheet),
                         sampling=sampling_for(settings, bool((recipe.get("thinking") or {}).get("caption")), seed),
@@ -72,7 +73,7 @@ def shown(recipe: dict[str, Any], tags: str, note: str, facts: str = "") -> dict
     listed = split_tags(tags) if recipe.get("tags_line") else []
     hint = note.strip() if recipe.get("note_line") else ""
     return {"tags": len(listed), "hint": bool(hint), "facts": bool(facts.strip() and recipe.get("facts_line")),
-            "two_step": two_step(recipe)}
+            "two_step": two_step(recipe), **({"step2_image": step2_sees_image(recipe)} if two_step(recipe) else {})}
 
 
 async def _send(client: ModelClient, route: str, body: dict[str, Any], limit: float, cut_off: str,

@@ -155,16 +155,19 @@
                 tags ? null : field('Kind of dataset', kindSelect, { help: 'Which group it is listed in, and which default it can be.' })),
             tags ? null : h('div', { class: 'well', style: 'margin-bottom:16px' },
                 h('h3', null, 'Step 1: the fact sheet', h('span', { class: 't-plain' }, 'only for a two-step recipe; leave the prompt empty for one request')),
-                h('p', { class: 't-help', style: 'margin-bottom:12px' }, twoStep() ? 'This recipe sends two requests for each image. Step 1: the model sees the image, the dataset hint and the image\'s hint, never the tags, and fills in a fact sheet. Step 2: it gets the fact sheet, the tags and the hints, with no image, and writes the caption with the system prompt below.'
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, twoStep() ? 'This recipe sends two requests for each image. Step 1: the model sees the image, the dataset hint and the image\'s hint, never the tags, and fills in a fact sheet. Step 2: it gets the image again (first, unless you switch that off below), then the fact sheet, the tags and the hints, and writes the caption with the system prompt below.'
                     : 'This recipe sends one request: the image with the tags and hints. Write a fact sheet prompt here to make it two-step.'),
                 field('Fact sheet prompt', box('sheet_system', twoStep() ? 14 : 3, { class: 'recipe-system', onchange: () => render() }), { plain: 'step 1\'s standing instructions' }),
                 twoStep() ? h('div', { class: 'fields' },
                     field('Step 1 request', box('sheet_request', 2), { plain: 'the message sent with the image', help: 'The dataset hint line and the hint line below are added after it. The tags line is not.' }),
                     field('Fact sheet line', box('sheet_line', 2), { plain: 'in step 2', help: 'How step 2 is given the fact sheet; {sheet} is the fact sheet.' })) : null,
                 twoStep() ? choice('checkbox', 'Thinking on for the fact sheet', { checked: !!draft.thinking.sheet,
-                    onchange: (e) => { draft.thinking.sheet = e.target.checked; changed(); } }) : null),
+                    onchange: (e) => { draft.thinking.sheet = e.target.checked; changed(); } }) : null,
+                twoStep() ? choice('checkbox', 'Step 2 sees the image too', { checked: draft.step2_image !== false,
+                    help: 'On: the image is sent again in step 2, before the fact sheet, so the model can check the fact sheet and the tags against it. Off: step 2 writes from the text alone. To compare the two in Taste Test, duplicate the recipe and switch this off in the copy.',
+                    onchange: (e) => { draft.step2_image = e.target.checked; changed(); render(); } }) : null),
             field(tags ? 'System prompt' : twoStep() ? 'Caption prompt (step 2)' : 'System prompt', box('system', 18, { class: 'recipe-system' }), {
-                plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : twoStep() && !tags ? 'the standing instructions for writing the caption; the model has the fact sheet, not the image' : 'the standing instructions for the model',
+                plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : twoStep() && !tags ? draft.step2_image === false ? 'the standing instructions for writing the caption; the model has the fact sheet, not the image' : 'the standing instructions for writing the caption; the model has the image and the fact sheet' : 'the standing instructions for the model',
                 help: audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze", so the prompt has to ask for those. The candidate tags, the pick-one groups and the three menus are added after it by the app.'
                     : tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
             audit ? null : field('Request', box('request', tags ? 2 : 3), { plain: twoStep() && !tags ? 'the message step 2 starts with' : 'the message sent with the image',
@@ -226,7 +229,7 @@
                     toast(`Saved the "${jar.name}" jar.`);
                     render(jar.id);
                 }) }, 'Save this jar');
-                return h('details', { class: 'jar-edit', 'data-jar': jar.id },
+                return h('details', { class: 'jar-edit', 'data-jar': jar.id, keep: `recipes-jar-${jar.id}` },
                     h('summary', null, h('b', null, jar.name), h('span', { class: 't-meta' }, ` · ${(jar.tags || []).length} tags, ${(jar.phrases || []).length} caption words · ticked at first for ${jar.starts}`),
                         jar.changed ? h('span', null, ' ', chip('info', 'edited')) : null),
                     h('p', { class: 't-help' }, jar.why),
@@ -250,7 +253,7 @@
     // The word lists: the Leave-Out Jars and the tag groups a jar can take in. Kept here, below the recipes, as one block of JSON.
     function wordlistCard() {
         const area = h('textarea', { class: 'mono', rows: 16, spellcheck: 'false', 'aria-label': 'Word lists, as JSON' }, JSON.stringify(App.wordlists, null, 2));
-        return h('details', { class: 'card', style: 'margin-top:24px' },
+        return h('details', { class: 'card', style: 'margin-top:24px', keep: 'recipes-word-lists' },
             h('summary', null, 'Word lists: the Leave-Out Jars and their tag groups'),
             h('p', { class: 't-help', style: 'margin:12px 0 8px' },
                 '"leave_out" holds each Leave-Out Jar, edited above. "tag_groups" holds the tag groups a jar can take in by name, such as "style".'),

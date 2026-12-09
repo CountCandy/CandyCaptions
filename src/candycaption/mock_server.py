@@ -208,7 +208,7 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             sentence = f"A {words[int(body.get('seed') or 0) % len(words)]} drawing of two squares on a flat background."
             sentence += f" The request listed {count} tags." if count else " The request listed no tags."
             if "write the caption from this fact sheet" in lower:
-                # Step 2: no image, and the fact sheet in its place.
+                # Step 2: the fact sheet, with the image again or (the recipe's choice) without it.
                 sheet = re.search(r"^SUBJECT: (.*)$", text, re.M)
                 sentence += f" Written from a fact sheet ({sheet.group(1).strip() if sheet else 'missing'})" \
                             f"{', with an image' if image else ', with no image'}."

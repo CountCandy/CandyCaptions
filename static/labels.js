@@ -128,7 +128,7 @@
             hybridScope === 'all' ? choice('checkbox', 'Run the three taggers again too', { checked: hybridAgain, disabled: running,
                 help: `${hy.scored} of ${c.images} images already have all three readings; without this they are reused.`,
                 onchange: (e) => { hybridAgain = e.target.checked; } }) : null,
-            h('details', null, h('summary', null, `Thresholds for ${SYSTEM_NAMES[system]}`),
+            h('details', { keep: 'labels-thresholds' }, h('summary', null, `Thresholds for ${SYSTEM_NAMES[system]}`),
                 h('p', { class: 't-help', style: 'margin:8px 0' }, 'How sure each tagger must be for its vote to count. Hover over a box to see its starting value. A change needs no new reading by the taggers, but lists already made are marked out of date until you run them again.'),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     number(`${p}.pixai.general`, 'PixAI, general'), number(`${p}.canary.general`, 'Canary, general'), number(`${p}.convnext.general`, 'ConvNeXtV2, general'),
@@ -236,7 +236,7 @@
             h('p', { class: 't-help' }, `Step 1. The tagger reads each image and writes its tags next to it, minus what the Leave-Out Jars and your lists keep out. ${c.tagged} of ${c.images} images have a tag file.`),
             field('Which images', select),
             lists.tags_locked ? notice('info', 'The tag files that are here are locked.', 'Only images with no tag file get one. Untick the lock under Settings to change that.') : null,
-            h('details', null, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
+            h('details', { keep: 'labels-classic-settings' }, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
                 h('div', { class: 'fields' },
                     field('General tags', bar('tagger_general', 0.35), { help: 'How sure the tagger must be.' }),
                     field('Character tags', bar('tagger_character', 0.80), { help: 'Higher: a wrong name does more harm.' })),
@@ -579,9 +579,9 @@
         return h('div', null,
             h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing + (c.gaze || 0)} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
             Object.keys(hy.conflicts || {}).length ? h('p', { class: 't-meta' }, 'Pick-one questions: ', Object.entries(hy.conflicts).map(([name, tags]) => `${name} (${tags.join(', ')})`).join('; ')) : null,
-            (hy.filtered || []).length ? h('details', null, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
+            (hy.filtered || []).length ? h('details', { keep: `labels-filtered-${row.id}` }, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, hy.filtered.map((f) => tag(f.tag, { class: 'taste-below', title: `${f.why}. ${Object.entries(f.votes).map(([m, s]) => `${TAGGERS[m]} ${Math.round(s * 100)}%`).join(', ')}` })))) : null,
-            dropped.length ? h('details', null, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
+            dropped.length ? h('details', { keep: `labels-dropped-${row.id}` }, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, dropped.map((d) => mark(tag(d.tag, { class: 'clickable taste-below', title: `${d.why}. Click to add it.`, onclick: () => hand(row.id, 'add', d.tag) }), d.tag)))) : null);
     }
 
@@ -722,7 +722,7 @@
 
     let leftSlot = null;
     function renderLeft() {
-        if (leftSlot) leftSlot.replaceChildren(systemCard(), ...(page.system === 'classic' ? [taggerCard(), checkCard()] : [hybridCard()]), jarsCard());
+        if (leftSlot) keepFocus(leftSlot, () => leftSlot.replaceChildren(systemCard(), ...(page.system === 'classic' ? [taggerCard(), checkCard()] : [hybridCard()]), jarsCard()));
     }
 
     function render() {

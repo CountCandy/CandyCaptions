@@ -105,7 +105,7 @@
                 r.text && r.error && !r.edited ? notice('warn', r.error) : null,
                 h('p', { class: 't-help' }, h('b', null, 'Hint: '), r.hint || h('span', { class: 'muted' }, 'none'), ' ',
                     h('a', { href: '#', onclick: (e) => { e.preventDefault(); openImage(r); } }, r.hint ? 'Change' : 'Add one')),
-                h('details', { class: 'sorting-more' }, h('summary', { class: 't-meta' }, `Tags sent (${r.tags_from})${r.recipe ? ` · ${r.recipe}` : ''}`),
+                h('details', { class: 'sorting-more', keep: `sorting-more-${r.id}` }, h('summary', { class: 't-meta' }, `Tags sent (${r.tags_from})${r.recipe ? ` · ${r.recipe}` : ''}`),
                     h('p', { class: 't-help' }, r.tags || 'none')),
                 editing.has(r.id) ? null : h('div', { class: 'row sorting-actions' },
                     h('button', { class: r.looked ? 'quiet small' : 'small', onclick: (e) => act(e.target, async () => {
