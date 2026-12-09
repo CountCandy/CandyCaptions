@@ -120,10 +120,10 @@ async def test_the_tag_check_runs_on_every_tagged_image_and_writes_no_tag_file(s
     assert floof["check"]["settled"]["remove"] == ["mock_wrong"] and floof["check"]["settled"]["unsure"] == ["mock_unsure"]
     assert tagcheck.final_tags(floof) == ["1girl", "apron", "fox ears", "mock_unsure"]      # A to Z
     sent = floof["check"]["request"]
-    assert sent["messages"][0]["content"] == tagcheck.PROMPT_C and sent["temperature"] == 0.2 and sent["stream"] is True
+    assert sent["messages"][0]["content"] == tagcheck.PROMPT_C and sent["temperature"] == 0.3 and sent["stream"] is True
     assert sent["messages"][1]["content"][1]["text"].endswith("Note from the owner: A shrine maiden outfit.")
     assert sent["chat_template_kwargs"] == {"enable_thinking": True} and floof["check"]["thought"] is True
-    assert sent["top_k"] == 40 and sent["max_tokens"] == 1000 + 4096        # Candy Shop's model settings, with thinking room
+    assert sent["top_k"] == 40 and sent["max_tokens"] == 1000 + 8192        # Candy Shop's model settings, with thinking room
     assert "data:image" not in str(sent)
     # A tag the model did not place is kept, and shown.
     yas = tagcheck.view(project.store.image_by_rel("Yas (11).png"), ["1girl", "mermaid", "mock_skip"])

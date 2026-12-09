@@ -192,7 +192,8 @@ async def run_one(client: ModelClient, config: dict[str, Any], arm: dict[str, An
         out["flags"] += crosscheck.run(caption, split_tags(tags), item.get("sheet") or "", item.get("sure"), config.get("median_words") or 0.0)
     if arm["method"] in ("critic", "both"):
         recipe = config["recipe"]
-        settings = {**MODEL_DEFAULTS, **(settings or {})}
+        # The critic keeps its own low temperature, whatever Candy Shop's is: it reports, it does not write.
+        settings = {**MODEL_DEFAULTS, **(settings or {}), "temperature": CRITIC_TEMPERATURE}
         messages = critic_messages(recipe, url, caption, tags if arm.get("tags") else "", item.get("note") or "", config.get("facts") or "", http_url)
         route, body = client.build(config["critic_model"], messages, sampling=sampling_for(settings, bool(arm.get("thinking")), seed),
                                    max_tokens=int(settings["max_tokens"]), stream=True, think=True)
@@ -332,3 +333,186 @@ def export_markdown(trial: dict[str, Any], settings_line: Callable[[dict[str, An
             lines += [_flag_line(f) for f in r["flags"]]
         lines += [""]
     return "\n".join(lines).rstrip() + "\n"
+
+
+# -- Candy Factory's caption check ---------------------------------------------------------------------
+# The same methods, run as a step after the captions are written. What it finds is kept with each image (the
+# store's `critique` column) and shown in Candy Factory and the Sorting Table, and Sweet Talk is told about it.
+# A check belongs to the exact caption it read: once the caption changes, the check is out of date and not shown
+# as current.
+
+CRITIC_TEMPERATURE = 0.2
+
+
+def caption_now(project: Project, image: dict[str, Any]) -> str:
+    """The caption as it stands: the file when there is one, else the one Candy Factory wrote and has not saved."""
+    return project.read_caption(image).strip() or ((image.get("captionrun") or {}).get("caption") or "").strip()
+
+
+def critique(project: Project, image: dict[str, Any], text: str | None = None) -> dict[str, Any] | None:
+    """What the page shows of this image's caption check, or None when it has never been checked.
+    "stale": the caption has changed since, so the flags are about an older text."""
+    record = image.get("critique") or {}
+    if not record.get("at"):
+        return None
+    text = caption_now(project, image) if text is None else text
+    return {"at": record["at"], "verdict": record.get("verdict") or "clean", "flags": record.get("flags") or [], "error": record.get("error") or "",
+            "method": record.get("method") or "", "model": record.get("model") or "", "seconds": record.get("seconds") or 0,
+            "stale": (record.get("caption") or "").strip() != text.strip()}
+
+
+def talk_lines(found: dict[str, Any] | None) -> str:
+    """The caption check's findings as lines for Sweet Talk, or "" when there is nothing current to tell."""
+    if not found or found["stale"] or not found["flags"]:
+        return ""
+    lines = []
+    for f in found["flags"]:
+        kind = crosscheck.NAMES.get(f["kind"], f["kind"].replace("_", " "))
+        if f["source"] == "critic":
+            lines.append(f"- {kind}: \"{f['quote']}\": {f['why']}" if f.get("quote") else f"- {kind}: {f['why']}")
+        else:
+            lines.append(f"- {kind}: {f['why']}")
+    return "\n".join(lines)
+
+
+def to_check(project: Project, scope: str = "new", ids: list[int] | None = None) -> list[dict[str, Any]]:
+    """The images a check takes: every image with a caption ("all"), or only those never checked, whose check
+    failed, or whose caption changed since ("new")."""
+    out = []
+    for image in project.store.images():
+        if (image.get("health") or {}).get("unreadable") or image.get("missing"):
+            continue
+        text = caption_now(project, image)
+        if not text or (ids is not None and image["id"] not in ids):
+            continue
+        found = critique(project, image, text)
+        if ids is not None or scope == "all" or not found or found["stale"] or found["error"]:
+            out.append(image)
+    out.sort(key=lambda image: natural_key(image["rel"]))
+    return out
+
+
+class CheckRun:
+    """Bad Apples over the dataset's captions, a few at a time. One step, once over each image; nothing is retried."""
+
+    def __init__(self, project: Project, app_settings: dict[str, Any], publish: Callable[[dict[str, Any]], None],
+                 client_factory: Callable[[dict[str, Any]], ModelClient] = ModelClient, image_base_url: str | None = None):
+        from .config import requests_at_once
+        self.project, self.app, self.publish = project, app_settings, publish
+        self.client_factory, self.image_base_url = client_factory, image_base_url
+        self.state, self.message = "idle", ""
+        self.done = self.total = self.failed = self.flagged = 0
+        self.at_once = requests_at_once(app_settings)
+        self.method, self.model = "both", ""
+        self.now: dict[int, str] = {}
+        self._stop = False
+        self._task: Any = None
+
+    @property
+    def busy(self) -> bool:
+        return self.state == "running"
+
+    def status(self) -> dict[str, Any]:
+        return {"state": self.state, "message": self.message, "done": self.done, "total": self.total, "failed": self.failed,
+                "flagged": self.flagged, "method": self.method, "model": self.model, "at_once": self.at_once,
+                "stopping": self._stop and self.busy, "now": list(self.now.values())}
+
+    def _tell(self) -> None:
+        self.publish({"type": "check_progress", **self.status()})
+
+    def start(self, images: list[dict[str, Any]], method: str = "both", picked: str = "") -> None:
+        import asyncio
+        if self.busy:
+            raise AppleError("The captions are already being checked.")
+        if method not in METHODS:
+            raise AppleError("Pick a method for the check.")
+        if not images:
+            raise AppleError("Every caption has a check that is up to date. Choose \"Every caption\" to check them all again.")
+        asks = method != "code"
+        critic = str(self.app.get("critic_model") or "").strip() or str(self.app.get("model") or "").strip()
+        if asks and not critic:
+            raise AppleError("No critic model is chosen. Pick one in Candy Shop (Connect), under \"Caption critic\".")
+        self.recipe = critic_recipe(picked) if asks else None
+        self.method, self.model = method, critic if asks else ""
+        self.state, self.message, self._stop = "running", "", False
+        self.done = self.failed = self.flagged = 0
+        self.total = len(images)
+        self._task = asyncio.create_task(self._run([image["id"] for image in images]))
+
+    def stop(self) -> None:
+        """Start no new check. The ones in flight finish, and everything finished is kept."""
+        self._stop = True
+        self._tell()
+
+    async def wait(self) -> None:
+        if self._task:
+            await self._task
+
+    async def _run(self, image_ids: list[int]) -> None:
+        import asyncio
+        from .config import model_settings
+        from .imaging import prepare_data_url
+        project, store = self.project, self.project.store
+        settings = model_settings(self.app)
+        background = store.settings().get("background", "#ffffff")
+        held = tagcheck.held_tags(project)
+        every = [caption_now(project, i) for i in store.images()]
+        arm = {"id": self.method, "method": self.method, "tags": self.method == "both", "thinking": self.app.get("critic_thinking", True) is not False}
+        base = {"recipe": self.recipe, "critic_model": self.model, "limit": 600, "facts": tagcheck.known_facts(project),
+                "median_words": crosscheck.usual_length([c for c in every if c])}
+        client = self.client_factory(self.app)
+        gate = asyncio.Semaphore(self.at_once if self.method != "code" else 16)
+
+        async def one(image_id: int) -> None:
+            async with gate:
+                if self._stop:
+                    return
+                image = store.image(image_id)
+                text = caption_now(project, image) if image else ""
+                if not text:
+                    self.done += 1
+                    return
+                self.now[image_id] = image["rel"]
+                self._tell()
+                record = image.get("captionrun") or {}
+                mine = (record.get("caption") or "").strip() == text
+                tags = record.get("tags") if mine and record.get("tags") is not None else ", ".join(tagcheck.for_model(split_tags(project.read_tags(image)), held))
+                item = {"caption": text, "tags": ", ".join(split_tags(tags or "")), "note": (image.get("note") or "").strip(),
+                        "sheet": ((image.get("factsheet") or {}).get("text") or "") if mine else "", "sure": _sure(image)}
+                try:
+                    url = "" if self.method == "code" else await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]), background)
+                    http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url and url else None
+
+                    async def live(kind: str, text_: str) -> None:
+                        return None
+
+                    result = await run_one(client, {**base, "captions": {_key(image_id, 1, True): item}}, arm, image, url, http_url, True, 1, settings, live)
+                    check = result["check"] or {}
+                    store.update_image(image_id, critique={
+                        "at": time.time(), "caption": text, "method": self.method, "model": self.model, "verdict": result["verdict"],
+                        "flags": result["flags"], "ok": result["ok"], "error": result["error"], "seconds": result["seconds"],
+                        "reply": check.get("reply") or "", "reasoning": check.get("reasoning") or "", "message": check.get("message") or "",
+                        "prompt": (self.recipe or {}).get("name") or ""})
+                    self.failed += 1 if result["error"] else 0
+                    self.flagged += 1 if result["verdict"] == "flagged" else 0
+                except Exception as exc:        # noqa: BLE001 - one image's failure is marked on it; the others go on
+                    store.update_image(image_id, critique={"at": time.time(), "caption": text, "method": self.method, "model": self.model,
+                                                           "verdict": "clean", "flags": [], "ok": None, "seconds": 0,
+                                                           "error": f"The check could not run on this caption: {exc}"})
+                    self.failed += 1
+                finally:
+                    self.now.pop(image_id, None)
+                    self.done += 1
+                    self._tell()
+
+        try:
+            await asyncio.gather(*(one(image_id) for image_id in image_ids))
+            self.state = "stopped" if self._stop and self.done < self.total else "done"
+            self.message = (f"Stopped. {self.done} of {self.total} captions checked." if self.state == "stopped" else
+                            f"Caption check done: {self.done} checked, {self.flagged} flagged" + (f", {self.failed} need a look." if self.failed else "."))
+        except Exception as exc:            # noqa: BLE001
+            self.state, self.message = "failed", f"The caption check stopped: {exc}"
+        finally:
+            await client.close()
+            self.now = {}
+            self._tell()

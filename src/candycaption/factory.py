@@ -24,7 +24,7 @@ import logging
 import time
 from typing import Any, Callable
 
-from . import checks, tagcheck
+from . import apples, checks, tagcheck
 from .capstep import DEFAULT_LIMIT, write_caption, write_sheet
 from .client import ModelClient, ModelServerError
 from .config import model_settings, requests_at_once
@@ -152,6 +152,8 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
             "sheet_seconds": (record.get("sheet") or {}).get("seconds"),
             "flags": flags, "flag_line": checks.summary(flags) if flags else "",
             "stale": out_of_date(project, image),
+            # The caption check (Bad Apples): what it found on this caption, and whether the caption changed since.
+            "critique": apples.critique(project, image) if caption or in_file else None,
         })
     out.sort(key=lambda row: natural_key(row["rel"]))
     return out

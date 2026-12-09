@@ -46,11 +46,13 @@ def save_json(name: str, value: Any) -> None:
 # The model settings every step of the new design uses: Taste Test (Test bench), the tag check and tag notes.
 # Set in Candy Shop (Connect); recipes hold only the prompts and thinking. Temperature 0.4, Top K 40, Top P 0.95
 # and Min P 0.05 are what every hand test used. No repeat penalty is set, so the server's own value applies.
-# Temperature 0.2 since 9 December: at 0.4, two seeds of one caption disagreed on colors, gaze and small props.
+# Temperature 0.3 since 9 December: at 0.4, two seeds of one caption disagreed on colors, gaze and small props, and
+# at 0.2 the thinking could loop. The caption critic (Bad Apples) keeps its own 0.2. Thinking room 8192: at 4096 a
+# dense image used all of it and lost its answer.
 MODEL_DEFAULTS: dict[str, Any] = {
-    "temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+    "temperature": 0.3, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
     "max_tokens": 1000,            # the longest answer, in tokens; about 700 words
-    "max_tokens_thinking": 4096,   # extra room for thinking, on top of the answer
+    "max_tokens_thinking": 8192,   # extra room for thinking, on top of the answer
     "long_side": 1536,             # the picture is scaled so its longer side is this many pixels
 }
 
@@ -64,6 +66,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # The Caption critic: the model Bad Apples (the caption check in Taste Test) asks. Empty: the model above, which
     # shares the caption model's blind spots; a model from another family is the point.
     "critic_model": "",
+    # Candy Factory's caption check: which Bad Apples method it runs ("both", "critic" or "code") and whether the
+    # critic thinks first.
+    "critic_method": "both",
+    "critic_thinking": True,
     # What the connected server was seen to support. Filled by Test connection.
     "caps": {},
     "request_timeout": 300,
@@ -121,10 +127,15 @@ def load_settings() -> dict[str, Any]:
         for key, (old, new) in MOVED_DEFAULTS.items():
             if key in saved and saved[key] == old:
                 settings[key] = new
-    # 9 December: the temperature went from 0.4 to 0.2. A saved 0.4 is moved once; any other value is the owner's.
-    if saved and moved < 2 and (saved.get("model_settings") or {}).get("temperature") == 0.4:
-        settings["model_settings"]["temperature"] = 0.2
-    settings["defaults_moved"] = 2
+    # 9 December: the temperature went from 0.4 to 0.2 and then 0.3, and the thinking room from 4096 to 8192. A saved
+    # value that is still an old default is moved once; any other value is the owner's.
+    was = saved.get("model_settings") or {}
+    if saved and moved < 3:
+        if was.get("temperature") == 0.2 or (moved < 2 and was.get("temperature") == 0.4):
+            settings["model_settings"]["temperature"] = 0.3
+        if was.get("max_tokens_thinking") == 4096:
+            settings["model_settings"]["max_tokens_thinking"] = 8192
+    settings["defaults_moved"] = 3
     return settings
 
 

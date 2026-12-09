@@ -426,6 +426,16 @@
         return h('div', { class: 'tagrev-search' }, input, searchCount);
     }
 
+    // A line above the list when the audit lost votes, so it is seen at once on a large batch.
+    let lostSlot = null;
+    function lostNote() {
+        const lost = page.images.filter((row) => row.checked && row.votes_lost);
+        if (!lost.length) return '';
+        const votes = lost.reduce((n, row) => n + row.votes_lost, 0);
+        return notice('warn', `${plural(lost.length, 'image')} lost ${plural(votes, 'vote')} in the audit.`,
+            'A vote is lost when its reply cannot be read, most often because the model used all its thinking room and never answered. The votes that were read still decided. Raise "Thinking room" under "Thresholds for Hybrid B" and audit those images again; each one is marked in the list.');
+    }
+
     function reviewCard() {
         listSlot = h('div', { class: 'tagrev-list' });
         footSlot = h('div', { class: 'card-foot tagrev-foot' }, ...footParts());
@@ -434,6 +444,7 @@
             h('div', { class: 'card-head' }, h('h2', null, 'Tag review', h('span', { class: 't-plain' }, 'step 3, every image as the model sorted its tags')), filterSlot),
             h('p', { class: 't-help' }, 'Click a kept tag to take it out, a removed one to put it back. Where the model got it wrong, write tag notes under the hint, then send them all with the button at the bottom.'),
             searchBox(),
+            lostSlot = h('div', null, lostNote()),
             listSlot, footSlot);
     }
 
@@ -621,6 +632,7 @@
         else out.push(chip('ok', row.notes_round ? 'notes applied' : row.hybrid ? 'audited' : 'checked'));
         if (row.system !== 'classic') out.push(tag(SYSTEM_NAMES[row.system]));
         if (row.stale) out.push(chip('warn', 'out of date'));
+        if (row.votes_lost) out.push(chip('warn', `${row.votes_lost} of ${row.votes_asked} votes lost`, { title: 'That many of the audit\'s votes could not be read, most often because the model used all its thinking room and never answered. The votes that were read decided. Raise "Thinking room" under "Thresholds for Hybrid B", then audit this image again.' }));
         if (row.notes_state === 'unsent') out.push(chip('info', 'notes not sent'));
         if (row.notes_state === 'changed') out.push(chip('info', 'notes changed'));
         if (!row.stale) out.push(row.in_file ? tag('in the tag file', { title: row.saved_at ? `Saved ${new Date(row.saved_at * 1000).toLocaleString()}` : 'The tag file already holds this list.' })
@@ -639,10 +651,9 @@
     }
 
     function addByHand(row) {
-        const input = h('input', { type: 'text', placeholder: 'add a tag by hand', 'data-focus': `add-${row.id}`, 'aria-label': `Add a tag to ${row.rel}`,
-            onkeydown: (e) => { if (e.key === 'Enter') add(); } });
-        const add = () => { if (input.value.trim()) hand(row.id, 'add', input.value); };
-        return h('div', { class: 'row tagrev-add' }, input, h('button', { class: 'quiet small', onclick: add }, 'Add'));
+        const typing = tagInput({ imageId: row.id, label: `Add a tag to ${row.rel}`, attrs: { 'data-focus': `add-${row.id}` },
+            onpick: (tagText) => hand(row.id, 'add', tagText) });
+        return h('div', { class: 'row tagrev-add' }, typing.box, h('button', { class: 'quiet small', onclick: () => typing.take() }, 'Add'));
     }
 
     function pictureSize(id) {
@@ -672,6 +683,7 @@
     // in a redrawn image, it comes back to the same box.
     function drawList(all) {
         if (!listSlot) return;
+        if (lostSlot && lostSlot.isConnected) lostSlot.replaceChildren(lostNote());
         const rows = page.images.filter(shown);
         const active = document.activeElement;
         // Only a text box you are writing in holds its image back; a clicked tag or the add box may be redrawn.

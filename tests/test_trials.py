@@ -37,8 +37,8 @@ def test_writing_prompt_is_the_decided_text():
 def test_model_settings_are_the_hand_tests_and_are_checked(settings):
     from candycaption.config import model_settings
 
-    assert model_settings({}) == {"temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
-                                  "max_tokens": 1000, "max_tokens_thinking": 4096, "long_side": 1536}
+    assert model_settings({}) == {"temperature": 0.3, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+                                  "max_tokens": 1000, "max_tokens_thinking": 8192, "long_side": 1536}
     changed = recipes.check_model_settings({"temperature": "0.2", "repeat_penalty": ""}, model_settings({}))
     assert changed["temperature"] == 0.2 and changed["repeat_penalty"] is None and changed["top_k"] == 40
     with pytest.raises(recipes.RecipeError, match="between"):
@@ -47,7 +47,7 @@ def test_model_settings_are_the_hand_tests_and_are_checked(settings):
         recipes.check_model_settings({"max_tokens": ""})
     sampling = recipes.sampling_for(changed, True, 2)
     assert sampling == {"temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "thinking": True,
-                        "max_tokens_thinking": 4096, "long_side": 1536, "seed": 2}
+                        "max_tokens_thinking": 8192, "long_side": 1536, "seed": 2}
 
 
 def test_message_matches_the_design_doc():
@@ -164,7 +164,7 @@ async def test_one_request_writes_the_caption(settings, dataset):
     assert seen and seen[-1].strip() == one["caption"]          # the words arrived as they were written
     assert two["caption"] != one["caption"] and two["shown"] == {"tags": 3, "hint": False, "facts": False, "two_step": False}
     body = one["request"]
-    assert body["seed"] == 1 and body["temperature"] == 0.2 and body["stream"] is True
+    assert body["seed"] == 1 and body["temperature"] == 0.3 and body["stream"] is True
     assert body["chat_template_kwargs"] == {"enable_thinking": True} and one["thought"] is True
     assert one["thinking"]                                         # the thinking is kept apart from the caption
     assert "repeat_penalty" not in body                            # left to the server, as in the hand tests

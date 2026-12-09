@@ -64,15 +64,16 @@ def test_banned_words_match_a_hyphen_or_a_space():
     assert found("The painter splattered ink.", words) == []
 
 
-def test_the_default_temperature_is_lower_and_a_saved_old_default_moves_once(data_dir):
-    assert model_settings({})["temperature"] == 0.2
+def test_the_default_temperature_and_thinking_room_move_once(data_dir):
+    assert model_settings({})["temperature"] == 0.3 and model_settings({})["max_tokens_thinking"] == 8192
     data_dir.mkdir(parents=True, exist_ok=True)
-    save_json("settings.json", {"defaults_moved": True, "model_settings": {"temperature": 0.4, "top_k": 40}})
-    assert load_settings()["model_settings"]["temperature"] == 0.2
-    save_json("settings.json", {"defaults_moved": 2, "model_settings": {"temperature": 0.4}})          # set back by the owner
-    assert load_settings()["model_settings"]["temperature"] == 0.4
-    save_json("settings.json", {"defaults_moved": True, "model_settings": {"temperature": 0.7}})
-    assert load_settings()["model_settings"]["temperature"] == 0.7
+    for moved, was in ((True, 0.4), (2, 0.2)):          # a saved old default, from before either move
+        save_json("settings.json", {"defaults_moved": moved, "model_settings": {"temperature": was, "top_k": 40, "max_tokens_thinking": 4096}})
+        assert load_settings()["model_settings"]["temperature"] == 0.3 and load_settings()["model_settings"]["max_tokens_thinking"] == 8192
+    save_json("settings.json", {"defaults_moved": 3, "model_settings": {"temperature": 0.2, "max_tokens_thinking": 4096}})      # set back by the owner
+    assert load_settings()["model_settings"]["temperature"] == 0.2 and load_settings()["model_settings"]["max_tokens_thinking"] == 4096
+    save_json("settings.json", {"defaults_moved": True, "model_settings": {"temperature": 0.7, "max_tokens_thinking": 6000}})
+    assert load_settings()["model_settings"]["temperature"] == 0.7 and load_settings()["model_settings"]["max_tokens_thinking"] == 6000
 
 
 def test_the_critic_reply_is_read_strictly():
@@ -203,3 +204,60 @@ def test_the_fixes_from_the_first_critic_runs():
     from candycaption.wordlists import DEFAULT_WORDLISTS
     ban = next(j for j in DEFAULT_WORDLISTS["leave_out"] if j["id"] == "style")["phrases"]
     assert [f["found"]["banned"] for f in checks.check("Drawn on plain paper and rendered with soft colors.", ban)] == [["plain paper", "rendered with"]]
+
+
+def test_three_more_words_name_a_thing_all_three_taggers_saw():
+    assert kinds("She wears a grey plaid pleated miniskirt.", ["1girl"], sure=["skirt", "plaid skirt", "pleated skirt"]) == []
+    assert kinds("She wears a black spiked choker and a black off-shoulder top.", ["1girl"],
+                 sure=["spiked collar", "collar", "off-shoulder shirt", "black shirt", "shirt"]) == []
+    assert kinds("She wears a hat.", ["1girl"], sure=["skirt", "collar"]) == [("low", "left out")]
+    for key in ("style-2step", "character-2step", "concept-2step"):
+        assert 'write "Lucifer from Helltaker", never "Lucifer (Helltaker)"' in recipes.get_recipe(key)["system"]
+
+
+def test_tags_are_suggested_as_they_are_typed():
+    from candycaption import tagbook
+    assert len(tagbook.book()) > 100000 and tagbook.book()[0][0] == "1girl"
+    assert [s["tag"] for s in tagbook.suggest("thigh", 3)] == ["thighhighs", "thighs", "black thighhighs"]
+    assert tagbook.suggest("looking_at_v")[0] == {"tag": "looking at viewer", "kind": "", "count": tagbook.suggest("looking at v")[0]["count"]}
+    assert tagbook.suggest("hatsune m")[0]["kind"] == "character" and "sweater vest" in [s["tag"] for s in tagbook.suggest("vest")]
+    assert "thighhighs" not in [s["tag"] for s in tagbook.suggest("thigh", 3, {"thighhighs"})]         # the image has it already
+    assert tagbook.suggest("t") == [] and tagbook.suggest("zzzzqq") == []
+
+
+async def test_candy_factory_checks_the_captions_and_sweet_talk_is_told(settings, project):
+    from candycaption import factory, sorting, sweettalk
+    app = {**settings, "critic_model": "mock-critic"}
+    assert [i["rel"] for i in apples.to_check(project)] == ["a (1).png", "a (2).png"]            # the image with no caption is left alone
+    job = apples.CheckRun(project, app, lambda e: None)
+    job.start(apples.to_check(project), "both")
+    await job.wait()
+    assert job.state == "done" and job.done == 2 and job.flagged == 1 and job.failed == 0, job.message
+    one = project.store.image_by_rel("a (1).png")
+    kept = one["critique"]
+    assert kept["verdict"] == "flagged" and kept["model"] == "mock-critic" and kept["method"] == "both" and "Tags for this image" in kept["message"]
+    assert [f["source"] for f in kept["flags"]] == ["code", "code", "critic", "critic"]
+    # Candy Factory and the Sorting Table show it, and a bad apple is first in the order.
+    rows = {r["rel"]: r for r in factory.rows(project, [])}
+    assert rows["a (1).png"]["critique"]["verdict"] == "flagged" and not rows["a (1).png"]["critique"]["stale"] and rows["a (3).png"]["critique"] is None
+    table = sorting.rows(project, [])
+    assert table[0]["rel"] == "a (1).png" and table[0]["reasons"][0] == "bad apple" and sorting.counts(table)["bad_apple"] == 1
+    # Sweet Talk's first message carries what the check found, as possible mistakes.
+    said = sweettalk.first_message("cap", "1girl", "", "", "fix it", apples.talk_lines(table[0]["critique"]))
+    assert "A check of this caption found these possible mistakes" in said and '- color: "mock_bad": The image shows two plain squares.' in said
+    assert '- eye color: The tags say "green eyes"; the caption says "red eyes".' in said and said.index("possible mistakes") < said.index("The owner says: fix it")
+    answer = await sweettalk.reply(project, app, one["id"], [], "fix what the check found", [])
+    assert answer["told"] is True and "possible mistakes" in answer["request"]["messages"][1]["content"][1]["text"]
+    # Nothing is left to check; once the caption is edited the check is out of date, not shown as current, and Sweet Talk is not told.
+    assert apples.to_check(project) == []
+    sorting.edit_caption(project, one["id"], "A girl with green eyes looks at the viewer.")
+    again = sorting.row(project, project.store.image(one["id"]), [])
+    assert again["critique"]["stale"] and "bad apple" not in again["reasons"] and apples.talk_lines(again["critique"]) == ""
+    assert [i["rel"] for i in apples.to_check(project)] == ["a (1).png"]
+    # The critic keeps its own temperature, whatever Candy Shop's is.
+    job = apples.CheckRun(project, {**app, "model_settings": {"temperature": 0.9}}, lambda e: None)
+    job.start(apples.to_check(project), "critic")
+    await job.wait()
+    assert project.store.image(one["id"])["critique"]["verdict"] == "clean" and job.flagged == 0
+    with pytest.raises(apples.AppleError, match="up to date"):
+        apples.CheckRun(project, app, lambda e: None).start(apples.to_check(project), "both")

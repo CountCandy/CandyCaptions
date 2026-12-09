@@ -303,9 +303,7 @@
         ['code', 'A: cross-checks', 'Code compares each caption with its tags: gaze, framing, eye and hair color, clothing color, things left out. No model is asked, so it takes no time.'],
         ['critic', 'B: critic', 'A second model is shown the image, your hints and the caption, no tags, and lists what the image contradicts.'],
         ['both', 'A + B: cross-checks and critic with tags', 'The cross-checks, and the critic is also given the tags as leads to check against the image.']];
-    const APPLE_KINDS = { hallucination: 'not in the image', major_omission: 'major omission', short: 'short caption', other: 'other' };
-    const appleKind = (kind) => APPLE_KINDS[kind] || kind;
-    const VERDICTS = { flagged: ['bad', 'flagged'], glance: ['warn', 'worth a glance'], clean: ['ok', 'clean'] };
+    const appleKind = APPLE_KIND, VERDICTS = APPLE_VERDICTS;
 
     function applesRunCard() {
         const busy = running();

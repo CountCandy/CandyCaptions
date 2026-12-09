@@ -97,7 +97,9 @@ DEFAULTS: dict[str, float] = {
 # tag check and tag notes keep the Candy Shop's settings.
 # v4 (speed set aside): the audit is asked three times and the majority decides, so the temperature is a little
 # higher to make the three differ, and the thinking room is back at 4096 because the candidate lists are longer.
-AUDIT_DEFAULTS = {"audit_temperature": 0.25, "audit_thinking": 4096, "audit_votes": 3}
+# Thinking room 8192 and temperature 0.3 since 9 December: on images with 60 to 85 candidates the audit used all
+# 4096 tokens thinking and lost one or two of its three votes, and 0.3 breaks the loops low temperatures fall into.
+AUDIT_DEFAULTS = {"audit_temperature": 0.3, "audit_thinking": 8192, "audit_votes": 3}
 AUDIT_RANGE = {"audit_temperature": (0.0, 2.0, "The audit's temperature"), "audit_thinking": (256, 32000, "The audit's thinking room"),
                "audit_votes": (1, 5, "How many times the audit is asked")}
 # Switches. gate: the tighter keep rule above. rescue: a tag your hint states that no tagger was sure of is sent

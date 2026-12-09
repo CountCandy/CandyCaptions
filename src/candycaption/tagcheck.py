@@ -412,6 +412,9 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
             "in_file": [same(x) for x in final] == [same(x) for x in tags_now],
             "saved_at": (record.get("saved") or {}).get("at"),
             "failed": bool(check.get("error")) or not check_settled.get("whole", False),
+            # Hybrid B asks the audit several times; a vote that could not be read (most often: it used all its
+            # thinking room and never answered) is left out, and the page says how many were lost.
+            "votes_asked": len(check.get("votes") or []), "votes_lost": sum(1 for v in check.get("votes") or [] if v.get("error")),
             "notes_failed": bool(notes_round) and not round_ok(notes_round),
             "stale": out_of_date(record, tags_now, image.get("note") or "", facts)}
 

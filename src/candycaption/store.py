@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY, rel TEXT UNIQUE, width INTEGER, height INTEGER,
     size INTEGER, mtime REAL, sha TEXT, phash TEXT, health TEXT,
     reviewed INTEGER DEFAULT 0, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT,
-    tagcheck TEXT, captionrun TEXT, multitag TEXT, factsheet TEXT
+    tagcheck TEXT, captionrun TEXT, multitag TEXT, factsheet TEXT, critique TEXT
 );
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, image_id INTEGER, kind TEXT, old TEXT, reason TEXT, created REAL
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS testset (image_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY, created REAL, label TEXT, state TEXT, config TEXT, results TEXT);
 """
 
-JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun", "multitag", "factsheet"}
+JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun", "multitag", "factsheet", "critique"}
 
 
 def natural_key(name: str) -> list:
@@ -101,7 +101,7 @@ class Store:
             self._db.executescript(SCHEMA)
             # Stores made before per-image notes existed get the column added.
             have = {row["name"] for row in self._db.execute("PRAGMA table_info(images)")}
-            for column in ("note", "style", "tagging", "tagcheck", "captionrun", "multitag", "factsheet"):
+            for column in ("note", "style", "tagging", "tagcheck", "captionrun", "multitag", "factsheet", "critique"):
                 if column not in have:
                     self._db.execute(f"ALTER TABLE images ADD COLUMN {column} TEXT")
             self._db.commit()

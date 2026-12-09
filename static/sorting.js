@@ -28,7 +28,8 @@
 
     const FILTERS = {
         look: ['Worth a look', (r) => !r.looked && r.reasons.some((x) => x !== 'no hint')],
-        flagged: ['Flagged', (r) => r.reasons.includes('flagged')],
+        apples: ['Bad apples', (r) => r.reasons.includes('bad apple')],
+        flagged: ['Code flags', (r) => r.reasons.includes('flagged')],
         failed: ['Failed or cut off', (r) => r.reasons.includes('failed') || r.reasons.includes('cut off')],
         stale: ['Out of date', (r) => r.reasons.includes('out of date')],
         nohint: ['No hint', (r) => r.reasons.includes('no hint')],
@@ -48,7 +49,7 @@
             h('div', { class: 'stack', style: 'margin:12px 0' },
                 Object.entries(FILTERS).map(([key, [label]]) => choice('radio', `${label} (${n(key)})`, {
                     name: 'sortingShow', value: key, checked: showing === key,
-                    help: { look: 'Flagged, failed, cut off or out of date, and not marked as looked at.', flagged: 'A sentence with a banned word, a hedge, a body part\'s own left or right, or a slip in form (a raw tag, a rating code, a line break, a double space).',
+                    help: { look: 'A bad apple, flagged, failed, cut off or out of date, and not marked as looked at.', apples: 'The caption check (Bad Apples, step 7 in Candy Factory) put a high flag on these: a color, a crop, a gaze, a count or a thing the image does not show.', flagged: 'A sentence with a banned word, a hedge, a body part\'s own left or right, or a slip in form (a raw tag, a rating code, a line break, a double space).',
                         nohint: 'The model had no hint for these. In the hand tests they did worse.' }[key] || null,
                     onchange: () => { showing = key; localStorage.setItem('sortingShow', key); drawList(); } }))),
             field('Order', segmented([['look', 'Worth a look first'], ['name', 'By name']], order, (value) => act(null, async () => {
@@ -62,13 +63,13 @@
 
     // ---- The right column: the captions -------------------------------------------------------------
 
-    const REASON_CHIPS = { flagged: ['warn', 'flagged'], failed: ['bad', 'failed'], 'cut off': ['warn', 'cut off'], 'out of date': ['warn', 'out of date'], 'no hint': ['info', 'no hint'] };
+    const REASON_CHIPS = { 'bad apple': ['bad', 'bad apple'], flagged: ['warn', 'flagged'], failed: ['bad', 'failed'], 'cut off': ['warn', 'cut off'], 'out of date': ['warn', 'out of date'], 'no hint': ['info', 'no hint'] };
 
     function chips(r) {
         const out = r.reasons.map((reason) => chip(...REASON_CHIPS[reason], reason === 'out of date' ? { title: `Since it was written, ${r.stale}.` } : {}));
         if (r.looked) out.push(chip('ok', 'looked at'));
         if (r.edited) out.push(tag('edited by you', { title: 'The model\'s own caption is kept under History.' }));
-        if (r.where === 'app') out.push(chip('info', 'not saved yet', { title: 'Only in the app. Save it in Candy Factory (Run), step 7.' }));
+        if (r.where === 'app') out.push(chip('info', 'not saved yet', { title: 'Only in the app. Save it in Candy Factory (Run), step 8.' }));
         if (r.file_differs) out.push(chip('info', 'file differs', { title: 'Its picture_nl.txt holds other text than the run wrote. The file is shown.' }));
         if (rewriting.has(r.id)) out.push(chip('info', 'being written again'));
         if (r.text) out.push(tag(`${r.words} words`));
@@ -92,7 +93,7 @@
                     h('span', { class: 't-meta' }, 'Saved straight into the caption file.')));
         }
         if (!r.text) return notice('error', 'No caption.', r.error || 'Writing it failed.');
-        return h('p', { class: 'sorting-text' }, markFlags(r.text, r.flags));
+        return h('p', { class: 'sorting-text' }, markFlags(r.text, r.flags, r.critique && !r.critique.stale ? r.critique.flags : null));
     }
 
     function captionRow(r) {
@@ -103,6 +104,15 @@
                 captionBody(r),
                 r.flag_line ? h('p', { class: 't-help' }, chip('warn', 'code checks'), ' ', r.flag_line, '. Flags only.') : null,
                 r.text && r.error && !r.edited ? notice('warn', r.error) : null,
+                // Clicking a quote opens the editor with those words selected, ready to be typed over.
+                appleBlock(r.critique, { onfind: (quote) => {
+                    if (!editing.has(r.id)) editing.set(r.id, r.text);
+                    redraw(r.id);
+                    setTimeout(() => {
+                        const area = $(`[data-focus="edit-${r.id}"]`, panel), spot = area && findQuote(area.value, quote);
+                        if (area && spot) { area.focus(); area.setSelectionRange(spot[0], spot[1]); }
+                    }, 30);
+                } }),
                 h('p', { class: 't-help' }, h('b', null, 'Hint: '), r.hint || h('span', { class: 'muted' }, 'none'), ' ',
                     h('a', { href: '#', onclick: (e) => { e.preventDefault(); openImage(r); } }, r.hint ? 'Change' : 'Add one')),
                 h('details', { class: 'sorting-more', keep: `sorting-more-${r.id}` }, h('summary', { class: 't-meta' }, `Tags sent (${r.tags_from})${r.recipe ? ` · ${r.recipe}` : ''}`),
@@ -208,7 +218,8 @@
                 h('button', { class: 'quiet small', onclick: () => close() }, 'Close')),
             h('div', { class: 'talk-top' },
                 h('img', { src: thumbUrl(r.id), alt: r.rel, onclick: () => viewImage(r.id, r.rel) }),
-                h('div', null, h('div', { class: 't-meta' }, 'The caption now'), h('p', { class: 'talk-caption' }, markFlags(r.text, r.flags)))),
+                h('div', null, h('div', { class: 't-meta' }, 'The caption now'), h('p', { class: 'talk-caption' }, markFlags(r.text, r.flags, r.critique && !r.critique.stale ? r.critique.flags : null)))),
+            r.critique && !r.critique.stale && r.critique.flags.length ? h('p', { class: 't-help', style: 'margin-bottom:8px' }, `The model is told what the caption check found (${plural(r.critique.flags.length, 'thing')}), as possible mistakes to check against the image. You can just say "fix what the check found".`) : null,
             log,
             field('What is wrong', input, { help: 'The model changes only what your words call for. Ctrl+Enter sends. This chat is about this one image, and it is gone when you close it.' }),
             h('div', { class: 'row' }, sendButton, thinking)), { center: true });

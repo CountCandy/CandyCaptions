@@ -77,12 +77,13 @@ THINGS: dict[str, tuple[str, ...]] = {
     "earrings": ("earring",), "bracelet": ("bracelet", "bangle"), "mask": ("mask",), "headphones": ("headphones", "headset"),
     "bottle": ("bottle",), "guitar": ("guitar",), "gun": ("gun", "pistol", "rifle", "handgun"), "cat": ("cat", "kitten"),
     "dog": ("dog", "puppy"), "bird": ("bird",), "hair ornament": ("hair ornament", "hairpin", "hair clip", "hairclip", "barrette", "ornament", "clip"),
-    "animal ears": ("ears",), "belt": ("belt",), "collar": ("collar",),
+    "animal ears": ("ears",), "belt": ("belt",),
     "pillow": ("pillow", "cushion"), "couch": ("couch", "sofa"), "cake": ("cake",), "balloon": ("balloon",),
     # For "left out" only: a caption that says "stockings" has named the pantyhose, and a "bow" the ribbon. The
     # color check above keeps them apart, since a red ribbon and a black bow can be two things.
     "pantyhose": ("pantyhose", "tights", "hosiery", "stocking", "thigh-high", "thigh high", "thighhigh"),
     "thighhighs": ("thighhigh", "thigh-high", "thigh high", "stocking", "pantyhose", "tights"),
+    "skirt": ("skirt", "miniskirt"), "shirt": ("shirt", "t-shirt", "tee", "top", "blouse"), "collar": ("collar", "choker"),
     "ribbon": ("ribbon", "bow"), "hair ribbon": ("ribbon", "bow"), "bow": ("bow", "ribbon"), "hair bow": ("bow", "ribbon"),
     "microphone": ("microphone", "mic"), "camera": ("camera",), "bicycle": ("bicycle", "bike"), "lantern": ("lantern",),
     "fan": ("fan",), "staff": ("staff",), "shield": ("shield",), "crown": ("crown", "tiara"), "tiara": ("tiara", "crown"),

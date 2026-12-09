@@ -193,7 +193,7 @@ def test_version_b_drops_weak_lone_tags_and_groups_what_cannot_all_be_true():
     assert moved["b.canary.general"] == 0.34 and moved["b.pixai.general"] == 0.2 and moved["b.weak.canary"] == 0.44
     assert multitag.config({"hybrid": {"b.weak.canary": 0.35, "_v": 2}})["b.weak.canary"] == 0.35
     # The audit has its own temperature and thinking room.
-    assert CFG["audit_temperature"] == 0.25 and CFG["audit_thinking"] == 4096 and CFG["audit_votes"] == 3
+    assert CFG["audit_temperature"] == 0.3 and CFG["audit_thinking"] == 8192 and CFG["audit_votes"] == 3
     assert multitag.check_config({"audit_temperature": 0, "audit_thinking": 1536}, CFG)["audit_thinking"] == 1536
     with pytest.raises(multitag.MultiTagError, match="thinking room"):
         multitag.check_config({"audit_thinking": 10}, CFG)
@@ -277,7 +277,7 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     assert record["system"] == "hybrid-b" and record["held"] == ["kandy"] and record["original"][0] == "kandy"
     check = record["check"]
     assert set(check["settled"]["remove"]) == {"mock wrong hat", "upper body", "green eyes"} and "watermark" not in record["original"]
-    assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.2
+    assert check["request"]["temperature"] == 0.3                                # the audit's own setting
     assert len(check["votes"]) == 3 and check["audit_reply"].startswith("Vote 1:") and "Asked 3 times" in check["settled"]["notes"][0]
     assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b2"
     request = str(check["request"])

@@ -141,8 +141,8 @@ class Project:
                 count["caption_files"] += remove(self.caption_path(image), image["rel"])
                 if image.get("captionrun"):
                     count["captions"] += 1
-                if image.get("captionrun") or image.get("reviewed"):
-                    values.update(captionrun=None, reviewed=0)
+                if image.get("captionrun") or image.get("reviewed") or image.get("critique"):
+                    values.update(captionrun=None, reviewed=0, critique=None)
             if "sheets" in parts and image.get("factsheet"):
                 count["sheets"] += 1
                 values.update(factsheet=None)
@@ -197,7 +197,7 @@ class Project:
                 info["health"]["replaced_at"] = time.time()
                 # Tags the Label Maker wrote described the old picture too; mark them so it tags this one again.
                 stale = {"stale": True} if (existing.get("tagging") or {}).get("by") else None
-                self.store.update_image(image_id, reviewed=0, note=None, style=None, tagging=stale, tagcheck=None, captionrun=None, multitag=None, factsheet=None)
+                self.store.update_image(image_id, reviewed=0, note=None, style=None, tagging=stale, tagcheck=None, captionrun=None, multitag=None, critique=None, factsheet=None)
                 self.store.pin(image_id, False)
             self.store.update_image(image_id, size=stat.st_size, mtime=stat.st_mtime, **info)
         self.store.mark_missing(present)

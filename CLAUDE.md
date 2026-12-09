@@ -94,7 +94,14 @@ JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze". The rules, f
 Bad Apples (`apples.py`, Taste Test's "Caption check") runs after the captions exist and only flags: method A is
 `crosscheck.py` (the caption against its tags, in code), method B a critic model (`critic_model` in the app settings;
 the prompt is a recipe with step "critic", `prompts/critic.txt`) that sees the image, the hints and the caption, and
-A + B adds the tags to the critic's request. It reads JSON with "ok" and "issues". It is in Taste Test only.
+A + B adds the tags to the critic's request. It reads JSON with "ok" and "issues". The critic always runs at
+temperature 0.2. Candy Factory's step 7 (`apples.CheckRun`) runs it over the dataset's captions and keeps each
+result with its image (the store's `critique` column); a result belongs to the exact caption it read and is out of
+date once that text changes. Candy Factory and the Sorting Table show it (a high flag is the "bad apple" reason,
+first in the order), and Sweet Talk's first message carries it as possible mistakes, never as facts.
+
+`tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `data/danbooru_tags.csv`
+(name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 
 `tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The tests fake the taggers; the
 real ones cannot be downloaded or run in a cloud session.

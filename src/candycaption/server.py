@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import natural_key
-from . import factory, multitag, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
+from . import apples, factory, multitag, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,7 @@ class State:
     trial_job: "trials.TrialJob | None" = None
     tag_work: "tagcheck.TagWorkJob | None" = None
     factory: "factory.CaptionRun | None" = None
+    check: "apples.CheckRun | None" = None
 
 
 state = State()
@@ -94,6 +95,8 @@ def something_running() -> str | None:
         return "The captions are being written in the Candy Factory (Run) tab."
     if state.trial_job and state.trial_job.busy:
         return "A taste test is running."
+    if state.check and state.check.busy:
+        return "The captions are being checked in the Candy Factory (Run) tab."
     if state.style_job and state.style_job.busy:
         return "The style check is running in the Flavor Profile tab."
     if state.tag_job and state.tag_job.busy:
@@ -338,6 +341,7 @@ async def open_dataset(body: dict = Body(...)):
     state.tag_work = None
     state.hybrid_job = None
     state.factory = None
+    state.check = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
     save_settings(settings)
@@ -797,6 +801,10 @@ def factory_payload() -> dict[str, Any]:
                     for r in recipes.load_recipes() if r["step"] == "caption"],
         "images": rows,
         "job": state.factory.status() if state.factory else {"state": "idle"},
+        "check_job": state.check.status() if state.check else {"state": "idle"},
+        "critic": {"model": settings.get("critic_model") or "", "method": settings.get("critic_method") or "both",
+                   "thinking": settings.get("critic_thinking", True) is not False,
+                   "methods": [{"id": key, "name": name, "about": about} for key, (name, about) in apples.METHODS.items()]},
         "tag_job": state.tag_work.status() if state.tag_work else {"state": "idle"},
         "tagger_job": state.tag_job.status() if state.tag_job else {"state": "idle"},
         "model": settings.get("model") or "", "at_once": requests_at_once(settings),
@@ -817,6 +825,11 @@ def factory_payload() -> dict[str, Any]:
             "to_write": sum(1 for r in rows if not r["caption"] or r["error"] or r["stale"]),
             "flagged": sum(1 for r in written if r["flags"]),
             "in_files": sum(1 for r in written if r["file"] == "same"),
+            "apples_checked": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and not r["critique"]["error"]),
+            "apples_to_check": sum(1 for r in rows if (r["caption"] or r["file"] != "none") and (not r["critique"] or r["critique"]["stale"] or r["critique"]["error"])),
+            "apples_flagged": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and r["critique"]["verdict"] == "flagged"),
+            "apples_glance": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and r["critique"]["verdict"] == "glance"),
+            "apples_failed": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and r["critique"]["error"]),
         },
         "save": factory.save_plan(proj), "lists_locked": bool(ds.get("tags_locked")),
     }
@@ -831,6 +844,7 @@ async def factory_get():
 async def factory_status():
     """Only the progress of the caption run, and of the tag check it can start."""
     return {"job": state.factory.status() if state.factory else {"state": "idle"},
+            "check_job": state.check.status() if state.check else {"state": "idle"},
             "tag_job": state.tag_work.status() if state.tag_work else {"state": "idle"}}
 
 
@@ -865,6 +879,42 @@ async def factory_start(body: dict = Body(default={})):
     job.start(images, factory.caption_recipe(proj.store.settings()), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
     state.factory = job
     return await asyncio.to_thread(factory_payload)
+
+
+@app.exception_handler(apples.AppleError)
+async def apple_error(_: Request, exc: apples.AppleError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.post("/api/factory/check")
+async def factory_check(body: dict = Body(default={})):
+    """Bad Apples over the captions: scope "new" (never checked, failed, or the caption changed since) or "all"."""
+    proj, settings = project(), load_settings()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    images = await asyncio.to_thread(apples.to_check, proj, "all" if body.get("scope") == "all" else "new", ids)
+    job = apples.CheckRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    job.start(images, str(settings.get("critic_method") or "both"))
+    state.check = job
+    return await asyncio.to_thread(factory_payload)
+
+
+@app.post("/api/factory/check/stop")
+async def factory_check_stop():
+    if not state.check or not state.check.busy:
+        raise fail(409, "No captions are being checked right now.")
+    state.check.stop()
+    return {"check_job": state.check.status()}
+
+
+@app.get("/api/factory/{image_id}/check")
+async def factory_check_detail(image_id: int):
+    """One image's caption check as it ran: what the critic was sent, its reply and its thinking."""
+    record = image_or_404(image_id).get("critique") or {}
+    if not record.get("at"):
+        raise fail(404, "This image's caption has not been checked yet.")
+    return {k: record.get(k) for k in ("at", "caption", "method", "model", "prompt", "verdict", "flags", "error", "seconds", "reply", "reasoning", "message")}
 
 
 @app.post("/api/factory/save")
@@ -1208,6 +1258,16 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
     project().store.update_image(image_id, tagcheck=record)
     return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
                          tagcheck.held_tags(project()), tagcheck.known_facts(project()))
+
+
+@app.get("/api/tags/suggest")
+async def tags_suggest(q: str = "", id: int = 0):
+    """Danbooru tags for what has been typed so far, for the "add a tag by hand" box. Tags the image's reviewed
+    list already has are left out."""
+    have: set[str] = set()
+    if id and state.project and (image := state.project.store.image(id)):
+        have = {t.lower() for t in ((image.get("tagcheck") or {}).get("check") or {}).get("keep", []) if isinstance(t, str)}
+    return {"tags": await asyncio.to_thread(tagbook.suggest, q, 10, have)}
 
 
 @app.post("/api/tags/save")

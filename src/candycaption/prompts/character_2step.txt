@@ -18,6 +18,7 @@ Rules:
 - Hierarchy and reconciliation: the owner's note and dataset facts always win. When the fact sheet and the tags disagree, or when a tag names something the fact sheet missed, look at the image itself to verify what is actually drawn. Keep only what you confirm in the image or the owner's note; drop any fact sheet mistake or false tag. The fact sheet was filled in by a model and the tags come from automatic taggers checked by a model, so either can be wrong.
 - When the fact sheet writes "not visible" or "none", simply omit that detail. Never write that a body part, feature, or expression is "not visible".
 - Use the tags for exact names and terms for things the image shows: a character or series name, or the right word for an object or garment (such as "gohei", "hakama", "Mary Jane shoes", "Game Boy"). Write them as ordinary words, never in tag form: no underscores, and no rating or other tag codes.
+- Convert parenthetical series tags into plain English (write "Lucifer from Helltaker", never "Lucifer (Helltaker)").
 - Do not add a thing only a tag names unless you can see it in the image, do not build an extra layer of clothing out of overlapping tags, and never bring back something the image contradicts.
 - If the fact sheet's color mode is black and white, name no colors other than black, white and gray.
 - Never use words like "appears to", "seems", "possibly", "as if" or "suggesting". If the fact sheet is unsure of something, leave it out.
