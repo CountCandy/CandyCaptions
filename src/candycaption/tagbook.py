@@ -1,6 +1,6 @@
 """The Danbooru tag list, for filling in a tag as the owner types one by hand in Label Maker.
 
-`data/danbooru_tags.csv` holds every tag with its category and how many posts use it: name,category,count, most
+`tagdata/danbooru_tags.csv` holds every tag with its category and how many posts use it: name,category,count, most
 used first. Categories: 0 general, 1 artist, 3 series, 4 character, 5 meta. The list comes from the
 a1111-sd-webui-tagcomplete project (MIT license), which built it from Danbooru. It is read once, when first asked.
 Tags are suggested in the form the app writes them: spaces, not underscores.
@@ -12,7 +12,7 @@ import functools
 from pathlib import Path
 from typing import Any
 
-FILE = Path(__file__).parent / "data" / "danbooru_tags.csv"
+FILE = Path(__file__).parent / "tagdata" / "danbooru_tags.csv"
 KINDS = {"0": "", "1": "artist", "3": "series", "4": "character", "5": "meta"}
 
 

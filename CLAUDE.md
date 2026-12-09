@@ -100,7 +100,7 @@ result with its image (the store's `critique` column); a result belongs to the e
 date once that text changes. Candy Factory and the Sorting Table show it (a high flag is the "bad apple" reason,
 first in the order), and Sweet Talk's first message carries it as possible mistakes, never as facts.
 
-`tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `data/danbooru_tags.csv`
+`tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 
 `tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The tests fake the taggers; the

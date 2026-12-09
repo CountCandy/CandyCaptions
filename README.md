@@ -259,7 +259,7 @@ result for scoring. The app does not judge whether a flag is right.
 
 In Label Maker, the "add a tag by hand" box offers Danbooru tags as you type, most used first, with each tag's
 kind (character, series, artist) and how many posts use it. Up and Down pick one, Enter takes it. The list is
-`src/candycaption/data/danbooru_tags.csv` (about 140,000 tags: name, category, post count), from the
+`src/candycaption/tagdata/danbooru_tags.csv` (about 140,000 tags: name, category, post count), from the
 [a1111-sd-webui-tagcomplete](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete) project (MIT license).
 To update it, replace that file with a newer list in the same three columns.
 
@@ -502,4 +502,4 @@ A style-embedding model (CSD) as a third opinion for subtle differences.
 
 ## License
 
-MIT. The Danbooru tag list in `src/candycaption/data/` comes from a1111-sd-webui-tagcomplete (MIT, Dominik Reh).
+MIT. The Danbooru tag list in `src/candycaption/tagdata/` comes from a1111-sd-webui-tagcomplete (MIT, Dominik Reh).
