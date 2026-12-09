@@ -1,6 +1,6 @@
 // Taste Test (Test bench): run recipes side by side on the same images, tags and seeds.
 // Four kinds of test: captions (caption recipes as arms), the tag check (tag-check prompts with their thinking
-// as arms, your tag notes replayed in every arm), the tagging systems (Classic, Hybrid A and Hybrid B as arms),
+// as arms, your tag notes replayed in every arm), the tagging systems (Classic and Hybrid B, each with a prompt, as arms),
 // and the tagger's threshold lists (no model needed).
 // Nothing here is written to the dataset folder, and nothing is scored: a finished test is exported as one file
 // for you, or another model, to judge. The recipes themselves are written in Recipe Box (Prompts); its
@@ -15,10 +15,9 @@
     const picked = { arms: new Set(['writing-v2']), images: 'all', hints: 'without', tags: localStorage.getItem('tasteTags') === 'reviewed' ? 'reviewed' : 'files', seeds: '1, 2', limit: 600, label: '' };
     // What is tested: 'caption', 'tags' (the tag check), 'tagging' (the tagging systems) or 'levels' (the tagger's threshold lists).
     // Each arm is a system with the prompt the model gets; an empty recipe means "the one this dataset uses".
-    const sysPicked = { arms: [{ system: 'classic', recipe: '' }, { system: 'hybrid-a', recipe: '' }, { system: 'hybrid-b', recipe: '' }], hints: 'with', seeds: '1' };
+    const sysPicked = { arms: [{ system: 'hybrid-b', recipe: '' }, { system: 'classic', recipe: '' }], hints: 'with', seeds: '1' };
     const SYSTEMS = [['classic', 'Classic', 'the tag file as it is now, then the tag check'],
-        ['hybrid-a', 'Hybrid A', 'three taggers vote at balanced thresholds; the model audits what they did not agree on, picks one where tags cannot all be true, and picks the viewpoint and framing from menus'],
-        ['hybrid-b', 'Hybrid B', 'the same with looser thresholds; weak lone tags are dropped by code, and tags all three lean toward are kept']];
+        ['hybrid-b', 'Hybrid B', 'three taggers vote; weak lone tags are dropped by code; the model audits the rest, picks one where tags cannot all be true, and picks the viewpoint, framing and gaze from menus']];
     let what = ['caption', 'tags', 'tagging', 'levels'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
@@ -219,7 +218,7 @@
             h('div', { class: 'card-foot' }, go, running() ? stopButton() : null, h('button', { class: 'quiet', onclick: showRequest }, 'Exact request')));
     }
 
-    // The tagging-system test: Classic, Hybrid A and Hybrid B on the same images, hints and seeds.
+    // The tagging-system test: Classic and Hybrid B, each with a prompt, on the same images, hints and seeds.
     function systemsRunCard() {
         const set = inTest(), busy = running();
         const modes = sysPicked.hints === 'both' ? 2 : 1;
@@ -227,7 +226,7 @@
         const total = sysPicked.arms.length * set.length * seeds.length * modes;
         const pinned = page.images.filter((i) => i.pinned).length;
         const has = (system) => sysPicked.arms.some((a) => a.system === system);
-        const hybrid = has('hybrid-a') || has('hybrid-b'), classic = has('classic');
+        const hybrid = has('hybrid-b'), classic = has('classic');
         const unread = set.filter((i) => !i.scored).length, untagged = set.filter((i) => !i.tags).length, reviewed = set.filter((i) => i.saved_review).length;
         const promptsFor = (system) => book.recipes.filter((r) => r.step === (system === 'classic' ? 'tags' : 'audit'));
         const twice = sysPicked.arms.some((a, n) => sysPicked.arms.some((o, m) => m < n && o.system === a.system && o.recipe === a.recipe));
@@ -235,7 +234,7 @@
             h('select', { 'aria-label': `Arm ${n + 1}: the tagging system`, disabled: busy, onchange: (e) => { arm.system = e.target.value; arm.recipe = ''; renderLeft(); } },
                 SYSTEMS.map(([id, name]) => h('option', { value: id, selected: id === arm.system }, name))),
             h('select', { 'aria-label': `Arm ${n + 1}: the prompt`, disabled: busy, onchange: (e) => { arm.recipe = e.target.value; renderLeft(); } },
-                h('option', { value: '', selected: !arm.recipe }, 'This dataset\'s prompt'),
+                h('option', { value: '', selected: !arm.recipe }, 'Dataset\'s prompt'),
                 promptsFor(arm.system).map((r) => h('option', { value: r.id, selected: r.id === arm.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`))),
             h('button', { class: 'ghost small icon', title: 'Remove this arm', 'aria-label': `Remove arm ${n + 1}`, disabled: busy || sysPicked.arms.length < 3,
                 onclick: () => { sysPicked.arms.splice(n, 1); renderLeft(); } }, '✕'));
@@ -254,10 +253,10 @@
             whatField(busy),
             h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Each arm makes its tag list for the same images. Nothing changes in Label Maker (Tags) or in any tag file: the results stay in the test.'),
             field('Arms', h('div', null, sysPicked.arms.map(armRow),
-                h('button', { class: 'ghost small', disabled: busy || sysPicked.arms.length >= 6, onclick: () => { sysPicked.arms.push({ system: 'hybrid-a', recipe: '' }); renderLeft(); } }, 'Add an arm')),
-                { plain: 'a tagging system, and the prompt the model gets', help: 'Two to six. "This dataset\'s prompt" is the one picked in Label Maker (Tags). To compare two wordings, add the same system twice with different prompts; make the second prompt by duplicating one in Recipe Box (Prompts). The hybrid thresholds are the ones set in Label Maker; a copy is kept with the test.' }),
+                h('button', { class: 'ghost small', disabled: busy || sysPicked.arms.length >= 6, onclick: () => { sysPicked.arms.push({ system: 'hybrid-b', recipe: '' }); renderLeft(); } }, 'Add an arm')),
+                { plain: 'a tagging system, and the prompt the model gets', help: 'Two to six. "Dataset\'s prompt" is the one picked in Label Maker (Tags). To compare two wordings, add the same system twice with different prompts; make the second prompt by duplicating one in Recipe Box (Prompts). The hybrid thresholds are the ones set in Label Maker; a copy is kept with the test.' }),
             twice ? notice('warn', 'Two arms are the same system with the same prompt.', 'Change one of them, or remove it.') : null,
-            h('details', { style: 'margin-bottom:12px' }, h('summary', { class: 't-help' }, 'What the three systems do'),
+            h('details', { style: 'margin-bottom:12px' }, h('summary', { class: 't-help' }, 'What the two systems do'),
                 h('ul', { class: 't-help', style: 'margin:8px 0 0 16px' }, SYSTEMS.map(([, name, about]) => h('li', null, h('b', null, name), `: ${about}`)))),
             hybrid && !page.hybrid_installed && unread ? notice('warn', 'The hybrid taggers need PyTorch, an extra install.',
                 'Close the app, run install-taggers.bat in the app folder, and start it again.') : null,

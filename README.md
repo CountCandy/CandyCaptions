@@ -88,7 +88,7 @@ what your server supports.
 | Pantry | 2 · Images | Open a folder. Health checks (Freshness Check) run at once. Write the **dataset hint** (what is true of every image; it is also in Label Maker and Candy Factory), and a hint for any image the model is likely to misread. |
 | Flavor Profile | 3 · Style check | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
 | Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. |
-| Taste Test | 5 · Test bench | Four kinds of test, each exported for scoring. **Tagging systems:** arms of a system plus its prompt (Classic, Hybrid A, Hybrid B; the same system twice compares two prompts) on the same images, with the tags only one system kept marked, what each removed, added and left out, and the seconds. **Captions:** caption recipes side by side on the same images, tags and seeds. **Tag check:** tag-check prompts with their thinking side by side, your tag notes replayed in every arm (the thinking test is both on against both off). **Tagger thresholds:** each image's tags at 35 to 75% (characters 50 to 80%), from one tagger run. Arms that differ in more than one thing are named. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
+| Taste Test | 5 · Test bench | Four kinds of test, each exported for scoring. **Tagging systems:** arms of a system plus its prompt (Hybrid B, Classic; the same system twice compares two prompts) on the same images, with the tags only one system kept marked, what each removed, added and left out, and the seconds. **Captions:** caption recipes side by side on the same images, tags and seeds. **Tag check:** tag-check prompts with their thinking side by side, your tag notes replayed in every arm (the thinking test is both on against both off). **Tagger thresholds:** each image's tags at 35 to 75% (characters 50 to 80%), from one tagger run. Arms that differ in more than one thing are named. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
 | Candy Factory | 6 · Run | The whole folder, step after step: where the hints, tags, tag check and your review stand; the tag check started from here; then the captions, one request per image with the reviewed tags and hint, with pause, resume and cancel. Captions are kept in the app and flagged by the code checks until **Save to the files** writes them to `_nl.txt`, with the reviewed tags to the tag files and the old files in history. **Export** gives every image step by step. |
 | Sorting Table | 7 · Review | Optional. Every caption as a plain paragraph, the ones worth a look first: flagged by the code checks, failed, cut off, out of date, then no hint. Edit a caption (straight into its `_nl.txt`, the old text in history), mark it as looked at, add a hint, write it again in Candy Factory, or use **Sweet Talk** (the review chat): say what is wrong, and the model answers with the caption changed only there, the changed sentences marked. Nothing is saved until you click "Use this caption". |
 | Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The Leave-Out Jars, each with the tags and caption words it keeps out, and the word lists are at the bottom. |
@@ -134,25 +134,21 @@ The tagger uses the graphics card (about 2 GB of video memory). If the card cann
 CPU by itself and says so; Candy Shop has the setting to keep it on the CPU, and a local tagger folder for
 offline use.
 
-### On trial: the hybrid tagging systems
+### Hybrid B: three taggers and a model audit
 
-Label Maker has a second way to make the tag lists, on trial beside the tagger and the tag check. The
-**Tagging system** switch at the top of the tab picks it for the dataset: **Classic** (the two steps above),
-**Hybrid A** or **Hybrid B**. One of the two hybrids will be kept after testing.
+Label Maker has two ways to make the tag lists. The **Tagging system** switch at the top of the tab picks one
+for the dataset: **Hybrid B**, which a new dataset starts with, or **Classic** (the two steps above). A second
+hybrid, Hybrid A, was tried beside it and retired on 9 December after three rounds of tests; reviews and tests
+made with it still open.
 
-Both hybrids run three taggers on every image (PixAI Tagger v1.0, WD EVA02 2026 Canary, and AnimeTimm
-ConvNeXtV2-Huge dbv4) and record how sure each one is of each tag. That reading happens once per image; both
-versions, and any change to the thresholds, are worked out from it.
+Hybrid B runs three taggers on every image (PixAI Tagger v1.0, WD EVA02 2026 Canary, and AnimeTimm
+ConvNeXtV2-Huge dbv4) and records how sure each one is of each tag. That reading happens once per image; any
+change to the thresholds is worked out from it.
 
-- **Hybrid A.** A tag two taggers agree on, or a tag the third tagger does not know, is kept without asking the
-  model. Everything else goes to
-  the model in one request with the image, and it returns only the tags the image contradicts.
-- **Hybrid B.** Looser thresholds, so more tags come in. A tag only one tagger gave weakly is dropped by code
-  (never hands, held things, the camera or scenes). Tags that cannot all be true (two eye colors, two hair
-  lengths) become a pick-one question. The model checks the rest in three groups and picks the viewpoint and
-  the framing from fixed menus.
+A tag only one tagger gave weakly is dropped by code (never hands, held things, the camera or scenes). The rest
+of what the taggers did not surely agree on goes to the model in one request with the image.
 
-In both (changed after the first round of tests, 8 December):
+How it sorts and audits (changed over three rounds of tests, 8 December):
 
 - The model also picks the viewpoint and the framing from fixed menus. "straight-on" is left out when the list
   already has a tilt such as "from below".
@@ -185,8 +181,8 @@ systems"**.
 
 **Install.** The three taggers need PyTorch, which is not installed by default (a few GB). On Windows,
 double-click `install-taggers.bat` in the app folder, or run it in the terminal. It runs
-`uv sync --extra taggers` and then swaps in the PyTorch build that can use an NVIDIA card. Once you use the
-hybrids, run it **instead of** `uv sync` after each update, because a plain `uv sync` takes PyTorch out again.
+`uv sync --extra taggers` and then swaps in the PyTorch build that can use an NVIDIA card. Once you use
+Hybrid B, run it **instead of** `uv sync` after each update, because a plain `uv sync` takes PyTorch out again.
 On Linux, `uv sync --extra taggers` is enough.
 
 **Downloads.** Each tagger downloads the first time it runs (about 5 GB together) into `data/taggers`.

@@ -60,9 +60,9 @@ def _caption(recipe_id: str, name: str, kind: str, about: str, prompt_file: str,
 
 AUDIT_NOTE = ("The list of candidate tags, the conflict groups and the menus are added by the app; this recipe is the "
               "instruction in front of them. Label Maker (Tags) reads JSON with \"remove\", \"conflicts\", \"viewpoint\", "
-              "\"framing\" and \"gaze\", so a changed prompt still has to ask for those. Either hybrid system can use any audit prompt.")
-AUDIT_DEFAULTS = {"hybrid-a": "audit-a", "hybrid-b": "audit-b"}
-AUDIT_SETTING = {"hybrid-a": "audit_recipe_a", "hybrid-b": "audit_recipe_b"}
+              "\"framing\" and \"gaze\", so a changed prompt still has to ask for those. Pick the one Hybrid B uses in Label Maker (Tags).")
+AUDIT_DEFAULTS = {"hybrid-b": "audit-b"}
+AUDIT_SETTING = {"hybrid-b": "audit_recipe_b"}
 
 
 def _audit(recipe_id: str, name: str, prompt_file: str, about: str) -> dict[str, Any]:
@@ -78,10 +78,6 @@ def builtin_recipes() -> list[dict[str, Any]]:
                   "Label Maker (Tags) reads those four lines, so a changed prompt still has to ask for them.",
          "system": _prompt("tag_check_c.txt"), "request": "", "tags_line": "Tags: {tags}", "facts_line": FACTS_LINE,
          "note_line": "Note from the owner: {note}", "thinking": {}},
-        _audit("audit-a", "Audit A", "audit_a.txt",
-               "The audit Hybrid A starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
-               "groups, and the viewpoint, framing and gaze menus. Since round 2 it reads the same as Audit B; they are two "
-               "recipes so each system's prompt can be changed apart."),
         _audit("audit-b", "Audit B", "audit_b.txt",
                "The audit Hybrid B starts with: one \"remove\" list (strict on tags only one tagger gave), pick-one conflict "
                "groups, and the viewpoint, framing and gaze menus (v4, after round 3)."),
@@ -192,7 +188,15 @@ def _save(edited: dict[str, Any], custom: list[dict[str, Any]], defaults: dict[s
 def load_recipes() -> list[dict[str, Any]]:
     """The built-in recipes (with the owner's edits), then the owner's own. Each says whether it is the default
     for its kind ("default": True)."""
-    edited, custom, _ = _saved()
+    edited, custom, defaults = _saved()
+    if "audit-a" in edited:
+        # "Audit A" went with Hybrid A (9 December). The owner's edited version of it is kept as a recipe of their own.
+        old = edited.pop("audit-a")
+        if isinstance(old, dict) and old.get("system") and not any(r.get("id") == "audit-a-yours" for r in custom):
+            custom.append({**{key: old.get(key) or "" for key in EDITABLE if key != "thinking"}, "thinking": {}, "id": "audit-a-yours",
+                           "name": "Audit A (your version)", "step": "audit", "kind": "", "request": "", "tags_line": "",
+                           "about": "Your edited \"Audit A\", kept when Hybrid A was retired."})
+        _save(edited, custom, defaults)
     out = []
     for recipe in builtin_recipes():
         if recipe["id"] in edited:

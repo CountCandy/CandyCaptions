@@ -45,11 +45,12 @@ DEFAULT_DATASET: dict[str, Any] = {
     # Facts true of every image in the dataset, like a hint for the whole set. Sent with the tag check and the
     # caption (owner, 6 December). Most use for a character or concept LoRA.
     "known_facts": "",
-    # Label Maker (Tags): which audit prompt from Recipe Box (Prompts) each hybrid system uses. Empty: its own.
-    "audit_recipe_a": "", "audit_recipe_b": "",
-    # Label Maker (Tags): which tagging system this dataset uses. "classic" is the tagger and the tag check;
-    # "hybrid-a" and "hybrid-b" are the three-tagger pipelines with a model audit (multitag.py), on trial.
-    "tag_system": "classic",
+    # Label Maker (Tags): which audit prompt from Recipe Box (Prompts) Hybrid B uses. Empty: the built-in one.
+    "audit_recipe_b": "",
+    # Label Maker (Tags): which tagging system this dataset uses. "hybrid-b" is three taggers with a model audit
+    # (multitag.py), the default since 9 December; "classic" is the one tagger and the tag check. A dataset saved
+    # with the retired "hybrid-a" is read as "hybrid-b".
+    "tag_system": "hybrid-b",
     # Candy Factory (Run): which caption recipe the run uses. Empty: the default for the dataset's kind.
     "caption_recipe": "",
 }
@@ -57,7 +58,7 @@ DEFAULT_DATASET: dict[str, Any] = {
 # Dataset settings the first design saved (prefills, sampling presets, the old run, the autopilot, the caption
 # opening). A store saved before build piece 6 still holds them; they are dropped when the settings are read.
 OLD_KEYS = {"extra_instructions", "preset", "sampling", "parallel", "overwrite", "field_checks", "tags_trusted",
-            "caption_opening", "auto", "caption_never"}
+            "caption_opening", "auto", "caption_never", "audit_recipe_a"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);

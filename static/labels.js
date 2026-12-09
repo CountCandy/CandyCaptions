@@ -54,25 +54,24 @@
 
     // ---- The left column: the tagger, the tag check, the Leave-Out Jars ------------------------------------
 
-    const SYSTEM_NAMES = { classic: 'Classic', 'hybrid-a': 'Hybrid A', 'hybrid-b': 'Hybrid B' };
+    const SYSTEM_NAMES = { classic: 'Classic', 'hybrid-a': 'Hybrid A (retired)', 'hybrid-b': 'Hybrid B' };
     const anyRunning = () => (page.job || {}).state === 'running' || (page.tag_job || {}).state === 'running' || (page.hybrid.job || {}).state === 'running';
 
     function systemCard() {
         const about = {
             classic: 'One tagger writes the tag files, then the model checks each list with your hints (steps 1 and 2 below).',
-            'hybrid-a': 'Three taggers vote at balanced thresholds. Tags they agree on are kept. The model is sent the rest, picks one where tags cannot all be true, and picks the viewpoint and framing from fixed menus.',
-            'hybrid-b': 'The same, with looser thresholds so more tags come in, and two extra rules: weak lone tags are dropped by code, and tags all three taggers lean toward are kept.',
+            'hybrid-b': 'Three taggers vote. Weak lone tags are dropped by code, and only tags all three are sure of skip the model. The model audits the rest, picks one where tags cannot all be true, and picks the viewpoint, framing and gaze from fixed menus.',
         }[page.system];
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, 'Tagging system', h('span', { class: 't-plain' }, 'on trial: pick one for this dataset'))),
-            segmented([['classic', 'Classic'], ['hybrid-a', 'Hybrid A'], ['hybrid-b', 'Hybrid B']], page.system, (value) => act(null, async () => {
+            h('div', { class: 'card-head' }, h('h2', null, 'Tagging system', h('span', { class: 't-plain' }, 'pick one for this dataset'))),
+            segmented([['hybrid-b', 'Hybrid B'], ['classic', 'Classic']], page.system, (value) => act(null, async () => {
                 await saveDataset({ tag_system: value });
                 page.system = value;
                 renderLeft();
                 drawList(false);
             }), { label: 'Tagging system', disabled: anyRunning() }),
             h('p', { class: 't-help', style: 'margin-top:8px' }, about),
-            h('p', { class: 't-meta', style: 'margin-top:4px' }, 'Your review, tag notes and "Save to the tag files" work the same for all three. To compare them on the same images, use Taste Test (Test bench), "Tagging systems".'));
+            h('p', { class: 't-meta', style: 'margin-top:4px' }, 'Hybrid B is the one a new dataset starts with. Your review, tag notes and "Save to the tag files" work the same for both. To compare them on the same images, use Taste Test (Test bench), "Tagging systems".'));
     }
 
     // The hybrid systems: the three taggers, then the model's audit. One button runs both over the batch.
@@ -116,7 +115,7 @@
                     ', log in and click the button to agree. Then make an access token (Settings, Access Tokens, type Read) and paste it into Candy Shop (Connect), Advanced, "Hugging Face token".']) : null,
             datasetHintBox({ disabled: running, onsave: () => refreshSoon() }),
             field('Prompt', h('select', { disabled: running, onchange: (e) => act(null, async () => {
-                await saveDataset({ [b ? 'audit_recipe_b' : 'audit_recipe_a']: e.target.value });
+                await saveDataset({ audit_recipe_b: e.target.value });
                 page.audit_recipe[system] = e.target.value;
                 renderLeft();
             }) }, page.audit_recipes.map((r) => h('option', { value: r.id, selected: r.id === page.audit_recipe[system] }, `${r.name}${r.edited ? ' · edited' : ''}`))),

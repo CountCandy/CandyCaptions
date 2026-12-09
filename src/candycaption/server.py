@@ -1029,7 +1029,7 @@ def tags_payload() -> dict[str, Any]:
         "at_once": requests_at_once(settings),
         "tagger": tagger.status(settings),
         # The tagging system this dataset uses, and the hybrid systems' taggers, thresholds and progress.
-        "system": ds.get("tag_system") if ds.get("tag_system") in multitag.SYSTEMS else "classic",
+        "system": "classic" if ds.get("tag_system") == "classic" else "hybrid-b",
         "hybrid": {"systems": multitag.SYSTEMS, **multitag.status(), "config": multitag.config(settings),
                    "defaults": {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS, **multitag.FLAGS}, "job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"},
                    "token": bool(settings.get("hf_token")),

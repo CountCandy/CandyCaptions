@@ -82,7 +82,7 @@ LOOSE = {**CFG, "b.canary.general": 0.28, "b.convnext.general": 0.18}
 
 
 def test_version_a_keeps_what_is_agreed_and_audits_the_rest():
-    pool = multitag.sort_pool(RED, "hybrid-a", CFG, never=["watermark"])
+    pool = multitag.sort_pool(RED, "hybrid-b", CFG, never=["watermark"])
     got = status_of(pool)
     assert got["1girl"] == "keep" and pool["route"]["1girl"] == "3/3"
     assert got["fox ears"] == "audit" and "same family" in pool["why"]["fox ears"] and pool["route"]["fox ears"] == "2/3 eva"
@@ -97,7 +97,7 @@ def test_version_a_keeps_what_is_agreed_and_audits_the_rest():
     assert got["senko (sewayaki kitsune no senko-san)"] == "meta" and pool["route"]["senko (sewayaki kitsune no senko-san)"] == "name sure"
     assert got["artist name"] == "meta" and got["sensitive"] == "meta" and "general" not in got      # only the surest rating
     # Metadata the owner unticks is left out, and listed as taken out by that rule.
-    off = multitag.sort_pool(RED, "hybrid-a", {**CFG, "keep_meta": ["character"]})
+    off = multitag.sort_pool(RED, "hybrid-b", {**CFG, "keep_meta": ["character"]})
     assert "artist name" not in status_of(off) and any(f["tag"] == "artist name" for f in off["filtered"])
 
 
@@ -105,7 +105,7 @@ def test_a_hint_never_keeps_or_drops_a_tag_by_itself():
     # Round 1: "folded dark tail, not wings or pants" had promoted wings and pants past the model.
     hinted = models(pixai={"wings": 0.5, "pants": 0.5, "tail": 0.5}, canary={"wings": 0.6, "pants": 0.6, "tail": 0.6},
                     convnext={"wings": 0.5, "pants": 0.5, "tail": 0.5})
-    for system in ("hybrid-a", "hybrid-b"):
+    for system in ("hybrid-b", "hybrid-b"):
         pool = multitag.sort_pool(hinted, system, CFG, stated_text="A folded dark tail, not wings or pants.")
         assert status_of(pool) == {"wings": "audit", "pants": "audit", "tail": "audit"} and pool["route"]["wings"] == "hint"
         assert "the model decides" in pool["why"]["wings"]
@@ -119,7 +119,7 @@ def test_a_name_needs_convnext_or_a_sure_tagger():
                           "senko": (0.6, "character"), "faint series": (0.4, "copyright"), "original": (0.6, "copyright")},
                    canary={"komano aunn": (0.82, "character"), "faint girl": (0.7, "character")},
                    convnext={"senko": (0.55, "character"), "sure girl": (0.85, "character"), "lone girl": (0.6, "character")})
-    pool = multitag.sort_pool(names, "hybrid-a", CFG)
+    pool = multitag.sort_pool(names, "hybrid-b", CFG)
     got = status_of(pool)
     assert got["senko"] == "meta" and pool["route"]["senko"] == "name 2/3"          # PixAI and ConvNeXtV2 name her
     assert got["sure girl"] == "meta" and pool["route"]["sure girl"] == "name sure"  # one tagger, very sure
@@ -133,13 +133,13 @@ def test_a_name_needs_convnext_or_a_sure_tagger():
     # ...unless one of them is sure.
     assert got["komano aunn"] == "meta" and pool["route"]["komano aunn"] == "name sure"
     # Three series cannot all be kept by code: the model picks, in both versions.
-    for system in ("hybrid-a", "hybrid-b"):
+    for system in ("hybrid-b", "hybrid-b"):
         both = multitag.sort_pool(names, system, CFG)
         assert status_of(both)["touhou"] == "conflict" and sorted(both["conflicts"]["series"]) == ["chainsaw man", "original", "touhou"]
         assert "series name" in both["line"]["touhou"]
     # One sure series alone is kept; one unsure series alone goes to the model.
-    assert status_of(multitag.sort_pool(models(pixai={"touhou": (0.9, "copyright")}), "hybrid-a", CFG)) == {"touhou": "meta"}
-    assert status_of(multitag.sort_pool(models(pixai={"touhou": (0.6, "copyright")}), "hybrid-a", CFG)) == {"touhou": "audit"}
+    assert status_of(multitag.sort_pool(models(pixai={"touhou": (0.9, "copyright")}), "hybrid-b", CFG)) == {"touhou": "meta"}
+    assert status_of(multitag.sort_pool(models(pixai={"touhou": (0.6, "copyright")}), "hybrid-b", CFG)) == {"touhou": "audit"}
 
 
 def test_gaze_tags_go_to_the_model_unless_all_three_agree():
@@ -200,15 +200,15 @@ def test_version_b_drops_weak_lone_tags_and_groups_what_cannot_all_be_true():
 # -- the model's answer ------------------------------------------------------------------------
 
 def test_settling_version_a():
-    pool = multitag.sort_pool(RED, "hybrid-a", CFG)
+    pool = multitag.sort_pool(RED, "hybrid-b", CFG)
     # Round 2: version A ignored the model's "conflicts". It is applied now, as in version B.
-    settled = multitag.settle("hybrid-a", pool, {"remove": ["mock_wrong_hat", "1girl", "not a tag"], "conflicts": {"eye color": ["blue eyes"]},
+    settled = multitag.settle("hybrid-b", pool, {"remove": ["mock_wrong_hat", "1girl", "not a tag"], "conflicts": {"eye color": ["blue eyes"]},
                                                  "viewpoint": ["from below"], "framing": "close-up"})
     assert set(settled["remove"]) == {"mock wrong hat", "green eyes", "upper body"} and "1girl" in settled["keep"]     # an agreed tag cannot be removed
     assert "blue eyes" in settled["keep"] and settled["add"] == ["close-up", "from below"]      # version A has the menus too
     assert "not up for audit" in settled["notes"][0] and settled["whole"]
     # No readable answer: every tag stays.
-    lost = multitag.settle("hybrid-a", pool, None)
+    lost = multitag.settle("hybrid-b", pool, None)
     assert not lost["whole"] and not lost["remove"] and "mock wrong hat" in lost["keep"]
     assert multitag.read_json('Sure!\n```json\n{"remove": ["a"]}\n```') == {"remove": ["a"]} and multitag.read_json("no json") is None
 
@@ -239,25 +239,25 @@ def test_straight_on_is_left_out_beside_a_tilt():
     settled = multitag.settle("hybrid-b", multitag.sort_pool(below, "hybrid-b", CFG), {"viewpoint": ["straight-on"], "framing": "portrait"})
     assert "from below" in settled["keep"] and settled["add"] == ["portrait"] and any("straight-on" in n for n in settled["notes"])
     # The same when the model picks both itself; alone, straight-on stands.
-    plain = multitag.sort_pool(models(pixai={"1girl": 0.9}, canary={"1girl": 0.9}, convnext={"1girl": 0.9}), "hybrid-a", CFG)
-    assert multitag.settle("hybrid-a", plain, {"viewpoint": ["straight-on", "from above"], "framing": ""})["add"] == ["from above"]
-    assert multitag.settle("hybrid-a", plain, {"viewpoint": ["straight-on"], "framing": ""})["add"] == ["straight-on"]
+    plain = multitag.sort_pool(models(pixai={"1girl": 0.9}, canary={"1girl": 0.9}, convnext={"1girl": 0.9}), "hybrid-b", CFG)
+    assert multitag.settle("hybrid-b", plain, {"viewpoint": ["straight-on", "from above"], "framing": ""})["add"] == ["from above"]
+    assert multitag.settle("hybrid-b", plain, {"viewpoint": ["straight-on"], "framing": ""})["add"] == ["straight-on"]
 
 
 def test_the_audit_uses_the_prompt_picked_for_it():
     from candycaption import recipes
-    pool = multitag.sort_pool(RED, "hybrid-a", CFG)
+    pool = multitag.sort_pool(RED, "hybrid-b", CFG)
     own = {"system": "My own auditor.", "facts_line": "Always true: {facts}", "note_line": ""}
-    chat = multitag.audit_chat("hybrid-a", "data:image/png;base64,AA==", pool, "a hint", "a fact", recipe=own)
+    chat = multitag.audit_chat("hybrid-b", "data:image/png;base64,AA==", pool, "a hint", "a fact", recipe=own)
     text = chat[1]["content"][1]["text"]
     assert chat[0]["content"] == "My own auditor." and "Always true: a fact" in text and "a hint" not in text      # no hint line, no hint
     assert "Viewpoint menu (pick 0 to 2)" in text and "The taggers suggested: upper body" in text
     # The built-in prompts are recipes: listed, editable, and picked per dataset and system.
     book = {r["id"]: r for r in recipes.load_recipes()}
-    assert book["audit-a"]["step"] == "audit" and "one eye covered" in book["audit-b"]["system"]
-    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b" and recipes.audit_recipe({"audit_recipe_b": "audit-a"}, "hybrid-b")["id"] == "audit-a"
-    made = recipes.duplicate_recipe("audit-a", "Audit A, shorter")
-    assert made["step"] == "audit" and recipes.audit_recipe({}, "hybrid-a", made["id"])["id"] == made["id"]
+    assert book["audit-b"]["step"] == "audit" and "one eye covered" in book["audit-b"]["system"]
+    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b" and recipes.audit_recipe({"audit_recipe_b": "audit-b"}, "hybrid-b")["id"] == "audit-b"
+    made = recipes.duplicate_recipe("audit-b", "Audit A, shorter")
+    assert made["step"] == "audit" and recipes.audit_recipe({}, "hybrid-b", made["id"])["id"] == made["id"]
     with pytest.raises(recipes.RecipeError, match="picked for each dataset"):
         recipes.make_default(made["id"])
     recipes.delete_recipe(made["id"])
@@ -267,17 +267,17 @@ def test_the_audit_uses_the_prompt_picked_for_it():
 
 async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(settings, folder):
     project = open_project(folder)
-    job = await run(project, settings, "hybrid-a")
+    job = await run(project, settings, "hybrid-b")
     assert job.state == "done" and job.done == 2 and job.failed == 1, job.message         # green's reply was not JSON
     red = project.store.image_by_rel("red.png")
     assert multitag.recorded(red) and red["multitag"]["models"]["canary"]["tags"]["fox ears"] == [0.8, "general"]
     record = red["tagcheck"]
-    assert record["system"] == "hybrid-a" and record["held"] == ["kandy"] and record["original"][0] == "kandy"
+    assert record["system"] == "hybrid-b" and record["held"] == ["kandy"] and record["original"][0] == "kandy"
     check = record["check"]
     assert set(check["settled"]["remove"]) == {"mock wrong hat", "upper body", "green eyes"} and "watermark" not in record["original"]
     assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.4
     assert len(check["votes"]) == 3 and check["audit_reply"].startswith("Vote 1:") and "Asked 3 times" in check["settled"]["notes"][0]
-    assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-a"
+    assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b"
     request = str(check["request"])
     assert "kandy" not in request and "1girl" not in request and "fox ears" in request     # only the audit queue is sent; never the trigger
     assert check["reply"].startswith("KEEP: ") and "\"remove\"" in check["audit_reply"]
@@ -285,7 +285,7 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     assert not (folder / "red.txt").exists()
     first, held = tagcheck.first_tags(project), tagcheck.held_tags(project)
     row = tagcheck.view(red, [], first, held, "")
-    assert row["checked"] and row["system"] == "hybrid-a" and not row["stale"] and not row["in_file"]
+    assert row["checked"] and row["system"] == "hybrid-b" and not row["stale"] and not row["in_file"]
     assert {"tag": "kandy", "how": "held"} in row["keep"] and {r["tag"] for r in row["remove"]} == {"mock wrong hat", "upper body", "green eyes"}
     assert row["hybrid"]["why"]["fox ears"].startswith("PixAI and Canary only") and row["hybrid"]["route"]["fox ears"] == "2/3 eva"
     assert any(f["tag"] == "watermark" for f in row["hybrid"]["filtered"])
@@ -308,21 +308,20 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     # A changed hint marks it out of date; nothing is redone by itself.
     project.store.update_image(red["id"], note="She holds a fan.")
     again = multitag.HybridJob(project, settings, lambda e: None, loader=loader)
-    assert [i["rel"] for i in again.todo("new", "hybrid-a")] == ["red.png"]
-    assert len(again.todo("new", "hybrid-b")) == 2                               # the other system has reviewed nothing yet
+    assert [i["rel"] for i in again.todo("new", "hybrid-b")] == ["red.png"]
 
 
 async def test_a_changed_threshold_marks_an_unsaved_hybrid_list_out_of_date(settings, folder, monkeypatch):
     project = open_project(folder)
-    await run(project, settings, "hybrid-a")
+    await run(project, settings, "hybrid-b")
     red = project.store.image_by_rel("red.png")
     assert not tagcheck.view(red, [], [], [], "")["stale"]
-    monkeypatch.setattr("candycaption.config.load_settings", lambda: {"hybrid": {"a.canary.general": 0.6}})
+    monkeypatch.setattr("candycaption.config.load_settings", lambda: {"hybrid": {"b.canary.general": 0.6}})
     assert tagcheck.view(red, [], [], [], "")["stale"] == "the hybrid thresholds changed"
     # Once the reviewed list is saved, the tag file is what counts.
     monkeypatch.undo()
     tagcheck.save_tags(project)
-    monkeypatch.setattr("candycaption.config.load_settings", lambda: {"hybrid": {"a.canary.general": 0.6}})
+    monkeypatch.setattr("candycaption.config.load_settings", lambda: {"hybrid": {"b.canary.general": 0.6}})
     red = project.store.image_by_rel("red.png")
     assert not tagcheck.view(red, tagcheck.split_tags(project.read_tags(red)), [], [], "")["stale"]
 
@@ -330,7 +329,7 @@ async def test_a_changed_threshold_marks_an_unsaved_hybrid_list_out_of_date(sett
 async def test_version_b_runs_from_the_same_tagger_scores(settings, folder):
     project = open_project(folder)
     settings = {**settings, "hybrid": {"b.canary.general": 0.29}}               # loose enough for the weak-tag rule to show
-    await run(project, settings, "hybrid-a")
+    await run(project, settings, "hybrid-b")
     calls = []
 
     def counting(key, s):
@@ -352,10 +351,10 @@ async def test_version_b_runs_from_the_same_tagger_scores(settings, folder):
 
 
 def test_thresholds_are_checked_and_missing_pytorch_is_said_plainly(monkeypatch):
-    changed = multitag.check_config({"a.canary.general": 0.5, "keep_meta": ["character", "nonsense"]}, CFG)
-    assert changed["a.canary.general"] == 0.5 and changed["keep_meta"] == ["character"] and changed["b.consensus"] == 0.2
+    changed = multitag.check_config({"b.canary.general": 0.5, "keep_meta": ["character", "nonsense"]}, CFG)
+    assert changed["b.canary.general"] == 0.5 and changed["keep_meta"] == ["character"] and changed["b.consensus"] == 0.2
     with pytest.raises(multitag.MultiTagError, match="0.01 to 0.99"):
-        multitag.check_config({"a.canary.general": 3}, CFG)
+        multitag.check_config({"b.canary.general": 3}, CFG)
     monkeypatch.setattr(multitag.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(multitag.MultiTagError, match="uv sync --extra taggers"):
         multitag.load_tagger("canary", {})
@@ -365,24 +364,29 @@ def test_thresholds_are_checked_and_missing_pytorch_is_said_plainly(monkeypatch)
 # -- the tagging-system test in Taste Test -------------------------------------------------------------
 
 async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, folder, monkeypatch):
-    from candycaption import trials
+    from candycaption import recipes, trials
 
     project = open_project(folder)
-    with pytest.raises(trials.TrialError, match="uv sync --extra taggers"):       # PyTorch is not installed where the tests run
-        trials.plan(project, {"kind": "tagging", "systems": ["hybrid-a", "hybrid-b"]})
-    monkeypatch.setattr(multitag, "status", lambda: {"installed": True, "models": []})
     (folder / "red.txt").write_text("kandy, 1girl, fox ears, mock_wrong, apron", encoding="utf-8")
+    with pytest.raises(trials.TrialError, match="uv sync --extra taggers"):       # PyTorch is not installed where the tests run
+        trials.plan(project, {"kind": "tagging", "systems": ["classic", "hybrid-b"]})
+    monkeypatch.setattr(multitag, "status", lambda: {"installed": True, "models": []})
     with pytest.raises(trials.TrialError, match="at least two"):
         trials.plan(project, {"kind": "tagging", "systems": ["classic"]})
     with pytest.raises(trials.TrialError, match="in the test twice"):
-        trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-a"}, {"system": "hybrid-a", "recipe": "audit-a"}]})
+        trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": "audit-b"}]})
     with pytest.raises(trials.TrialError, match="not a tag-check prompt"):
-        trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic", "recipe": "audit-a"}, {"system": "hybrid-a"}]})
+        trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic", "recipe": "audit-b"}, {"system": "hybrid-b"}]})
+    with pytest.raises(trials.TrialError, match="Hybrid A was retired"):
+        trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic"}, {"system": "hybrid-a"}]})
     # One system with two prompts is a test too, and the prompt goes into each arm's name.
-    two = trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-a"}, {"system": "hybrid-a", "recipe": "audit-b"}]})
-    assert [a["id"] for a in two["arms"]] == ["hybrid-a", "hybrid-a~audit-b"]
-    assert [a["name"] for a in two["arms"]] == ["Hybrid A · Audit A", "Hybrid A · Audit B"]
-    config = trials.plan(project, {"kind": "tagging", "systems": ["classic", "hybrid-a", "hybrid-b"], "hints": "with", "seeds": [1]})
+    mine = recipes.duplicate_recipe("audit-b", "Audit B, shorter")
+    two = trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": mine["id"]}]})
+    assert [a["id"] for a in two["arms"]] == ["hybrid-b", f"hybrid-b~{mine['id']}"]
+    assert [a["name"] for a in two["arms"]] == ["Hybrid B · Audit B", "Hybrid B · Audit B, shorter"]
+    config = trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic"}, {"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": mine["id"]}],
+                                   "hints": "with", "seeds": [1]})
+    recipes.delete_recipe(mine["id"])                                             # the test keeps its own copy of the prompt
     job = trials.TrialJob(project, settings, lambda e: None, tagger_loader=loader)
     trial_id = job.start("systems", config)
     await job.wait()
@@ -390,19 +394,19 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     trial = project.store.trial(trial_id)
     by = {(r["rel"], r["arm"]): r for r in trial["results"]}
     assert len(by) == 6
-    classic, a, b = by[("red.png", "classic")], by[("red.png", "hybrid-a")], by[("red.png", "hybrid-b")]
+    classic, b, copy = by[("red.png", "classic")], by[("red.png", "hybrid-b")], by[("red.png", f"hybrid-b~{mine['id']}")]
     assert classic["removed"] == ["mock_wrong"] and classic["final"] == ["kandy", "1girl", "apron", "fox ears"]
-    assert set(a["removed"]) == {"mock wrong hat", "upper body", "green eyes"} and "kandy" in a["final"] and a["asked"]
-    assert a["added"] == ["full body", "from above"] and b["added"] == ["full body", "from above"]
-    assert a["route"]["fox ears"] == "2/3 eva" and a["votes"]["fox ears"] == {"pixai": 0.9, "canary": 0.8}
-    assert "green eyes" in b["removed"] and "blue eyes" in a["final"]            # the pick-one group works the same in both
+    assert set(b["removed"]) == {"mock wrong hat", "upper body", "green eyes"} and "kandy" in b["final"] and b["asked"]
+    assert b["added"] == ["full body", "from above"] and copy["final"] == b["final"]
+    assert b["route"]["fox ears"] == "2/3 eva" and b["votes"]["fox ears"] == {"pixai": 0.9, "canary": 0.8}
+    assert "blue eyes" in b["final"]                                             # the model's pick for the eye color
     assert "No tag file" not in classic["error"] and "no tag file" in by[("green.png", "classic")]["error"]
     # Nothing in Label Maker changed, and no tag file was written.
     assert project.store.image_by_rel("red.png").get("tagcheck") is None and not (folder / "green.txt").exists()
     d = trials.detail(trial)
     red = next(block for block in d["images"] if block["rel"] == "red.png")
-    assert d["kind"] == "tagging" and red["only"]["with|classic"] == ["apron"] and red["only"]["with|hybrid-a"] == []
-    assert d["arms"][1]["recipe"] == {"id": "audit-a", "name": "Audit A"} and d["arms"][0]["system"] == "classic"
+    assert d["kind"] == "tagging" and red["only"]["with|classic"] == ["apron"] and red["only"]["with|hybrid-b"] == []
+    assert d["arms"][1]["recipe"] == {"id": "audit-b", "name": "Audit B"} and d["arms"][0]["system"] == "classic"
     row = next(s for s in d["summary"] if s["arm"] == "hybrid-b")
     assert row["added"] == 2 and row["asked"] == 2 and row["system"] == "hybrid-b"
     text = trials.export_markdown(trial)
@@ -410,6 +414,34 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     assert "Taken out by a rule before the vote: " in text and "watermark (your never-write list" in text and "<summary>Prompt: Audit B<" in text
     assert "- Cannot all be true (eye color): blue eyes, green eyes" in text
     assert any(r["final"] for r in trials.export_json(trial)["results"])
+
+
+def test_hybrid_a_is_retired_but_what_it_made_still_opens(folder):
+    from candycaption import recipes
+    from candycaption.store import DEFAULT_DATASET
+
+    assert list(multitag.SYSTEMS) == ["hybrid-b"] and DEFAULT_DATASET["tag_system"] == "hybrid-b"       # the default for a new dataset
+    assert not any(key.startswith("a.") for key in CFG)
+    assert [r["id"] for r in recipes.load_recipes() if r["step"] == "audit"] == ["audit-b"]
+    # A review Hybrid A made still shows, under its old name; the next Hybrid B run takes the image again.
+    project = open_project(folder)
+    red = project.store.image_by_rel("red.png")
+    project.store.update_image(red["id"], tagcheck={"system": "hybrid-a", "original": ["1girl"], "held": [], "check": {
+        "at": 1.0, "reply": "KEEP: 1girl\nREMOVE: none\nADD: none\nUNSURE: none", "error": "", "seconds": 1.0, "thinking": False,
+        "fields": {"KEEP": ["1girl"], "REMOVE": [], "ADD": [], "UNSURE": []},
+        "settled": {"keep": ["1girl"], "remove": [], "add": [], "unsure": [], "unplaced": [], "notes": [], "whole": True}}})
+    red = project.store.image_by_rel("red.png")
+    assert tagcheck.view(red, [], [], [], "")["system"] == "hybrid-a"
+    job = multitag.HybridJob(project, {"model": "m"}, lambda e: None, loader=loader)
+    assert red["id"] in [i["id"] for i in job.todo("new", "hybrid-b")]
+    with pytest.raises(multitag.MultiTagError, match="retired"):
+        job.start("hybrid-a", [red])
+    # An edited "Audit A" is kept as a recipe of the owner's own.
+    saved = recipes._saved()
+    recipes._save({**saved[0], "audit-a": {"system": "My audit A.", "facts_line": "Facts: {facts}", "note_line": "Note: {note}"}}, saved[1], saved[2])
+    kept = next(r for r in recipes.load_recipes() if r["id"] == "audit-a-yours")
+    assert kept["system"] == "My audit A." and kept["step"] == "audit" and not kept["builtin"] and "audit-a" not in recipes._saved()[0]
+    recipes.delete_recipe("audit-a-yours")
 
 
 def test_the_four_lines_are_read_however_the_model_dresses_them():

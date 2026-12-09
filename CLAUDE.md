@@ -63,25 +63,28 @@ lists `thresholds.py`. The tagger is `tagger.py`, Flavor Profile is `style.py` a
 is `events.py`. A store, settings file or word list saved by the first design still opens: its old parts are
 dropped when read (`store.OLD_KEYS`, `config.OLD_KEYS`, `wordlists.load_wordlists`).
 
-On trial since 8 December: the hybrid tagging systems (`multitag.py`, prompts `audit_a.txt` and `audit_b.txt`),
-an alternative to the tagger plus tag check, picked per dataset (`tag_system`). Three PyTorch taggers (the
-optional `taggers` extra; `install-taggers.bat` on Windows) record their scores once per image in the store's
-`multitag` column; Hybrid A and B are both worked out from those. The result is an ordinary tag-review record
-(`system: "hybrid-a"` or `"hybrid-b"`), so the review, tag notes, saving and Candy Factory are unchanged.
-The audit prompts are recipes with step "audit" (`audit-a`, `audit-b`), picked per dataset and system
-(`audit_recipe_a`, `audit_recipe_b`); the app adds the candidates, pick-one groups and menus after them and
-reads JSON with "remove", "conflicts", "viewpoint" and "framing". Rules from round 1 (8 December): a hint never
-keeps or drops a tag by itself (a mentioned tag goes to the model); a name is kept by code only on two taggers
-or one sure one; members of a conflict group are never kept by code. From round 2: both versions send scored
-lines and pick-one groups (they differ only in thresholds, the weak-tag rule and the lean rule); a name on PixAI
-and Canary alone is audited; gaze tags are audited unless 3/3; the audit has its own temperature and thinking
-room (`audit_temperature`, `audit_thinking` in the `hybrid` settings), and only changed settings are saved.
-From round 3 (v4, each a switch in the `hybrid` settings): `gate` (only three votes at `keep_floor` or more
-skip the model), `rescue` (a tag the hint states, outside a negation, becomes a candidate; never kept by code),
-`gaze_menu` (the gaze is picked from `GAZE_MENU`), and `audit_votes` (the audit is asked that many times and
-`majority` decides; these are votes on one question, not retries, so the no-second-round rule stands).
-`tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The owner will keep one of A and B after testing;
-remove the other then. The tests fake the taggers; the real ones cannot be downloaded or run in a cloud session.
+Hybrid B (`multitag.py`, prompt `audit_b.txt`) is the default tagging system since 9 December, picked per dataset
+(`tag_system`: "hybrid-b" or "classic") beside the tagger plus tag check. Hybrid A was tried beside it and retired
+on 9 December; a review or test made with it (`system: "hybrid-a"`) still opens, and a dataset saved with it is
+read as Hybrid B. Three PyTorch taggers (the optional `taggers` extra; `install-taggers.bat` on Windows) record
+their scores once per image in the store's `multitag` column, and every threshold change is worked out from
+those. The result is an ordinary tag-review record (`system: "hybrid-b"`), so the review, tag notes, saving and
+Candy Factory are unchanged. The audit prompt is a recipe with step "audit" (`audit-b`, or the owner's copies),
+picked per dataset (`audit_recipe_b`); the app adds the candidates, pick-one groups and menus after it and reads
+JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze". The rules, from three rounds of tests
+(Handoff notes 8 to 10):
+
+- A hint never keeps or drops a tag by itself: a mentioned tag goes to the model.
+- A name is kept by code only on one sure tagger, or two with ConvNeXtV2 among them.
+- Members of a conflict group are never kept by code; the model's pick replaces the others.
+- The audit has its own temperature, thinking room and number of votes (`audit_temperature`, `audit_thinking`,
+  `audit_votes` in the `hybrid` settings). The votes are separate requests on one question and `majority`
+  decides; they are not retries, so the no-second-round rule stands. Only changed settings are saved.
+- Switches in the `hybrid` settings: `gate` (only three votes at `keep_floor` or more skip the model), `rescue`
+  (a tag the hint states, outside a negation, becomes a candidate; never kept by code), `gaze_menu`.
+
+`tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The tests fake the taggers; the
+real ones cannot be downloaded or run in a cloud session.
 
 Flavor Profile is the one feature that summarizes across a dataset. The owner starts it and approves what it finds,
 and it feeds nothing into the tags or captions by itself.

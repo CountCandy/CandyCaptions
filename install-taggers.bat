@@ -1,6 +1,6 @@
 @echo off
-rem CandyCaption: install (or bring up to date) the three taggers of the hybrid tagging systems.
-rem Run this in the app folder instead of "uv sync" once you use Hybrid A or Hybrid B.
+rem CandyCaption: install (or bring up to date) the three taggers of the Hybrid B tagging system.
+rem Run this in the app folder instead of "uv sync" once you use Hybrid B.
 rem Step 1 installs PyTorch and the tagger libraries. Step 2 swaps in the PyTorch build that can use an
 rem NVIDIA graphics card: on Windows the usual download has none, and the taggers would run on the CPU.
 

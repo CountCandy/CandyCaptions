@@ -1,7 +1,7 @@
 """Tagging-system tests in Taste Test (Test bench): the tagging systems side by side on the same images.
 
-Each arm is one system: Classic (the tag file as it is, then the tag check with the dataset's prompt), Hybrid A or
-Hybrid B (multitag.py). Every arm gets the same images, hints and seeds. The hybrid arms share one run of the
+Each arm is a system with a prompt: Classic (the tag file as it is, then the tag check) or Hybrid B (multitag.py).
+Hybrid A was retired on 9 December; tests that ran it still open. Every arm gets the same images, hints and seeds. The hybrid arms share one run of the
 three taggers. Each result is the final tag list that system would hand to the owner's review, with what was
 agreed on, what the model removed, what was added, and how long it took, so the owner's four measures can be
 read off: tags one system kept that another missed, wrong tags that survived, true tags that were removed, and
@@ -47,7 +47,8 @@ def _arms(project: Project, body: dict[str, Any], thinking: bool) -> list[dict[s
     for item in asked:
         system = str((item or {}).get("system") or "")
         if system not in SYSTEMS:
-            raise TagSystemError("A tagging system is Classic, Hybrid A or Hybrid B.")
+            raise TagSystemError("Hybrid A was retired. A tagging system is Classic or Hybrid B." if system == "hybrid-a"
+                                 else "A tagging system is Classic or Hybrid B.")
         picked = str(item.get("recipe") or "")
         try:
             if system == "classic":
@@ -98,7 +99,7 @@ def plan(project: Project, body: dict[str, Any], app_settings: dict[str, Any]) -
         raise TagSystemError("No images to test on. Pin a few in Pantry (Images), or choose every image.")
     if "classic" in wanted and not any(split_tags(project.read_tags(i)) for i in images):
         raise TagSystemError("Classic reads each image's tag file, and none of these images has one. Tag them with "
-                             "the tagger in Label Maker (Tags) first, or untick Classic.")
+                             "the tagger in Label Maker (Tags) first, or remove the Classic arm.")
     hybrid = [s for s in wanted if s != "classic"]
     if hybrid and not multitag.status()["installed"] and not all(multitag.recorded(i) for i in images):
         raise TagSystemError("The hybrid taggers need PyTorch, which is an extra install. Close the app, run "

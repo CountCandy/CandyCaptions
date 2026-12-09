@@ -14,7 +14,7 @@
     const recipe = (id) => book.recipes.find((r) => r.id === id);
     const GROUPS = [
         ['tags', 'Tag check', 'used in Label Maker (Tags)'],
-        ['audit', 'Hybrid audit', 'the hybrid systems\' prompt, picked in Label Maker (Tags)'],
+        ['audit', 'Hybrid audit', 'Hybrid B\'s prompt, picked in Label Maker (Tags)'],
         ['style', 'Style', 'for a style LoRA'],
         ['character', 'Character', 'for a character LoRA'],
         ['concept', 'Concept', 'for a concept LoRA'],
@@ -63,7 +63,7 @@
                     h('h3', null, name, h('span', { class: 't-plain' }, plain + here)),
                     h('div', { class: 'recipe-list', role: 'list' }, items.map(listItem)));
             }),
-            h('p', { class: 't-help', style: 'margin-top:12px' }, 'Every recipe can be changed. Tests already run keep their own copy of the recipe, so an edit never changes an old result. Reset puts a built-in recipe back as it came.'));
+            h('p', { class: 't-help', style: 'margin-top:12px' }, 'Every recipe can be changed. Tests already run keep their own copy of the recipe, so an edit never changes an old result. A built-in recipe you have changed shows "edited" in the list and gets a "Reset" button at the bottom right of its card, which puts it back as it came. A recipe of your own gets "Delete" there.'));
     }
 
     function settingsLine() {
@@ -80,7 +80,7 @@
     // The buttons that send a recipe somewhere: Taste Test for a caption recipe, Label Maker for a tag check.
     function useButton(r) {
         if (r.step === 'audit') {
-            const names = { 'hybrid-a': 'Hybrid A', 'hybrid-b': 'Hybrid B' };
+            const names = { 'hybrid-b': 'Hybrid B' };
             return Object.keys(names).map((system) => {
                 const inUse = (book.audit_recipe || {})[system] === r.id;
                 return h('button', { class: 'quiet', disabled: inUse || !App.dataset.open,
@@ -89,7 +89,7 @@
                         if (!leave()) return;
                         dirty = false;
                         startDraft();
-                        await api('/api/dataset/settings', 'PUT', { [system === 'hybrid-a' ? 'audit_recipe_a' : 'audit_recipe_b']: r.id });
+                        await api('/api/dataset/settings', 'PUT', { audit_recipe_b: r.id });
                         toast(`${names[system]} in Label Maker (Tags) now uses "${r.name}".`);
                         book = await api('/api/recipes');
                         render();
@@ -185,7 +185,8 @@
                     startDraft();
                     render();
                 }) }, 'Duplicate'),
-                r.builtin && !r.edited ? null : h('span', { class: 'push' }, h('button', { class: 'danger', onclick: (e) => act(e.target, async () => {
+                r.builtin && !r.edited ? h('span', { class: 'push t-meta', title: 'A "Reset" button shows here once you change and save this built-in recipe' }, 'As it came: nothing to reset')
+                    : h('span', { class: 'push' }, h('button', { class: 'danger', onclick: (e) => act(e.target, async () => {
                     if (!confirm(r.builtin ? `Put "${r.name}" back as it came? Your changes to it are removed${r.id === 'old-baseline' ? ', and so is your pasted prompt writer' : ''}.` : `Delete "${r.name}"? Tests already run with it keep their own copy.`)) return;
                     book = await api(`/api/recipes/${r.id}`, 'DELETE');
                     openId = r.builtin ? r.id : (book.recipes[0] || {}).id;

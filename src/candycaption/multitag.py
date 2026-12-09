@@ -1,11 +1,13 @@
-"""The hybrid tagging systems, on trial beside the tagger and the tag check (owner, 8 December 2026).
+"""The hybrid tagging system, beside the tagger and the tag check (owner, 8 December 2026).
 
 Three taggers of different families read each image: PixAI Tagger v1.0 (the anchor), WD EVA02 2026 Canary (recall)
 and AnimeTimm ConvNeXtV2 Huge (the counterweight, a different backbone). Code sorts their tags by how many
 taggers agree, and the model on the model server audits only the ones that are not agreed on.
 
-- **Version A** ("hybrid-a"): balanced thresholds, a simple merge, one audit request that returns a drop list.
-- **Version B** ("hybrid-b"): loose thresholds; weak lone tags are dropped by code; tags that cannot all be true
+Two versions were tried. Version A ("hybrid-a": balanced thresholds, no weak-tag rule) was retired on 9 December
+after three rounds of tests; reviews and tests made with it still open. What is left is version B:
+
+- **Hybrid B** ("hybrid-b"): loose thresholds; weak lone tags are dropped by code; tags that cannot all be true
   go to the model as a pick-the-right-one question; one audit request with sections; the camera viewpoint and
   the shot framing are picked from fixed menus; tags that depended on a removed thing go with it.
 
@@ -51,11 +53,10 @@ from .tagcheck import same
 
 logger = logging.getLogger(__name__)
 PROMPTS = Path(__file__).parent / "prompts"
-AUDIT_A = (PROMPTS / "audit_a.txt").read_text(encoding="utf-8").strip()
 AUDIT_B = (PROMPTS / "audit_b.txt").read_text(encoding="utf-8").strip()
 
-SYSTEMS = {"hybrid-a": "Hybrid A (three taggers at balanced thresholds)",
-           "hybrid-b": "Hybrid B (three taggers at looser thresholds; weak lone tags dropped by code)"}
+SYSTEMS = {"hybrid-b": "Hybrid B (three taggers vote; weak lone tags dropped by code; the model audits the rest)"}
+RETIRED = {"hybrid-a": "Hybrid A (retired)"}          # reviews and tests made with it still open and say so
 MODELS = ("pixai", "canary", "convnext")
 NAMES = {"pixai": "PixAI", "canary": "Canary", "convnext": "ConvNeXtV2"}
 REPOS = {"pixai": "pixai-labs/pixai-tagger-v1.0", "canary": "ashen-sensored/wd-eva02-tagger-2026-canary",
@@ -74,8 +75,6 @@ META = ("character", "copyright", "style", "meta", "rating")
 DEFAULTS: dict[str, float] = {
     # The character and series thresholds were raised after round 2: every wrong name PixAI gave was at 0.47 or
     # under, every right one at 0.69 or over.
-    "a.pixai.general": 0.18, "a.pixai.character": 0.55, "a.canary.general": 0.42, "a.canary.character": 0.80,
-    "a.convnext.general": 0.28, "a.convnext.character": 0.50,
     # Version B's general thresholds were moved halfway toward A's after round 1 (were 0.13, 0.28, 0.18).
     "b.pixai.general": 0.15, "b.pixai.character": 0.55, "b.canary.general": 0.34, "b.canary.character": 0.80,
     "b.convnext.general": 0.22, "b.convnext.character": 0.50,
@@ -114,7 +113,6 @@ KEEP_META_DEFAULT = ["character", "copyright", "style", "meta", "rating"]
 # A saved value that is still an old starting value moves to the new one. (Only changed values are saved now;
 # settings saved before 9 December hold every value.)
 MOVED_DEFAULTS = {"b.pixai.general": (0.13,), "b.canary.general": (0.28,), "b.convnext.general": (0.18,),
-                  "a.pixai.character": (0.28,), "a.canary.character": (0.61,), "a.convnext.character": (0.45,),
                   "b.pixai.character": (0.25,), "b.canary.character": (0.50,), "b.convnext.character": (0.35,),
                   "pixai.copyright": (0.24,), "b.consensus": (0.15,),
                   "b.weak.pixai": (0.20,), "b.weak.canary": (0.35,), "b.weak.convnext": (0.25,)}
@@ -481,8 +479,7 @@ def sort_pool(models: dict[str, Any], system: str, cfg: dict[str, Any], never: l
     votes (key -> {tagger: score}), line (key -> the scored line sent in version B), conflicts ({group: [keys]}),
     filtered (tags a rule took out before the vote) and counts.
     """
-    b = system == "hybrid-b"
-    p = "b" if b else "a"
+    b, p = True, "b"          # one version is left; the names stay so the rules read as before
     patterns = [same(x) for x in never if not x.startswith("<")]
     mentioned = _mentioned(stated_text)
     gaze_hint = bool(_GAZE_WORDS.search(stated_text or ""))          # "not at viewer" does not spell out "looking at viewer"
@@ -687,7 +684,7 @@ def audit_text(system: str, pool: dict[str, Any], hint: str, facts: str, recipe:
 
 def audit_chat(system: str, image_url: str, pool: dict[str, Any], hint: str, facts: str, http_url: str | None = None,
                recipe: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    prompt = (recipe or {}).get("system") or (AUDIT_A if system == "hybrid-a" else AUDIT_B)
+    prompt = (recipe or {}).get("system") or AUDIT_B
     return [{"role": "system", "content": prompt},
             {"role": "user", "content": [image_part(image_url, http_url), text_part(audit_text(system, pool, hint, facts, recipe))]}]
 
@@ -875,7 +872,7 @@ def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: d
         "filtered": pool["filtered"],
         "votes": {names[k]: pool["votes"].get(k) or {} for k in order},
         "tagger_seconds": {m: ((scores.get("models") or {}).get(m) or {}).get("seconds", 0) for m in MODELS},
-        "thresholds": {k: v for k, v in cfg.items() if k in ("keep_meta", "keep_floor", *FLAGS) or k.startswith(("pixai.", "sure.", "b." if system == "hybrid-b" else "a."))},
+        "thresholds": {k: v for k, v in cfg.items() if k in ("keep_meta", "keep_floor", *FLAGS) or k.startswith(("pixai.", "sure.", "b."))},
         "audit_settings": {"temperature": cfg["audit_temperature"], "thinking_room": cfg["audit_thinking"], "votes": cfg["audit_votes"]},
     }
 
@@ -967,7 +964,7 @@ class HybridJob:
                  loader: Callable[[str, dict[str, Any]], Any] = load_tagger, image_base_url: str | None = None):
         self.project, self.app, self.publish = project, app_settings, publish
         self.client_factory, self.loader, self.image_base_url = client_factory, loader, image_base_url
-        self.system = "hybrid-a"
+        self.system = "hybrid-b"
         self.state, self.message, self.step = "idle", "", ""
         self.step_number = self.step_done = self.step_total = 0
         self.done = self.total = self.failed = 0
@@ -1018,7 +1015,7 @@ class HybridJob:
         if self.busy:
             raise MultiTagError("The hybrid tagging is already running.")
         if system not in SYSTEMS:
-            raise MultiTagError("Pick Hybrid A or Hybrid B.")
+            raise MultiTagError("Hybrid A was retired. Pick Hybrid B.")
         if not self.app.get("model"):
             raise MultiTagError("No model is chosen. Pick one in the Candy Shop (Connect) tab first.")
         if not images:
