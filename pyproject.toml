@@ -33,6 +33,18 @@ dev = [
     "onnx>=1.16",
 ]
 
+# The hybrid tagging systems (Label Maker, on trial): three PyTorch taggers. Not installed by default, because
+# PyTorch is a download of a few GB. Install with:  uv sync --extra taggers
+# On Windows that brings a PyTorch with no NVIDIA support (the only kind on the usual server), so
+# install-taggers.bat runs it and then swaps in the NVIDIA build from PyTorch's own server.
+taggers = [
+    "torch>=2.7",
+    "torchvision>=0.22",
+    "timm>=1.0.15",
+    "transformers>=4.50",
+    "safetensors>=0.4.5",
+]
+
 [project.scripts]
 candycaption = "candycaption.cli:main"
 

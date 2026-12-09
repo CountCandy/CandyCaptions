@@ -19,7 +19,7 @@ import difflib
 import re
 from typing import Any
 
-from . import checks, factory, sorting, tagcheck
+from . import apples, checks, factory, sorting, tagcheck
 from .client import ModelClient, image_part, text_part
 from .config import model_settings
 from .dataset import Project
@@ -34,9 +34,13 @@ class SweetTalkError(Exception):
     """The chat cannot go on. The message says why, in plain words."""
 
 
-def first_message(caption: str, tags: str, facts: str, hint: str, says: str) -> str:
-    """The first message, after the image: the caption, the tags, the known facts, the hint, then the correction.
-    A line with nothing to say is left out."""
+CHECK_LINE = ("A check of this caption found these possible mistakes. They come from code and a second model and can "
+              "be wrong: look at the image, and act on one only where the owner asks or the image agrees.\n{found}")
+
+
+def first_message(caption: str, tags: str, facts: str, hint: str, says: str, found: str = "") -> str:
+    """The first message, after the image: the caption, the tags, the known facts, the hint, what the caption check
+    (Bad Apples) found, then the correction. A line with nothing to say is left out."""
     parts = [f"Caption: {caption.strip()}"]
     if tags.strip():
         parts.append(f"Tags: {tags.strip()}")
@@ -44,18 +48,20 @@ def first_message(caption: str, tags: str, facts: str, hint: str, says: str) -> 
         parts.append(FACTS_LINE.replace("{facts}", tidy(facts)))
     if tidy(hint):
         parts.append(f"Note from the owner: {tidy(hint)}")
+    if found.strip():
+        parts.append(CHECK_LINE.replace("{found}", found.strip()))
     parts.append(f"The owner says: {says.strip()}")
     return "\n\n".join(parts)
 
 
 def messages(image_url: str, caption: str, tags: str, facts: str, hint: str, turns: list[dict[str, str]], says: str,
-             http_url: str | None = None) -> list[dict[str, Any]]:
+             http_url: str | None = None, found: str = "") -> list[dict[str, Any]]:
     """The whole chat for one image: the earlier turns (what the owner said, what the model answered), then the
     owner's new words."""
     said = [t["says"] for t in turns] + [says]
     out: list[dict[str, Any]] = [
         {"role": "system", "content": PROMPT},
-        {"role": "user", "content": [image_part(image_url, http_url), text_part(first_message(caption, tags, facts, hint, said[0]))]},
+        {"role": "user", "content": [image_part(image_url, http_url), text_part(first_message(caption, tags, facts, hint, said[0], found))]},
     ]
     for turn, next_says in zip(turns, said[1:]):
         out += [{"role": "assistant", "content": turn.get("reply") or ""}, {"role": "user", "content": next_says.strip()}]
@@ -112,7 +118,10 @@ async def reply(project: Project, app_settings: dict[str, Any], image_id: int, t
     url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]),
                                   project.store.settings().get("background", "#ffffff"))
     http_url = f"{image_base_url}/api/image/{image_id}?size=prepared" if image_base_url else None
-    chat = messages(url, row["text"], tags, facts, hint, turns, says, http_url)
+    # What the caption check found on this exact caption, when it is current. Once the caption has been edited
+    # the check is about an older text and is left out.
+    found = apples.talk_lines(row.get("critique"))
+    chat = messages(url, row["text"], tags, facts, hint, turns, says, http_url, found)
     client = ModelClient(app_settings)
     try:
         sent = await tagcheck.ask(client, app_settings["model"], chat, bool(app_settings.get("sweet_talk_thinking", False)),
@@ -124,4 +133,4 @@ async def reply(project: Project, app_settings: dict[str, Any], image_id: int, t
     return {"reply": caption, "error": sent["error"], "thinking": sent["reasoning"], "thought": sent["thought"],
             "thinking_asked": sent["thinking"], "seconds": sent["seconds"], "request": sent["request"],
             "changes": changes(row["text"], caption) if caption else [],
-            "flags": checks.check(caption, banned) if caption else []}
+            "flags": checks.check(caption, banned) if caption else [], "told": bool(found)}

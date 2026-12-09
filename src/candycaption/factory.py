@@ -24,13 +24,13 @@ import logging
 import time
 from typing import Any, Callable
 
-from . import checks, tagcheck
-from .capstep import DEFAULT_LIMIT, write_caption
+from . import apples, checks, tagcheck
+from .capstep import DEFAULT_LIMIT, write_caption, write_sheet
 from .client import ModelClient, ModelServerError
 from .config import model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
-from .recipes import KINDS, default_id, load_recipes, ready, user_text
+from .recipes import KINDS, RECIPE_KEYS, default_id, load_recipes, ready, sheet_key, sheet_text, two_step, user_text
 from .store import natural_key
 from .tagger import split_tags
 
@@ -79,6 +79,24 @@ def image_input(project: Project, image: dict[str, Any]) -> tuple[str, str, str]
     return ", ".join(tagcheck.for_model(now, held)), "tag file (not checked)" if now else "none", hint
 
 
+def sheet_stale(image: dict[str, Any], recipe: dict[str, Any], hint: str, facts: str) -> str:
+    """Why this image's fact sheet cannot be used by this recipe's step 2, or "" when it can. A fact sheet goes out
+    of date only with what step 1 was given: the image (a replaced picture clears it), the image's hint, the dataset
+    hint, and the wording of step 1 itself. A changed tag or caption prompt leaves it good."""
+    sheet = image.get("factsheet") or {}
+    if not sheet.get("at"):
+        return "no fact sheet yet"
+    if sheet.get("error") or not (sheet.get("text") or "").strip():
+        return "the fact sheet failed"
+    if sheet.get("hint") != hint:
+        return "the hint changed"
+    if sheet.get("facts") != facts:
+        return "the dataset hint changed"
+    if sheet.get("key") != sheet_key(recipe):
+        return "the fact sheet prompt changed"
+    return ""
+
+
 def out_of_date(project: Project, image: dict[str, Any]) -> str:
     """Why this image's caption no longer matches its tags or hint, or "" when it still does."""
     record = image.get("captionrun") or {}
@@ -86,6 +104,15 @@ def out_of_date(project: Project, image: dict[str, Any]) -> str:
         return ""
     tags, _, hint = image_input(project, image)
     reasons = []
+    wrote = record.get("recipe") or {}
+    if two_step(wrote):
+        # The caption was written from a fact sheet: it is out of date when that fact sheet has been replaced.
+        if (record.get("sheet") or {}).get("at") != (image.get("factsheet") or {}).get("at"):
+            reasons.append("the fact sheet changed")
+    # The recipe that wrote it, edited since. (Another recipe being picked now does not make a caption out of date.)
+    now = next((r for r in load_recipes() if r["id"] == wrote.get("id")), None) if wrote.get("id") else None
+    if now and any((now.get(key) or "") != (wrote.get(key) or "") for key in RECIPE_KEYS if key not in ("id", "name", "kind", "thinking")):
+        reasons.append("the recipe's prompts changed")
     if split_tags(tags) != split_tags(record.get("tags") or ""):
         reasons.append("the tags changed")
     if hint != (record.get("hint") or ""):
@@ -110,7 +137,7 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
             continue
         record = image.get("captionrun") or {}
         caption = record.get("caption") or ""
-        flags = checks.check(caption, banned)
+        flags = checks.check(caption, banned, image.get("note") or "")
         in_file = project.read_caption(image)
         out.append({
             "file": "same" if caption and in_file == caption.strip() else "other" if in_file else "none",
@@ -121,8 +148,12 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
             "recipe": (record.get("recipe") or {}).get("name") or "", "tags_from": record.get("tags_from") or "",
             "shown": record.get("shown"), "seconds": record.get("seconds"), "thinking": record.get("thinking_asked"),
             "thought": record.get("thought"), "at": record.get("at"),
+            "two_step": two_step(record.get("recipe") or {}), "sheet": (image.get("factsheet") or {}).get("text") or "",
+            "sheet_seconds": (record.get("sheet") or {}).get("seconds"),
             "flags": flags, "flag_line": checks.summary(flags) if flags else "",
             "stale": out_of_date(project, image),
+            # The caption check (Bad Apples): what it found on this caption, and whether the caption changed since.
+            "critique": apples.critique(project, image) if caption or in_file else None,
         })
     out.sort(key=lambda row: natural_key(row["rel"]))
     return out
@@ -157,6 +188,8 @@ class CaptionRun:
         self.client_factory, self.image_base_url = client_factory, image_base_url
         self.state, self.message = "idle", ""
         self.done = self.total = self.failed = 0
+        self.step, self.step_number, self.steps, self.step_done, self.step_total = "", 1, 1, 0, 0
+        self.fresh_sheets = False
         self.at_once = requests_at_once(app_settings)
         self.recipe: dict[str, Any] = {}
         self.in_flight: dict[int, dict[str, Any]] = {}
@@ -181,13 +214,15 @@ class CaptionRun:
     def status(self) -> dict[str, Any]:
         return {"state": self.state, "message": self.message, "done": self.done, "total": self.total, "failed": self.failed,
                 "at_once": self.at_once, "recipe": self.recipe.get("name"), "pausing": self.paused and self.state == "running",
+                "step": self.step, "step_number": self.step_number, "steps": self.steps, "step_done": self.done if self.steps == 2 and self.step_number == 2 else self.step_done, "step_total": self.step_total,
                 "stopping": self._stop and self.busy,
                 "in_flight": [self._card(c) for _, c in sorted(self.in_flight.items(), key=lambda item: item[1]["order"])]}
 
     def _tell(self) -> None:
         self.publish({"type": "factory_progress", **self.status()})
 
-    def start(self, images: list[dict[str, Any]], recipe: dict[str, Any]) -> None:
+    def start(self, images: list[dict[str, Any]], recipe: dict[str, Any], fresh_sheets: bool = False) -> None:
+        """`fresh_sheets`: for a two-step recipe, make every fact sheet again, even one that is still good."""
         if self.busy:
             raise FactoryError("The captions are already being written.")
         if not self.app.get("model"):
@@ -197,6 +232,9 @@ class CaptionRun:
         if not images:
             raise FactoryError("Every image already has a caption that is up to date. Choose \"Every image\" to write them all again.")
         self.recipe = copy.deepcopy(recipe)
+        self.fresh_sheets = bool(fresh_sheets)
+        self.steps = 2 if two_step(recipe) else 1
+        self.step, self.step_number, self.step_done, self.step_total = "", 1, 0, 0
         self.state, self.message, self._stop = "running", "", False
         self._go.set()
         self.done = self.failed = 0
@@ -264,13 +302,24 @@ class CaptionRun:
                 tags, tags_from, hint = image_input(project, image)
                 url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]), background)
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
+                sheet = None
+                if two_step(recipe):
+                    # Step 2 uses the fact sheet step 1 left for this image. One that is missing or no longer fits
+                    # (the hint changed while the run was going) fails here; it is never made on the side.
+                    sheet = image.get("factsheet") or {}
+                    why = sheet_stale(image, recipe, hint, facts)
+                    if why:
+                        sheet = {"at": sheet.get("at"), "text": "", "seconds": 0.0, "request": sheet.get("request"),
+                                 "error": sheet.get("error") or f"it could not be used: {why}."}
                 result = await write_caption(client, model, recipe, url, tags, hint, None, http_url=http_url,
                                              on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t),
-                                             limit=DEFAULT_LIMIT, settings=settings, facts=facts)
+                                             limit=DEFAULT_LIMIT, settings=settings, facts=facts, sheet=sheet)
                 record = {
                     "at": time.time(), "model": model, "settings": settings,
-                    "recipe": {k: recipe.get(k) for k in ("id", "name", "kind", "system", "request", "tags_line", "facts_line", "note_line", "thinking")},
-                    "tags": tags, "tags_from": tags_from, "hint": hint, "facts": facts, "message": user_text(recipe, tags, hint, facts),
+                    "recipe": {k: recipe.get(k) for k in RECIPE_KEYS},
+                    "sheet": {k: (sheet or {}).get(k) for k in ("at", "text", "seconds")} if sheet is not None else None,
+                    "tags": tags, "tags_from": tags_from, "hint": hint, "facts": facts,
+                    "message": user_text(recipe, tags, hint, facts, (sheet or {}).get("text") or ""),
                     "thinking_asked": bool((recipe.get("thinking") or {}).get("caption")),
                     **{k: result.get(k) for k in ("caption", "thinking", "thought", "seconds", "words", "error", "request", "shown", "partial")},
                 }
@@ -281,19 +330,72 @@ class CaptionRun:
             self.failed += 1 if result["error"] else 0
             self._settle()
 
-        async def worker() -> None:
-            while queue and not self._stop and not trouble:
+        async def look(order: int, image_id: int) -> None:
+            """Step 1 for one image: the model sees the image and the hints, no tags, and fills in the fact sheet."""
+            image = store.image(image_id)
+            if not image or image.get("missing"):
+                self.step_done += 1
+                return
+            card = {"order": order, "id": image_id, "rel": image["rel"], "text": "", "thinking": "", "started": time.monotonic(), "sent": 0.0}
+            self.in_flight[image_id] = card
+            self._tell()
+
+            async def live(key: str, text: str) -> None:
+                card[key] = text
+                if time.monotonic() - card["sent"] >= 0.2:
+                    card["sent"] = time.monotonic()
+                    self.publish({"type": "factory_text", **self._card(card)})
+
+            try:
+                hint = " ".join((image.get("note") or "").split())
+                url = await asyncio.to_thread(prepare_data_url, project.path(image), int(settings["long_side"]), background)
+                http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
+                result = await write_sheet(client, model, recipe, url, hint, None, http_url=http_url,
+                                           on_text=lambda t: live("text", t), on_think=lambda t: live("thinking", t),
+                                           limit=DEFAULT_LIMIT, settings=settings, facts=facts)
+                store.update_image(image_id, factsheet={
+                    "at": time.time(), "model": model, "settings": settings, "hint": hint, "facts": facts, "key": sheet_key(recipe),
+                    "recipe": recipe.get("name"), "message": sheet_text(recipe, hint, facts),
+                    "thinking_asked": bool((recipe.get("thinking") or {}).get("sheet")),
+                    **{k: result.get(k) for k in ("text", "thinking", "thought", "seconds", "error", "request", "partial")}})
+            finally:
+                self.in_flight.pop(image_id, None)
+            self.step_done += 1
+            self._settle()
+
+        async def worker(todo: list[tuple[int, int]], each: Callable[[int, int], Any]) -> None:
+            while todo and not self._stop and not trouble:
                 if not self._go.is_set():
                     await self._go.wait()
                     continue                      # check again: the run may have been stopped while paused
-                order, image_id = queue.pop(0)
+                order, image_id = todo.pop(0)
                 try:
-                    await one(order, image_id)
+                    await each(order, image_id)
                 except Exception as exc:  # noqa: BLE001 - the others finish what they hold, then the run ends
                     trouble.append(exc)
 
         try:
-            await asyncio.gather(*(worker() for _ in range(min(self.at_once, len(queue)))))
+            if two_step(recipe):
+                # Step 1 over every image before step 2 starts on any. A fact sheet that is still good is kept.
+                need = []
+                for order, image_id in queue:
+                    image = store.image(image_id)
+                    if image and not image.get("missing") and (self.fresh_sheets or sheet_stale(
+                            image, recipe, " ".join((image.get("note") or "").split()), facts)):
+                        need.append((order, image_id))
+                kept = len(queue) - len(need)
+                self.step, self.step_number = "looking at each image and filling in its fact sheet", 1
+                self.step_done, self.step_total = 0, len(need)
+                self._tell()
+                if need:
+                    await asyncio.gather(*(worker(need, look) for _ in range(min(self.at_once, len(need)))))
+                if trouble:
+                    raise trouble[0]
+                self.step, self.step_number = "writing the captions from the fact sheets" + (
+                    f" ({kept} fact sheet{'s' if kept != 1 else ''} still good and reused)" if kept else ""), 2
+                self.step_done, self.step_total = 0, len(queue)
+                self._tell()
+            await asyncio.gather(*(worker(queue, one) for _ in range(min(self.at_once, len(queue)))))
             if trouble:
                 raise trouble[0]
             if self._stop and self.done < self.total:

@@ -14,12 +14,14 @@
     const recipe = (id) => book.recipes.find((r) => r.id === id);
     const GROUPS = [
         ['tags', 'Tag check', 'used in Label Maker (Tags)'],
+        ['audit', 'Hybrid audit', 'Hybrid B\'s prompt, picked in Label Maker (Tags)'],
+        ['critic', 'Caption critic', 'Bad Apples\' prompt (the caption check), picked in Taste Test'],
         ['style', 'Style', 'for a style LoRA'],
         ['character', 'Character', 'for a character LoRA'],
         ['concept', 'Concept', 'for a concept LoRA'],
         ['', 'Any kind', 'tested prompts and the bar to beat'],
     ];
-    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.kind || '');
+    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.step === 'audit' ? 'audit' : r.step === 'critic' ? 'critic' : r.kind || '');
     const kindName = (key) => (GROUPS.find(([k]) => k === key) || [])[1] || 'Any kind';
 
     async function load() {
@@ -44,7 +46,7 @@
         const marks = [];
         if (r.default) marks.push(chip('ok', 'default'));
         if (r.not_ready) marks.push(chip('warn', 'not ready'));
-        else if (r.step === 'caption') marks.push(h('span', { class: 't-meta' }, r.thinking.caption ? 'thinking on' : 'thinking off'));
+        else if (r.step === 'caption') marks.push(h('span', { class: 't-meta' }, (r.sheet_system || '').trim() ? `two-step${r.thinking.caption && r.thinking.sheet ? '' : ' · thinking off'}` : r.thinking.caption ? 'thinking on' : 'thinking off'));
         return h('button', {
             class: 'quiet', role: 'listitem', 'aria-current': r.id === openId ? 'true' : null,
             onclick: () => { if (r.id === openId || !leave()) return; openId = r.id; startDraft(); render(); },
@@ -62,7 +64,7 @@
                     h('h3', null, name, h('span', { class: 't-plain' }, plain + here)),
                     h('div', { class: 'recipe-list', role: 'list' }, items.map(listItem)));
             }),
-            h('p', { class: 't-help', style: 'margin-top:12px' }, 'Every recipe can be changed. Tests already run keep their own copy of the recipe, so an edit never changes an old result. Reset puts a built-in recipe back as it came.'));
+            h('p', { class: 't-help', style: 'margin-top:12px' }, 'Every recipe can be changed. Tests already run keep their own copy of the recipe, so an edit never changes an old result. A built-in recipe you have changed shows "edited" in the list and gets a "Reset" button at the bottom right of its card, which puts it back as it came. A recipe of your own gets "Delete" there.'));
     }
 
     function settingsLine() {
@@ -78,6 +80,27 @@
 
     // The buttons that send a recipe somewhere: Taste Test for a caption recipe, Label Maker for a tag check.
     function useButton(r) {
+        if (r.step === 'critic') {
+            return h('button', { class: 'quiet', title: 'Bad Apples (the caption check) in Taste Test uses this prompt for its critic',
+                onclick: () => { if (!leave()) return; dirty = false; startDraft(); App.tabs.bench.useCritic(r.id); toast(`"${r.name}" is picked for Bad Apples in Taste Test (Test bench).`); } }, 'Use in Taste Test');
+        }
+        if (r.step === 'audit') {
+            const names = { 'hybrid-b': 'Hybrid B' };
+            return Object.keys(names).map((system) => {
+                const inUse = (book.audit_recipe || {})[system] === r.id;
+                return h('button', { class: 'quiet', disabled: inUse || !App.dataset.open,
+                    title: !App.dataset.open ? 'Open a folder in Pantry (Images) first' : inUse ? `${names[system]} already uses it on this dataset` : `${names[system]} uses this prompt on this dataset from now on`,
+                    onclick: (e) => act(e.target, async () => {
+                        if (!leave()) return;
+                        dirty = false;
+                        startDraft();
+                        await api('/api/dataset/settings', 'PUT', { audit_recipe_b: r.id });
+                        toast(`${names[system]} in Label Maker (Tags) now uses "${r.name}".`);
+                        book = await api('/api/recipes');
+                        render();
+                    }) }, inUse ? `Used by ${names[system]}` : `Use for ${names[system]}`);
+            });
+        }
         if (r.step === 'tags') {
             const inUse = book.tag_recipe === r.id;
             return h('button', { class: 'quiet', disabled: inUse || !App.dataset.open,
@@ -97,7 +120,7 @@
 
     function defaultButton(r) {
         const key = groupOf(r);
-        if (!key) return null;
+        if (!key || key === 'audit' || key === 'critic') return null;
         const what = key === 'tags' ? 'the default tag check' : `the default for ${kindName(key)}`;
         return h('button', { class: 'quiet', disabled: r.default || dirty,
             title: r.default ? `This is ${what}.` : dirty ? 'Save your changes first.' : `Make this ${what}. ${key === 'tags' ? 'A dataset that has not picked a tag check uses it.' : `Candy Factory (Run) will use it for ${kindName(key)} datasets from build piece 5.`}`,
@@ -111,7 +134,9 @@
     function editorCard() {
         const r = recipe(openId);
         if (!r || !draft) return h('div', { class: 'card' }, h('p', { class: 't-help' }, 'No recipes.'));
-        const tags = r.step === 'tags';
+        const critic = r.step === 'critic';
+        const audit = r.step === 'audit' || critic;
+        const tags = r.step === 'tags' || audit;
         let saveButton = null;
         const changed = () => { dirty = true; if (saveButton) saveButton.disabled = false; };
         const box = (key, rows, attrs = {}) => h('textarea', { rows, value: draft[key] || '', ...attrs,
@@ -124,26 +149,44 @@
             render();
         }) }, 'Save recipe');
         const who = r.builtin ? (r.edited ? 'built in, edited' : 'built in') : 'yours';
+        const twoStep = () => !!(draft.sheet_system || '').trim();
         const kindSelect = h('select', { onchange: (e) => { draft.kind = e.target.value; changed(); } },
-            GROUPS.filter(([key]) => key !== 'tags').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
+            GROUPS.filter(([key]) => key !== 'tags' && key !== 'audit' && key !== 'critic').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${tags ? 'tag check' : 'caption'}, ${who}`))),
+            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${critic ? 'caption critic' : audit ? 'hybrid audit' : tags ? 'tag check' : 'caption'}, ${who}`))),
             h('p', { class: 't-help' }, r.about || 'Your own recipe.'),
             r.not_ready ? notice('warn', 'Not ready to test yet.', r.not_ready) : null,
             h('div', { class: 'fields' },
                 r.builtin ? null : field('Name', h('input', { type: 'text', value: draft.name, oninput: (e) => { draft.name = e.target.value; changed(); } })),
                 tags ? null : field('Kind of dataset', kindSelect, { help: 'Which group it is listed in, and which default it can be.' })),
-            field('System prompt', box('system', 18, { class: 'recipe-system' }), {
-                plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : 'the standing instructions for the model',
-                help: tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
-            field('Request', box('request', tags ? 2 : 3), { plain: 'the message sent with the image',
+            tags ? null : h('div', { class: 'well', style: 'margin-bottom:16px' },
+                h('h3', null, 'Step 1: the fact sheet', h('span', { class: 't-plain' }, 'only for a two-step recipe; leave the prompt empty for one request')),
+                h('p', { class: 't-help', style: 'margin-bottom:12px' }, twoStep() ? 'This recipe sends two requests for each image. Step 1: the model sees the image, the dataset hint and the image\'s hint, never the tags, and fills in a fact sheet. Step 2: it gets the image again (first, unless you switch that off below), then the fact sheet, the tags and the hints, and writes the caption with the system prompt below.'
+                    : 'This recipe sends one request: the image with the tags and hints. Write a fact sheet prompt here to make it two-step.'),
+                field('Fact sheet prompt', box('sheet_system', twoStep() ? 14 : 3, { class: 'recipe-system', onchange: () => render() }), { plain: 'step 1\'s standing instructions' }),
+                twoStep() ? h('div', { class: 'fields' },
+                    field('Step 1 request', box('sheet_request', 2), { plain: 'the message sent with the image', help: 'The dataset hint line and the hint line below are added after it. The tags line is not.' }),
+                    field('Fact sheet line', box('sheet_line', 2), { plain: 'in step 2', help: 'How step 2 is given the fact sheet; {sheet} is the fact sheet.' })) : null,
+                twoStep() ? choice('checkbox', 'Thinking on for the fact sheet', { checked: !!draft.thinking.sheet,
+                    onchange: (e) => { draft.thinking.sheet = e.target.checked; changed(); } }) : null,
+                twoStep() ? choice('checkbox', 'Step 2 sees the image too', { checked: draft.step2_image !== false,
+                    help: 'On: the image is sent again in step 2, before the fact sheet, so the model can check the fact sheet and the tags against it. Off: step 2 writes from the text alone. To compare the two in Taste Test, duplicate the recipe and switch this off in the copy.',
+                    onchange: (e) => { draft.step2_image = e.target.checked; changed(); render(); } }) : null),
+            field(tags ? 'System prompt' : twoStep() ? 'Caption prompt (step 2)' : 'System prompt', box('system', 18, { class: 'recipe-system' }), {
+                plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : twoStep() && !tags ? draft.step2_image === false ? 'the standing instructions for writing the caption; the model has the fact sheet, not the image' : 'the standing instructions for writing the caption; the model has the image and the fact sheet' : 'the standing instructions for the model',
+                help: critic ? 'Bad Apples reads JSON with "ok" and "issues" (each with "category", "severity", "quote" and "problem"), so the prompt has to ask for those. The caption, and for method A + B the tags, are added after it by the app.'
+                    : audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze", so the prompt has to ask for those. The candidate tags, the pick-one groups and the three menus are added after it by the app.'
+                    : tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),
+            audit ? null : field('Request', box('request', tags ? 2 : 3), { plain: twoStep() && !tags ? 'the message step 2 starts with' : 'the message sent with the image',
                 help: tags ? 'Optional. Sent before the tags. Prompt C sends none.' : null }),
             h('div', { class: 'fields' },
-                field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),
+                audit ? null : field('Tags line', box('tags_line', 2), { help: tags ? '{tags} is the list. The trigger word is never in it.' : 'Added when the image has tags; {tags} is the list, without the trigger word. Empty sends no tags.' }),
                 field('Dataset hint line', box('facts_line', 2), { help: 'Added when the dataset has a dataset hint; {facts} is the hint. Empty sends none, to test without it.' }),
                 field('Hint line', box('note_line', 2), { help: tags ? 'Added when the image has a hint; {note} is the hint.' : 'Added when hints are on and the image has one; {note} is the hint.' })),
             tags
-                ? h('p', { class: 't-help' }, 'Thinking for the tag check and for tag notes is switched in Label Maker (Tags).')
+                ? h('p', { class: 't-help' }, critic ? 'Thinking for the critic is switched in Taste Test (Test bench), under "Caption check". To compare two wordings, duplicate this prompt, change the copy, and run each on the same captions.'
+                    : audit ? 'Thinking for the audit is switched in Label Maker (Tags). To compare two wordings, duplicate this prompt, change the copy, and add both in Taste Test (Test bench), "Tagging systems".'
+                    : 'Thinking for the tag check and for tag notes is switched in Label Maker (Tags).')
                 : choice('checkbox', 'Thinking on for the caption', { checked: !!draft.thinking.caption,
                     help: 'Slower; it settles conflicts between a tag and a hint.',
                     onchange: (e) => { draft.thinking.caption = e.target.checked; changed(); } }),
@@ -164,7 +207,8 @@
                     startDraft();
                     render();
                 }) }, 'Duplicate'),
-                r.builtin && !r.edited ? null : h('span', { class: 'push' }, h('button', { class: 'danger', onclick: (e) => act(e.target, async () => {
+                r.builtin && !r.edited ? h('span', { class: 'push t-meta', title: 'A "Reset" button shows here once you change and save this built-in recipe' }, 'As it came: nothing to reset')
+                    : h('span', { class: 'push' }, h('button', { class: 'danger', onclick: (e) => act(e.target, async () => {
                     if (!confirm(r.builtin ? `Put "${r.name}" back as it came? Your changes to it are removed${r.id === 'old-baseline' ? ', and so is your pasted prompt writer' : ''}.` : `Delete "${r.name}"? Tests already run with it keep their own copy.`)) return;
                     book = await api(`/api/recipes/${r.id}`, 'DELETE');
                     openId = r.builtin ? r.id : (book.recipes[0] || {}).id;
@@ -193,7 +237,7 @@
                     toast(`Saved the "${jar.name}" jar.`);
                     render(jar.id);
                 }) }, 'Save this jar');
-                return h('details', { class: 'jar-edit', 'data-jar': jar.id },
+                return h('details', { class: 'jar-edit', 'data-jar': jar.id, keep: `recipes-jar-${jar.id}` },
                     h('summary', null, h('b', null, jar.name), h('span', { class: 't-meta' }, ` · ${(jar.tags || []).length} tags, ${(jar.phrases || []).length} caption words · ticked at first for ${jar.starts}`),
                         jar.changed ? h('span', null, ' ', chip('info', 'edited')) : null),
                     h('p', { class: 't-help' }, jar.why),
@@ -217,7 +261,7 @@
     // The word lists: the Leave-Out Jars and the tag groups a jar can take in. Kept here, below the recipes, as one block of JSON.
     function wordlistCard() {
         const area = h('textarea', { class: 'mono', rows: 16, spellcheck: 'false', 'aria-label': 'Word lists, as JSON' }, JSON.stringify(App.wordlists, null, 2));
-        return h('details', { class: 'card', style: 'margin-top:24px' },
+        return h('details', { class: 'card', style: 'margin-top:24px', keep: 'recipes-word-lists' },
             h('summary', null, 'Word lists: the Leave-Out Jars and their tag groups'),
             h('p', { class: 't-help', style: 'margin:12px 0 8px' },
                 '"leave_out" holds each Leave-Out Jar, edited above. "tag_groups" holds the tag groups a jar can take in by name, such as "style".'),

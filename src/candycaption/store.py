@@ -45,6 +45,12 @@ DEFAULT_DATASET: dict[str, Any] = {
     # Facts true of every image in the dataset, like a hint for the whole set. Sent with the tag check and the
     # caption (owner, 6 December). Most use for a character or concept LoRA.
     "known_facts": "",
+    # Label Maker (Tags): which audit prompt from Recipe Box (Prompts) Hybrid B uses. Empty: the built-in one.
+    "audit_recipe_b": "",
+    # Label Maker (Tags): which tagging system this dataset uses. "hybrid-b" is three taggers with a model audit
+    # (multitag.py), the default since 9 December; "classic" is the one tagger and the tag check. A dataset saved
+    # with the retired "hybrid-a" is read as "hybrid-b".
+    "tag_system": "hybrid-b",
     # Candy Factory (Run): which caption recipe the run uses. Empty: the default for the dataset's kind.
     "caption_recipe": "",
 }
@@ -52,7 +58,7 @@ DEFAULT_DATASET: dict[str, Any] = {
 # Dataset settings the first design saved (prefills, sampling presets, the old run, the autopilot, the caption
 # opening). A store saved before build piece 6 still holds them; they are dropped when the settings are read.
 OLD_KEYS = {"extra_instructions", "preset", "sampling", "parallel", "overwrite", "field_checks", "tags_trusted",
-            "caption_opening", "auto", "caption_never"}
+            "caption_opening", "auto", "caption_never", "audit_recipe_a"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -60,7 +66,7 @@ CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY, rel TEXT UNIQUE, width INTEGER, height INTEGER,
     size INTEGER, mtime REAL, sha TEXT, phash TEXT, health TEXT,
     reviewed INTEGER DEFAULT 0, missing INTEGER DEFAULT 0, note TEXT, style TEXT, tagging TEXT,
-    tagcheck TEXT, captionrun TEXT
+    tagcheck TEXT, captionrun TEXT, multitag TEXT, factsheet TEXT, critique TEXT
 );
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY, image_id INTEGER, kind TEXT, old TEXT, reason TEXT, created REAL
@@ -69,7 +75,7 @@ CREATE TABLE IF NOT EXISTS testset (image_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY, created REAL, label TEXT, state TEXT, config TEXT, results TEXT);
 """
 
-JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun"}
+JSON_COLUMNS = {"health", "style", "tagging", "tagcheck", "captionrun", "multitag", "factsheet", "critique"}
 
 
 def natural_key(name: str) -> list:
@@ -95,7 +101,7 @@ class Store:
             self._db.executescript(SCHEMA)
             # Stores made before per-image notes existed get the column added.
             have = {row["name"] for row in self._db.execute("PRAGMA table_info(images)")}
-            for column in ("note", "style", "tagging", "tagcheck", "captionrun"):
+            for column in ("note", "style", "tagging", "tagcheck", "captionrun", "multitag", "factsheet", "critique"):
                 if column not in have:
                     self._db.execute(f"ALTER TABLE images ADD COLUMN {column} TEXT")
             self._db.commit()

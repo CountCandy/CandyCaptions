@@ -65,7 +65,9 @@ def test_word_lists_saved_by_the_first_design_keep_only_the_jars_and_their_group
         {"field": "style", "patterns": ["sketch"]}, {"field": "clothing", "patterns": ["*_dress"]}]},
         "leave_out": [{"id": "style", "name": "Style and medium", "tag_groups": ["style"], "tags": [], "phrases": []}]}
     save_json("wordlists.json", old)
-    assert load_wordlists() == {"leave_out": old["leave_out"], "tag_groups": [{"field": "style", "patterns": ["sketch"]}]}
+    loaded = load_wordlists()
+    assert loaded["leave_out"][0] == old["leave_out"][0] and loaded["tag_groups"] == [{"field": "style", "patterns": ["sketch"]}]
+    assert [jar["id"] for jar in loaded["leave_out"]] == ["style", "ratings"]          # a jar built in since then joins the saved ones
     # Lists saved before the jars came over get them.
     save_json("wordlists.json", {"categories": {}, "tag_map": {}})
     loaded = load_wordlists()

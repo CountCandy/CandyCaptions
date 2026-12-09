@@ -3,9 +3,18 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+// Fold-out sections (<details>) that stay as you left them. A page rebuilds its cards whenever a value changes, and
+// a rebuilt fold-out would snap shut; one made with { keep: 'a name' } remembers whether it was open.
+const KEPT_OPEN = new Map();
+
 function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs || {})) {
+        if (key === 'keep') {
+            if (KEPT_OPEN.get(value)) el.setAttribute('open', '');
+            el.addEventListener('toggle', () => KEPT_OPEN.set(value, el.open));
+            continue;
+        }
         if (value === false || value == null) continue;
         if (key === 'class') el.className = value;
         else if (key === 'html') el.innerHTML = value;
@@ -22,6 +31,26 @@ function h(tag, attrs, ...children) {
     children.forEach(add);
     if (tag === 'input' && el.type === 'range') rangeFill(el);
     return el;
+}
+
+// Rebuild part of a page without losing your place: the box you were in keeps the focus, what you had typed in it
+// and the cursor. `rebuild` replaces what is inside `container`; the new controls must come in the same order.
+function keepFocus(container, rebuild) {
+    const controls = () => (container ? [...container.querySelectorAll('input, select, textarea, button, summary')] : []);
+    const active = document.activeElement, at = container && container.contains(active) ? controls().indexOf(active) : -1;
+    const typed = at >= 0 && ['INPUT', 'TEXTAREA'].includes(active.tagName) && !['checkbox', 'radio'].includes(active.type)
+        ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
+    const scroll = window.scrollY;
+    rebuild();
+    const now = at >= 0 ? controls()[at] : null;
+    if (now && now.tagName === active.tagName) {
+        if (typed && now.type === active.type) {
+            now.value = typed.value;
+            try { now.setSelectionRange(typed.start, typed.end); } catch { /* number boxes have no selection */ }
+        }
+        now.focus({ preventScroll: true });
+    }
+    if (window.scrollY !== scroll) window.scrollTo({ top: scroll });
 }
 
 // A slider shows how far along it is: the part of the track before the knob is colored.
@@ -117,19 +146,72 @@ const App = {
 
 // A caption with each sentence the code checks flagged marked, and what tripped it on hover. The checks only
 // flag: the caption is shown exactly as the model wrote it.
-const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right' };
-function markFlags(caption, flags) {
+const CHECK_NAMES = { banned: 'banned words', hedge: 'hedges', side: 'left or right', format: 'format' };
+// `apples`: the caption check's flags (Bad Apples). The words its critic quoted are marked too, in another color.
+function markFlags(caption, flags, apples) {
     const out = [];
     let at = 0;
     for (const flag of flags || []) {
         const start = caption.indexOf(flag.sentence, at);
         if (start < 0) continue;
-        out.push(caption.slice(at, start));
-        out.push(h('mark', { title: flag.kinds.map((kind) => `${CHECK_NAMES[kind]}: ${flag.found[kind].join(', ')}`).join('; ') }, flag.sentence));
+        out.push(markQuotes(caption.slice(at, start), apples));
+        out.push(h('mark', { title: flag.kinds.map((kind) => `${CHECK_NAMES[kind]}: ${flag.found[kind].join(', ')}`).join('; ') }, markQuotes(flag.sentence, apples)));
         at = start + flag.sentence.length;
     }
-    out.push(caption.slice(at));
+    out.push(markQuotes(caption.slice(at), apples));
     return out;
+}
+
+// Text for finding a quote in a caption: one case and one kind of quotation mark, the same length as the text.
+const plainQuotes = (text) => String(text).toLowerCase().replace(/["'“”‘’`«»]/g, "'");
+// Where a quoted phrase sits in a text: [start, end], or null.
+function findQuote(text, quote) {
+    const wanted = plainQuotes(quote || '').trim().replace(/^'+|[' .,]+$/g, '');
+    const start = wanted ? plainQuotes(text).indexOf(wanted) : -1;
+    return start < 0 ? null : [start, start + wanted.length];
+}
+function markQuotes(text, apples) {
+    const spots = (apples || []).filter((f) => f.source === 'critic' && f.quote).map((f) => [findQuote(text, f.quote), f]).filter(([spot]) => spot)
+        .sort((a, b) => a[0][0] - b[0][0]);
+    if (!spots.length) return text;
+    const out = [];
+    let at = 0;
+    for (const [[start, end], f] of spots) {
+        if (start < at) continue;
+        out.push(text.slice(at, start), h('mark', { class: 'apple', title: `Caption check, ${APPLE_KIND(f.kind)}: ${f.why}` }, text.slice(start, end)));
+        at = end;
+    }
+    out.push(text.slice(at));
+    return out;
+}
+
+// Bad Apples (the caption check): how its findings are named and drawn, wherever a caption is shown.
+const APPLE_KINDS = { hallucination: 'not in the image', major_omission: 'major omission', short: 'short caption', other: 'other' };
+const APPLE_KIND = (kind) => APPLE_KINDS[kind] || kind;
+const APPLE_VERDICTS = { flagged: ['bad', 'flagged'], glance: ['warn', 'worth a glance'], clean: ['ok', 'clean'] };
+function appleFlag(f, onfind) {
+    const quoted = f.source === 'critic' && f.quote;
+    return h('li', null,
+        chip(f.severity === 'high' ? 'bad' : 'warn', `${f.severity} · ${APPLE_KIND(f.kind)}`, { title: f.source === 'code' ? 'Found by code: the caption and a tag disagree. Either one may be the mistake.' : 'Reported by the critic model' }), ' ',
+        quoted ? (onfind ? h('a', { href: '#', class: 'apple-quote', title: 'Find these words in the caption', onclick: (e) => { e.preventDefault(); onfind(f.quote); } }, h('q', null, f.quote)) : h('q', null, f.quote)) : null, quoted ? ' ' : null, f.why,
+        f.loose ? h('span', { class: 't-meta' }, ' The quoted words are not in the caption, so this was made low.') : null,
+        f.sheet ? h('span', { class: 't-meta' }, ` ${f.sheet}`) : null);
+}
+// One caption's check, as a block under the caption. `more`: buttons for the end of its first line.
+function appleBlock(found, { onfind = null, more = null } = {}) {
+    if (!found) return null;
+    if (found.stale) return h('p', { class: 't-meta apple-stale' }, 'The caption has changed since it was checked, so the check\'s findings are not shown. Check it again in Candy Factory (Run), step 7.');
+    const [kind, word] = APPLE_VERDICTS[found.verdict] || APPLE_VERDICTS.clean;
+    const high = found.flags.filter((f) => f.severity === 'high'), low = found.flags.filter((f) => f.severity !== 'high');
+    return h('div', { class: `apple-block ${found.verdict}` },
+        h('div', { class: 'spread' },
+            h('span', null, h('b', null, 'Caption check'), h('span', { class: 't-plain' }, 'Bad Apples'), ' ', chip(kind, word)),
+            h('span', { class: 'row' }, h('span', { class: 't-meta' }, [found.model || 'code only', found.seconds ? `${found.seconds} s` : null].filter(Boolean).join(' · ')), more)),
+        found.error ? notice('error', found.error) : null,
+        high.length ? h('ul', { class: 'apple-flags' }, high.map((f) => appleFlag(f, onfind))) : null,
+        low.length ? (high.length ? h('details', null, h('summary', { class: 't-meta' }, `${low.length} smaller ${low.length === 1 ? 'thing' : 'things'} worth a glance`), h('ul', { class: 'apple-flags' }, low.map((f) => appleFlag(f, onfind))))
+            : h('ul', { class: 'apple-flags' }, low.map((f) => appleFlag(f, onfind)))) : null,
+        !found.error && !found.flags.length ? h('p', { class: 't-help' }, 'Nothing was reported.') : null);
 }
 
 
@@ -266,7 +348,57 @@ function hintBox(id, value, onsave, attrs = {}) {
         status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
         if (onsave) onsave(saved);
     }));
-    return h('div', attrs, h('label', null, 'Hint', status), area);
+    return h('div', attrs, h('label', null, 'Hint', status), area, hintTip());
+}
+
+// What is worth putting in a hint: the few things a vision model reliably gets wrong. From the owner's tests.
+const HINT_TIPS = [
+    ['Angle and crop', 'from above, strong low angle, from behind, cropped at mid-thigh'],
+    ['Gaze, when it is not obvious', 'looking at viewer, or: looking at the monitor (not at viewer)'],
+    ['Color traps and lighting', 'cream sweater tinted warm by firelight; red speech bubbles with white text; strictly black and white'],
+    ['Unusual anatomy and shapes', 'four arms (upper clasped, lower folded); folded mermaid tail (not wings or pants)'],
+    ['Who is who', 'left girl (blonde, recurve bow) looks at the right girl (white hair, kyudo outfit)'],
+    ['A quick "not"', 'black bow hairband (not rabbit ears); arms empty behind her back (not holding paper)']];
+function hintTip() {
+    return h('details', { class: 'hint-tip', keep: 'hint-tip' }, h('summary', null, 'What makes a good hint?'),
+        h('p', null, 'One to three short phrases are enough. Skip what the model sees anyway (hair color, plain clothing, a standard pose) and spend the words here:'),
+        h('ul', null, HINT_TIPS.map(([what, example]) => h('li', null, h('b', null, what), ': ', example))));
+}
+
+// A box for typing a tag, with Danbooru tags offered underneath as you type. Up and Down pick one, Enter or a click
+// takes it, Escape closes the list. `onpick(tag)` is called with the tag taken, or with what was typed.
+function tagInput({ imageId = 0, placeholder = 'add a tag by hand', label = 'Add a tag', onpick, attrs = {} }) {
+    const list = h('ul', { class: 'tag-suggest', role: 'listbox', hidden: true });
+    let items = [], at = -1, asked = 0;
+    const close = () => { list.hidden = true; items = []; at = -1; input.setAttribute('aria-expanded', 'false'); };
+    const take = (text) => { const value = (text || '').trim(); if (!value) return; close(); input.value = ''; onpick(value); };
+    const draw = () => {
+        list.replaceChildren(...items.map((item, n) => h('li', { role: 'option', class: n === at ? 'on' : '', 'aria-selected': n === at ? 'true' : 'false',
+            onmousedown: (e) => { e.preventDefault(); take(item.tag); } },
+            h('span', null, item.tag), h('span', { class: 't-meta' }, [item.kind, item.count >= 1000 ? `${Math.round(item.count / 1000)}k` : String(item.count)].filter(Boolean).join(' · ')))));
+        list.hidden = !items.length;
+        input.setAttribute('aria-expanded', items.length ? 'true' : 'false');
+    };
+    const ask = debounce(async () => {
+        const typed = input.value.trim(), mine = ++asked;
+        if (typed.length < 2) { close(); return; }
+        try {
+            const found = (await api(`/api/tags/suggest?q=${encodeURIComponent(typed)}&id=${imageId}`)).tags;
+            if (mine !== asked || document.activeElement !== input) return;
+            items = found; at = -1; draw();
+        } catch (err) { close(); }
+    }, 120);
+    // Spell checking stays on: a tag typed by hand is words, and a misspelled one is a tag no model knows.
+    const input = h('input', { type: 'text', placeholder, spellcheck: 'true', autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-label': label, ...attrs,
+        oninput: ask, onblur: () => setTimeout(close, 120),
+        onkeydown: (e) => {
+            if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); at = (at + 1) % items.length; draw(); }
+            else if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); at = at <= 0 ? items.length - 1 : at - 1; draw(); }
+            else if (e.key === 'Enter') { e.preventDefault(); take(at >= 0 ? items[at].tag : input.value); }
+            else if (e.key === 'Tab' && at >= 0) { e.preventDefault(); input.value = items[at].tag; close(); }
+            else if (e.key === 'Escape' && items.length) { e.stopPropagation(); close(); }
+        } });
+    return { box: h('div', { class: 'tag-input' }, input, list), input, take: () => take(at >= 0 ? items[at].tag : input.value) };
 }
 
 // The dataset hint (stored as known_facts): one line true of every image, sent with every tag check and caption.
@@ -292,7 +424,7 @@ const TAB_INTROS = {
     style: ['Optional, for style datasets.', ' Find the images that do not belong with the rest, and the images or captions that are too alike.'],
     labels: ['Step 3.', ' Tag the images, let the model check each list, then review them all: write tag notes where it went wrong and send them together. No tag file changes on this tab.'],
     bench: ['Step 4.', ' Test caption recipes or the tag check side by side on the same images, or see the tagger at other thresholds, then export the test for scoring. Nothing on this tab is written to your dataset.'],
-    run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions. Captions are kept in the app until you save them to the files in step 7.'],
+    run: ['Step 5.', ' Run the whole folder step after step: the tag check, then your review in Label Maker, then the captions, then the caption check. Captions are kept in the app until you save them to the files in step 8.'],
     review: ['Step 6, optional.', ' Every caption as a plain paragraph, the ones worth a look first: flagged, failed, cut off or out of date. An edit goes straight into the caption file.'],
     recipes: ['The prompts.', ' Each recipe is one version of the prompts and thinking. Write one here, then test it against the others in Taste Test (Test bench).'],
 };

@@ -223,9 +223,38 @@
             datasetHintBox());
     }
 
+    // Clean Slate: delete tags and captions across the folder, to start a test over. Hints are never deleted.
+    const wipe = { tags: true, captions: true, sheets: true, readings: false };
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    function wipeCard() {
+        const picked = () => Object.keys(wipe).filter((key) => wipe[key]);
+        const row = (key, label, help) => choice('checkbox', label, { checked: wipe[key], help, onchange: (e) => { wipe[key] = e.target.checked; render(); } });
+        return h('div', { class: 'card' },
+            h('details', { keep: 'pantry-clean-slate' },
+                h('summary', null, h('b', null, 'Clean Slate'), h('span', { class: 't-plain' }, 'delete tags and captions to start over')),
+                h('p', { class: 't-help', style: 'margin:12px 0' }, 'For testing: clears this folder\'s tags and captions, in the files and in what the app remembers, so the next run starts fresh. ',
+                    h('b', null, 'Your hints are never deleted'), ': not an image\'s hint and not the dataset hint. Settings, jars, recipes and old tests in Taste Test stay too.'),
+                h('div', { class: 'stack', style: 'margin-bottom:12px' },
+                    row('tags', 'Tags', 'Every tag file (picture.txt), and the app\'s tag reviews with their tag notes.'),
+                    row('captions', 'Captions', 'Every caption file (picture_nl.txt), and the captions the app holds from Candy Factory (Run).'),
+                    row('sheets', 'Fact sheets', 'Step 1 of two-step captions. Unticked, they are reused as long as the image and its hints are the same.'),
+                    row('readings', 'The three taggers\' readings', 'Hybrid B\'s scores for each image. Leave unticked unless you want the taggers to read the images again; that is the slow part, and the same image always gets the same scores.')),
+                h('button', { class: 'danger', disabled: !picked().length, onclick: (e) => act(e.target, async () => {
+                    const would = await api('/api/dataset/clear', 'POST', { parts: picked(), dry: true });
+                    const lines = [would.tag_files ? `${plural(would.tag_files, 'tag file')}` : null, would.tag_reviews ? `${plural(would.tag_reviews, 'tag review')} in the app` : null,
+                        would.caption_files ? `${plural(would.caption_files, 'caption file')}` : null, would.captions ? `${plural(would.captions, 'caption')} in the app` : null,
+                        would.sheets ? `${plural(would.sheets, 'fact sheet')}` : null, would.readings ? `the taggers' readings of ${plural(would.readings, 'image')}` : null].filter(Boolean);
+                    if (!lines.length) { toast('There is nothing of that kind to delete in this folder.'); return; }
+                    if (!confirm(`Delete from this folder:\n\n- ${lines.join('\n- ')}\n\nHints are kept. Deleted files are first copied to CandyCaption's backup folder.`)) return;
+                    const done = await api('/api/dataset/clear', 'POST', { parts: picked() });
+                    toast(`Deleted. ${done.backup ? `The files are backed up in ${done.backup}` : 'No files were involved.'}`);
+                    await reload();
+                }) }, 'Delete what is ticked…')));
+    }
+
     function render() {
         if (!App.dataset.open) { panel.replaceChildren(openBar()); return; }
-        panel.replaceChildren(openBar(), factsCard(), healthCard(), grid());
+        keepFocus(panel, () => panel.replaceChildren(openBar(), factsCard(), healthCard(), grid(), wipeCard()));
     }
 
     App.tabs.dataset = { show: () => act(null, async () => { if (App.dataset.open) await reload(); else render(); }), openFolder };

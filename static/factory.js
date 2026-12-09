@@ -7,7 +7,9 @@
     const panel = $('#panel-run');
     let page = null;                              // what /api/factory returned
     let scope = 'new';                            // which images the run takes
-    let showing = ['all', 'flagged', 'look', 'stale'].includes(localStorage.getItem('factoryShow')) ? localStorage.getItem('factoryShow') : 'all';
+    let freshSheets = false;                      // with "Every image": make the fact sheets again too
+    let checkScope = 'new';                       // which captions the caption check takes
+    let showing = ['all', 'apples', 'flagged', 'look', 'stale'].includes(localStorage.getItem('factoryShow')) ? localStorage.getItem('factoryShow') : 'all';
     const live = new Map();                       // image id -> the caption in flight
     const thinkingOpen = new Map();
     let stepsSlot = null, liveSlot = null, listSlot = null, filterSlot = null;
@@ -25,6 +27,7 @@
         if (['running', 'paused'].includes(page.job.state)) {
             watchJob('factory', '/api/factory/status', (status) => [{ type: 'factory_progress', ...status.job, state: status.job.state === 'paused' ? 'running' : status.job.state, real: status.job.state }]);
         }
+        if ((page.check_job || {}).state === 'running') watchJob('check', '/api/factory/status', (status) => [{ type: 'check_progress', ...status.check_job }]);
         if (page.tag_job.state === 'running') watchJob('tags', '/api/tags/status', (status) => [{ type: 'tags_progress', ...status.job }]);
     }
 
@@ -35,7 +38,8 @@
     }
 
     const busy = () => ['running', 'paused'].includes(page.job.state);
-    const otherBusy = () => page.tag_job.state === 'running' || (page.tagger_job || {}).state === 'running';
+    const checking = () => (page.check_job || {}).state === 'running';
+    const otherBusy = () => page.tag_job.state === 'running' || (page.tagger_job || {}).state === 'running' || checking();
 
     // ---- The left column: the steps -----------------------------------------------------------
 
@@ -79,18 +83,53 @@
                 [h('button', { class: 'quiet small', onclick: () => showTab('labels') }, 'Review the tags')]),
             captionStep(),
             step(6, 'Code checks', 'flags only', h('p', { class: 't-help' },
-                s.written ? `${s.flagged} of ${s.written} captions have a flagged sentence: banned words (this dataset's Leave-Out Jars), hedges, or a body part's own left or right. No caption is changed.`
+                s.written ? `${s.flagged} of ${s.written} captions have a flagged sentence: banned words (this dataset's Leave-Out Jars), hedges, a body part's own left or right, or a slip in form (a raw tag with an underscore, a rating code, a line break, a double space). No caption is changed.`
                     : 'They flag each caption as it is written.'),
                 [s.flagged ? h('button', { class: 'quiet small', onclick: () => setShowing('flagged') }, 'Show the flagged ones') : null]),
+            checkStep(),
             saveStep());
     }
 
-    // Step 7 (piece 4): the captions into picture_nl.txt and the reviewed tags into picture.txt, after asking.
+    // Step 7: Bad Apples, the caption check. It reads the captions as they stand and flags the ones worth reading first.
+    function checkStep() {
+        const s = page.steps, job = page.check_job || {}, c = page.critic, running = checking();
+        const asks = c.method !== 'code';
+        const have = s.apples_checked + s.apples_to_check;
+        const count = checkScope === 'all' ? have : s.apples_to_check;
+        const saveCritic = (change) => act(null, async () => { await api('/api/settings', 'PUT', change); Object.assign(App.settings, change); await load(); refreshSteps(); });
+        const start = h('button', { disabled: running || busy() || otherBusy() || !count || (asks && !c.model && !page.model), onclick: (e) => act(e.target, async () => {
+            page = await api('/api/factory/check', 'POST', { scope: checkScope });
+            watch();
+            render();
+        }) }, `Check the captions (${count})`);
+        const stop = h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page.check_job = (await api('/api/factory/check/stop', 'POST')).check_job; refreshSteps(); }) }, job.stopping ? 'Stopping…' : 'Stop');
+        return step(7, 'Bad Apples', 'the caption check', h('div', null,
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, have ? `${s.apples_checked} of ${have} captions checked: ${s.apples_flagged} flagged, ${s.apples_glance} worth a glance${s.apples_failed ? `, ${s.apples_failed} need a look` : ''}.` : 'No captions to check yet.',
+                ' It finds the captions with a factual mistake so you read those first. It only flags: no caption is changed. What it finds is shown here and in the Sorting Table (Review), and Sweet Talk is told about it.'),
+            running ? h('div', { class: 'progress', role: 'status' },
+                h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} captions checked`, job.flagged ? `, ${job.flagged} flagged` : '', job.failed ? `, ${job.failed} need a look` : ''),
+                    h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the checks in flight finish.' : (job.now || []).slice(0, 3).join(', '))),
+                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })))
+                : job.message ? notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message) : null,
+            h('details', { keep: 'factory-check-settings' }, h('summary', null, 'How it checks'),
+                field('Method', h('select', { disabled: running, onchange: (e) => saveCritic({ critic_method: e.target.value }) },
+                    [...c.methods].reverse().map((m) => h('option', { value: m.id, selected: m.id === c.method }, m.name))),
+                    { help: (c.methods.find((m) => m.id === c.method) || {}).about + '. A + B is the one that did best in your tests.' }),
+                asks ? choice('checkbox', 'Thinking on for the critic', { checked: c.thinking, disabled: running, help: 'Slower. Turn it off if the critic model has no thinking, or runs out of room before its answer.',
+                    onchange: (e) => saveCritic({ critic_thinking: e.target.checked }) }) : null,
+                h('p', { class: 't-meta' }, asks ? `Critic model: ${c.model || `${page.model || 'none chosen'} (the caption model)`} · temperature 0.2 · prompt "Caption critic" from Recipe Box (Prompts). To compare methods or prompts, use Taste Test, "Caption check".` : 'No model is asked.')),
+            asks && !c.model ? notice('warn', 'The critic is the model that wrote the captions.', 'It tends to agree with its own misreadings. Pick a model from another family under "Caption critic" in Candy Shop (Connect).') : null,
+            field('Which captions', segmented([['new', `Not checked, or changed since (${s.apples_to_check})`], ['all', `Every caption (${have})`]], checkScope,
+                (value) => { checkScope = value; refreshSteps(); }, { label: 'Which captions', disabled: running }))),
+            [running ? stop : start, s.apples_flagged ? h('button', { class: 'quiet small', onclick: () => setShowing('apples') }, 'Show the flagged ones') : null]);
+    }
+
+    // Step 8 (piece 4): the captions into picture_nl.txt and the reviewed tags into picture.txt, after asking.
     function saveStep() {
         const plan = page.save, skipped = plan.skipped;
         const count = plan.new + plan.replace;
         const left = Object.entries(skipped).filter(([, names]) => names.length);
-        return step(7, 'Save to the files', 'what your trainer reads', h('div', null,
+        return step(8, 'Save to the files', 'what your trainer reads', h('div', null,
             h('p', { class: 't-help' }, 'Each caption goes into its picture_nl.txt, and each reviewed tag list into its picture.txt. The old files are kept in each image\'s history.'),
             h('div', { class: 'chips', style: 'margin-top:8px' },
                 tag(`${plan.new} new caption files`), plan.replace ? chip('warn', `${plan.replace} replace a caption file`, { title: 'These images already have a picture_nl.txt with other text. The old text is kept in the image\'s history.' }) : null,
@@ -115,7 +154,7 @@
         const kindSeg = segmented(Object.entries(page.kinds), page.kind, (value) => saveSettings({ kind: value, recipe: '' }), { label: 'Kind of dataset', disabled: running });
         const recipeSelect = h('select', { disabled: running, onchange: (e) => saveSettings({ recipe: e.target.value }) },
             page.recipes.map((r) => h('option', { value: r.id, selected: r.id === page.recipe },
-                `${r.name}${r.default ? ' · default' : ''}${r.not_ready ? ' · not ready' : ''}${r.thinking ? '' : ' · thinking off'}`)));
+                `${r.name}${r.default ? ' · default' : ''}${r.two_step ? ' · two-step' : ''}${r.not_ready ? ' · not ready' : ''}${r.thinking ? '' : ' · thinking off'}`)));
         const write = h('button', { disabled: running || otherBusy() || !!page.recipe_not_ready || !page.model, onclick: (e) => act(e.target, async () => {
             const warn = [];
             if (s.notes_waiting) warn.push(`${plural(s.notes_waiting, 'image has', 'images have')} tag notes not sent yet`);
@@ -123,7 +162,7 @@
             if (scope === 'all' && s.written) warn.push(`${plural(s.written, 'caption')} already written will be written again (the old ones are replaced in the app)`);
             if (warn.length && !confirm(`${warn.join('; ')}.\n\nWrite the captions anyway? Each one uses the image's tags as they are now.`)) return;
             live.clear();
-            page = await api('/api/factory/start', 'POST', { scope });
+            page = await api('/api/factory/start', 'POST', { scope, fresh_sheets: scope === 'all' && freshSheets });
             syncFlights(page.job.in_flight);
             watch();
             render();
@@ -135,17 +174,21 @@
                 if (!confirm('Cancel the run? The captions in flight finish, and every caption written so far is kept.')) return;
                 await control('stop');
             }) }, job.stopping ? 'Cancelling…' : 'Cancel')] : [write];
-        return step(5, 'Captions', 'one request per image', h('div', null,
+        return step(5, 'Captions', recipe.two_step ? 'two requests per image' : 'one request per image', h('div', null,
             h('p', { class: 't-help', style: 'margin-bottom:12px' }, `${s.written} of ${s.images} written`, s.failed ? `, ${s.failed} failed` : '', s.stale ? `, ${s.stale} out of date` : '', '.',
-                ' Each caption gets the image, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. Never the trigger word.'),
+                recipe.two_step ? ' Each caption is written from the image\'s fact sheet, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. Never the trigger word.' : ' Each caption gets the image, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. Never the trigger word.'),
             datasetHintBox({ disabled: running, onsave: () => reload() }),
             field('Kind of dataset', kindSeg),
             field('Recipe', recipeSelect, { plain: 'from Recipe Box (Prompts)', help: ['The default is the one Recipe Box marks for this kind. ',
                 h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.tabs.recipes.open(page.recipe); } }, 'Open it in Recipe Box'), '.'] }),
             page.recipe_not_ready ? notice('warn', 'This recipe is not ready.', page.recipe_not_ready) : null,
             !page.model ? notice('warn', 'No model is chosen.', 'Pick one in Candy Shop (Connect).') : null,
+            recipe.two_step ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'This recipe works in two steps, each over every image before the next starts. Step 1: the model looks at each image with your hints, and no tags, and fills in a fact sheet. Step 2: it gets the image again with the fact sheet, the tags and your hints, and writes each caption (a recipe can switch the image off in step 2, in Recipe Box). A fact sheet is kept and reused until the image, its hint, the dataset hint or the fact sheet prompt changes.') : null,
             field('Which images', segmented([['new', `Not written, failed or out of date (${s.to_write})`], ['all', `Every image (${s.images})`]], scope,
-                (value) => { scope = value; refreshSteps(); }, { label: 'Which images', disabled: running }))),
+                (value) => { scope = value; refreshSteps(); }, { label: 'Which images', disabled: running })),
+            recipe.two_step && scope === 'all' ? choice('checkbox', 'Make the fact sheets again too', { checked: freshSheets, disabled: running,
+                help: 'Unticked: a fact sheet that is still good is reused, and only the captions are written again.',
+                onchange: (e) => { freshSheets = e.target.checked; } }) : null),
             controls);
     }
 
@@ -183,17 +226,22 @@
         const cards = [...live.values()].sort((a, b) => a.order - b.order);
         const what = job.state === 'paused' ? 'Paused. Click Resume to go on.' : job.stopping ? 'Cancelling: the captions in flight finish, no new one starts.'
             : job.pausing ? 'Pausing: the captions in flight finish first.' : cards.length ? `${cards.length} being written now, up to ${job.at_once} at once` : 'Getting ready…';
+        const sheets = job.steps === 2 && job.step_number === 1;
         return h('div', { class: 'card', role: 'status' },
             h('div', { class: 'card-head' }, h('h2', null, 'Now writing', h('span', { class: 't-plain' }, job.recipe || ''))),
             h('div', { class: 'progress' },
-                h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} captions written`, job.failed ? `, ${job.failed} failed` : ''), h('span', { class: 't-meta' }, what)),
-                rockCandy(job.total ? job.done / job.total : 0)),
+                h('div', { class: 'progress-top' }, h('span', null, job.steps === 2 ? `Step ${job.step_number} of 2: ${job.step || 'getting ready'} · ` : '',
+                    sheets ? `${job.step_done} of ${job.step_total} fact sheets` : `${job.done} of ${job.total} captions written`, job.failed ? `, ${job.failed} failed` : ''), h('span', { class: 't-meta' }, what)),
+                rockCandy(sheets ? (job.step_total ? job.step_done / job.step_total : 1) : (job.total ? job.done / job.total : 0))),
             cards.length ? h('div', { class: 'taste-flights', style: 'margin-top:12px' }, cards.map(flightBox)) : null,
             pollingNote());
     }
 
     const needsLook = (r) => !!r.error;
+    // The caption check's verdict on the caption as it stands now, or '' when it has none that is current.
+    const appleNow = (r) => (r.critique && !r.critique.stale && !r.critique.error ? r.critique.verdict : '');
     function shown(r) {
+        if (showing === 'apples') return appleNow(r) === 'flagged';
         if (showing === 'flagged') return r.flags.length > 0;
         if (showing === 'look') return needsLook(r);
         if (showing === 'stale') return !!r.stale;
@@ -209,19 +257,21 @@
 
     function filterBar() {
         const rows = page.images;
-        return segmented([['all', `All (${rows.length})`], ['flagged', `Flagged (${rows.filter((r) => r.flags.length).length})`],
+        return segmented([['all', `All (${rows.length})`], ['apples', `Bad apples (${rows.filter((r) => appleNow(r) === 'flagged').length})`], ['flagged', `Code flags (${rows.filter((r) => r.flags.length).length})`],
             ['look', `Failed or cut off (${rows.filter(needsLook).length})`], ['stale', `Out of date (${rows.filter((r) => r.stale).length})`]],
         showing, setShowing, { label: 'Which captions to show' });
     }
 
     function statusChips(r) {
-        if (!r.done) return [tag('not written yet')];
+        const apple = appleNow(r) === 'flagged' ? chip('bad', 'bad apple', { title: 'The caption check (Bad Apples) put a high flag on this caption.' }) : null;
+        if (!r.done) return [tag(r.file === 'none' ? 'not written yet' : 'caption file only', { title: r.file === 'none' ? '' : 'Its picture_nl.txt holds a caption that this app did not write.' }), apple];
         const out = [];
         if (r.error && !r.caption) out.push(chip('bad', 'failed'));
         else if (r.error) out.push(chip('warn', 'cut off', { title: r.error }));
         else out.push(chip('ok', 'written'));
         if (r.stale) out.push(chip('warn', 'out of date', { title: `Since it was written, ${r.stale}. Write it again with "Not written, failed or out of date".` }));
         if (r.flags.length) out.push(chip('warn', `${plural(r.flags.length, 'sentence')} flagged`));
+        if (apple) out.push(apple);
         if (r.caption) out.push(tag(`${r.words} words`));
         if (r.caption && !r.error) out.push(r.file === 'same' ? tag('in the file', { title: r.saved_at ? `Saved ${new Date(r.saved_at * 1000).toLocaleString()}` : 'Its picture_nl.txt already holds this caption.' })
             : r.file === 'other' ? chip('info', 'file holds other text', { title: 'Its picture_nl.txt holds different text. Saving replaces it, and keeps the old text in history.' })
@@ -234,12 +284,16 @@
             h('img', { src: thumbUrl(r.id), loading: 'lazy', alt: r.rel, title: 'Click to see the image at full size', onclick: () => viewImage(r.id, r.rel) }),
             h('div', { style: 'min-width:0' },
                 h('div', { class: 'spread' }, h('b', { class: 'factory-name' }, r.rel), h('span', { class: 'chips' }, statusChips(r))),
-                r.caption ? h('p', { class: 'factory-caption' }, markFlags(r.caption, r.flags)) : null,
+                r.caption ? h('p', { class: 'factory-caption' }, markFlags(r.caption, r.flags, r.critique && !r.critique.stale ? r.critique.flags : null)) : null,
                 r.flag_line ? h('p', { class: 't-help' }, chip('warn', 'code checks'), ' ', r.flag_line, '. Flags only: the caption is as the model wrote it.') : null,
                 r.error ? notice(r.caption ? 'warn' : 'error', r.error) : null,
+                appleBlock(r.critique, { more: r.critique && !r.critique.stale && r.critique.model ? h('button', { class: 'ghost small', onclick: () => showCheck(r) }, 'What the critic saw') : null }),
                 r.partial ? h('details', null, h('summary', { class: 't-meta' }, 'What it had written when it was stopped'), h('p', { class: 't-help' }, r.partial)) : null,
+                r.sheet ? h('details', { keep: `factory-sheet-${r.id}` }, h('summary', { class: 't-meta' }, 'Fact sheet', h('span', { class: 't-plain' }, 'what the model wrote from the image alone, before the tags')),
+                    h('pre', { class: 'payload' }, r.sheet)) : null,
                 r.done ? h('div', { class: 'row', style: 'margin-top:4px' },
-                    h('span', { class: 't-meta' }, [r.recipe, `tags: ${r.tags_from}`, r.shown ? `hint: ${r.shown.hint ? 'yes' : 'no'}` : null, `${r.seconds} s`,
+                    h('span', { class: 't-meta' }, [r.recipe, `tags: ${r.tags_from}`, r.shown ? `hint: ${r.shown.hint ? 'yes' : 'no'}` : null,
+                        r.two_step && r.sheet_seconds != null ? `${r.sheet_seconds} s fact sheet + ${r.seconds} s caption` : `${r.seconds} s`,
                         `thinking ${r.thinking ? 'on' : 'off'}${r.thinking === r.thought ? '' : r.thought ? ', but it thought' : ', none seen'}`].filter(Boolean).join(' · ')),
                     h('button', { class: 'ghost small', onclick: () => showRequest(r) }, 'Request')) : null));
     }
@@ -250,11 +304,30 @@
             const system = (((d.request || {}).messages || []).find((m) => m.role === 'system') || {}).content || '(none)';
             overlay(h('div', { class: 'modal' },
                 h('h2', null, 'Exact request: ', r.rel),
-                h('p', { class: 'hint', style: 'margin:6px 0 12px' }, `Recipe "${(d.recipe || {}).name}", ${d.model}. One image and the text below; nothing from any other image is in it.`),
-                h('h3', null, 'The message sent with the image'), h('pre', { class: 'payload' }, d.message || ''),
+                h('p', { class: 'hint', style: 'margin:6px 0 12px' }, d.sheet ? `Recipe "${(d.recipe || {}).name}", ${d.model}. Two requests: step 1 with the image and no tags, then step 2 with the fact sheet, the tags and your hints, and the image again unless the recipe switches that off. Nothing from any other image is in either.`
+                    : `Recipe "${(d.recipe || {}).name}", ${d.model}. One image and the text below; nothing from any other image is in it.`),
+                d.sheet ? [h('h3', null, 'Step 1: the message sent with the image'), h('pre', { class: 'payload' }, d.sheet.message || ''),
+                    d.sheet.current ? null : notice('info', 'The fact sheet has been made again since this caption was written.', 'What is shown here is the newer one.'),
+                    h('h3', { style: 'margin-top:12px' }, 'The fact sheet it wrote'), h('pre', { class: 'payload' }, d.sheet.text || `(failed: ${d.sheet.error})`),
+                    d.sheet.thinking ? h('details', null, h('summary', { class: 't-meta' }, 'The model\'s thinking in step 1'), h('pre', { class: 'payload' }, d.sheet.thinking)) : null,
+                    h('details', null, h('summary', { class: 't-meta' }, 'Step 1\'s whole request, as sent'), h('pre', { class: 'payload' }, JSON.stringify(d.sheet.request || {}, null, 2))),
+                    h('h3', { style: 'margin-top:12px' }, (d.recipe || {}).step2_image === false ? 'Step 2: the message, with no image' : 'Step 2: the message sent after the image')] : h('h3', null, 'The message sent with the image'),
+                h('pre', { class: 'payload' }, d.message || ''),
                 d.thinking ? [h('h3', { style: 'margin-top:12px' }, 'The model\'s thinking'), h('pre', { class: 'payload' }, d.thinking)] : null,
                 h('h3', { style: 'margin-top:12px' }, 'System prompt'), h('pre', { class: 'payload' }, system),
                 h('h3', { style: 'margin-top:12px' }, 'The whole request, as sent'), h('pre', { class: 'payload' }, JSON.stringify(d.request || {}, null, 2))), { center: true });
+        });
+    }
+
+    function showCheck(r) {
+        act(null, async () => {
+            const d = await api(`/api/factory/${r.id}/check`);
+            overlay(h('div', { class: 'modal' },
+                h('h2', null, 'Caption check: ', r.rel),
+                h('p', { class: 'hint', style: 'margin:6px 0 12px' }, `${d.model}, prompt "${d.prompt || 'Caption critic'}", ${d.seconds} s. It was sent this one image and the text below; nothing from any other image is in it.`),
+                h('h3', null, 'The message sent after the image'), h('pre', { class: 'payload' }, d.message || ''),
+                h('h3', { style: 'margin-top:12px' }, 'The critic\'s reply'), h('pre', { class: 'payload' }, d.reply || '(no reply)'),
+                d.reasoning ? [h('h3', { style: 'margin-top:12px' }, 'The critic\'s thinking'), h('pre', { class: 'payload' }, d.reasoning)] : null), { center: true });
         });
     }
 
@@ -307,6 +380,14 @@
             refreshSteps();
             reload();
         }
+    });
+    on('check_progress', (event) => {
+        if (!page) return;
+        const before = page.check_job || {};
+        page.check_job = event;
+        if (App.tab !== 'run') return;
+        refreshSteps();
+        if (before.done !== event.done || before.state !== event.state) reload();
     });
     on('factory_text', (event) => {
         if (!page || !live.has(event.id)) return;

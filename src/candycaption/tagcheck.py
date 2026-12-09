@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import logging
+import json
 import re
 import time
 from typing import Any, Awaitable, Callable
@@ -128,25 +129,53 @@ def chat(image_url: str, tags: list[str], hint: str, reply: str | None = None, n
 
 # -- reading the reply -----------------------------------------------------------
 
-_LINE = re.compile(r"^[\s>*_#-]*(KEEP|REMOVE|ADD|UNSURE)[\s*_]*:[\s*_]*(.*)$", re.I)
+# A line that starts one of the four fields. Models dress the label up in many ways: bold, a bullet, a number
+# ("1. KEEP:"), a heading ("### KEEP"), or the label alone with the tags on the next line.
+_LINE = re.compile(r"^[\s>*_#-]*(?:\d+[.)]\s*)?[\s*_#]*(KEEP|REMOVE|ADD|UNSURE)[\s*_]*(?::[\s*_]*(.*)|[\s*_#]*)$", re.I)
+
+
+def _tags(value: str) -> list[str]:
+    value = value.strip().strip("*_").strip()
+    if value.lower().strip(" .") in ("", "none", "n/a", "-"):
+        return []
+    return [t.strip().strip("*_`\"'").strip() for t in value.split(",") if t.strip().strip("*_`\"'").strip()]
 
 
 def parse(reply: str) -> tuple[dict[str, list[str]] | None, str]:
     """The four fields from a reply, or (None, why) when it is not the four lines."""
     found: dict[str, list[str]] = {}
+    waiting = ""                            # a label that had nothing after it: its tags may be on the next line
     for line in (reply or "").splitlines():
         match = _LINE.match(line)
         if not match:
+            if waiting and line.strip() and not line.strip().startswith("```"):
+                found[waiting] = _tags(line.strip().lstrip("-*> ").strip())
+                waiting = ""
             continue
         name = match.group(1).upper()
+        waiting = ""
         if name in found:
             continue                        # only the first of each counts
-        value = match.group(2).strip().strip("*_").strip()
-        found[name] = [] if value.lower().strip(" .") in ("", "none", "n/a", "-") else \
-            [t.strip().strip("*_`\"'").strip() for t in value.split(",") if t.strip().strip("*_`\"'").strip()]
+        found[name] = _tags(match.group(2) or "")
+        if not (match.group(2) or "").strip():
+            waiting = name
+    if not found:
+        # The same four fields written as JSON are still an answer.
+        start, end = (reply or "").find("{"), (reply or "").rfind("}")
+        if 0 <= start < end:
+            try:
+                data = json.loads(reply[start:end + 1])
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                for key, value in data.items():
+                    if str(key).upper() in FIELDS and isinstance(value, (list, str)):
+                        found[str(key).upper()] = _tags(", ".join(str(v) for v in value) if isinstance(value, list) else value)
     missing = [name for name in FIELDS if name not in found]
     if missing:
-        return None, f"The reply was not the four lines: {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing."
+        began = " ".join((reply or "").split())[:160]
+        return None, (f"The reply was not the four lines: {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing."
+                      + (f" The reply began: \"{began}{'…' if len(' '.join((reply or '').split())) > 160 else ''}\"" if began else " The reply was empty."))
     return found, ""
 
 
@@ -275,8 +304,23 @@ def out_of_date(record: dict[str, Any], tags_now: list[str], hint_now: str, fact
     still does. A check made before known facts existed counts as made with none."""
     reasons = []
     now = [same(t) for t in tags_now]
+    saved = [same(t) for t in (record.get("saved") or {}).get("tags") or []]
+    if (record.get("system") or "classic") != "classic":
+        # A hybrid list comes from the three taggers, not from the tag file, so the file only matters once you
+        # have saved the reviewed list into it.
+        if saved and now != saved:
+            reasons.append("the tag file changed")
+        # A changed threshold would sort the taggers' tags differently. Once you have saved the reviewed list,
+        # the tag file is what counts, so this is only said before that.
+        used = ((record.get("check") or {}).get("hybrid") or {}).get("thresholds")
+        if used and not saved:
+            from . import multitag
+            from .config import load_settings
+            current = multitag.config(load_settings())
+            if any(current.get(key) != value for key, value in used.items()):
+                reasons.append("the hybrid thresholds changed")
     # The tag file still holds what was checked, or the reviewed list you saved into it.
-    if now != [same(t) for t in record.get("original") or []] and now != [same(t) for t in (record.get("saved") or {}).get("tags") or []]:
+    elif now != [same(t) for t in record.get("original") or []] and now != saved:
         reasons.append("the tag file changed")
     if tidy_hint(hint_now) != tidy_hint(record.get("hint") or ""):
         reasons.append("the hint changed")
@@ -302,6 +346,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
     reading order (the first tags, then A to Z)."""
     record = image.get("tagcheck") or {}
     base = {"id": image["id"], "rel": image["rel"], "note": image.get("note") or "", "tags_now": in_order(tags_now, first), "checked": False,
+            "system": record.get("system") or "classic", "scored": all(m in ((image.get("multitag") or {}).get("models") or {}) for m in ("pixai", "canary", "convnext")),
             "notes": record.get("notes") or "", "notes_state": notes_state(record) if record else "empty"}
     check = record.get("check")
     if not check:
@@ -351,7 +396,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         if not one:
             return None
         # The thinking itself can be long, so it is fetched with the exact request, one image at a time.
-        return {k: one.get(k) for k in ("at", "model", "thinking", "thought", "seconds", "error", "reply", "notes")} | {
+        return {k: one.get(k) for k in ("at", "model", "thinking", "thought", "seconds", "error", "reply", "notes", "audit_reply")} | {
             "problems": list((one.get("settled") or {}).get("notes") or []), "fields": one.get("fields")}
 
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row,
@@ -360,11 +405,16 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
             "unplaced": in_order([t for t in settled.get("unplaced") or [] if same(t) not in held_keys], first),
             "problems": list(settled.get("notes") or []), "check": meta(check), "notes_round": meta(notes_round),
             "held": in_order([t for t in original if same(t) in held_keys], first),
+            # Which tagging system made this review, and for a hybrid one, how each tag got where it is.
+            "system": record.get("system") or "classic", "hybrid": check.get("hybrid"),
             "recipe": (record.get("recipe") or {}).get("name") or "Prompt C (tag check)",
             "changed_by_notes": changed_by_notes, "hand": {k: list(hand.get(k) or []) for k in ("keep", "drop", "add")},
             "in_file": [same(x) for x in final] == [same(x) for x in tags_now],
             "saved_at": (record.get("saved") or {}).get("at"),
             "failed": bool(check.get("error")) or not check_settled.get("whole", False),
+            # Hybrid B asks the audit several times; a vote that could not be read (most often: it used all its
+            # thinking room and never answered) is left out, and the page says how many were lost.
+            "votes_asked": len(check.get("votes") or []), "votes_lost": sum(1 for v in check.get("votes") or [] if v.get("error")),
             "notes_failed": bool(notes_round) and not round_ok(notes_round),
             "stale": out_of_date(record, tags_now, image.get("note") or "", facts)}
 

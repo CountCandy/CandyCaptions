@@ -39,10 +39,11 @@ def record(project, rel):
 
 
 def test_the_recipe_is_the_kinds_default_unless_one_is_picked(data_dir):
-    assert factory.caption_recipe({"prefill_id": "character"})["id"] == "character"
-    assert factory.caption_recipe({})["id"] == "style"
+    assert factory.caption_recipe({"prefill_id": "character"})["id"] == "character-2step"      # the two-step recipes are the defaults
+    assert factory.caption_recipe({})["id"] == "style-2step"
     assert factory.caption_recipe({"prefill_id": "style", "caption_recipe": "writing-v2"})["id"] == "writing-v2"
-    assert factory.caption_recipe({"prefill_id": "style", "caption_recipe": "prompt-c"})["id"] == "style"   # not a caption recipe
+    assert factory.caption_recipe({"prefill_id": "style", "caption_recipe": "style"})["id"] == "style"          # the one-request recipe is still there
+    assert factory.caption_recipe({"prefill_id": "style", "caption_recipe": "prompt-c"})["id"] == "style-2step"   # not a caption recipe
 
 
 async def test_the_run_writes_every_caption_into_the_app_and_no_file(settings, folder):
@@ -181,11 +182,11 @@ def test_candy_factory_routes(settings, folder):
     with TestClient(server.app) as app:
         assert app.post("/api/dataset/open", json={"path": str(folder)}).status_code == 200
         page = app.get("/api/factory").json()
-        assert page["kind"] == "style" and page["recipe"] == "style" and page["steps"]["to_write"] == 3
+        assert page["kind"] == "style" and page["recipe"] == "style-2step" and page["steps"]["to_write"] == 3
         assert page["steps"]["tagged"] == 3 and page["steps"]["to_check"] == 3 and page["job"]["state"] == "idle"
         assert all(r["step"] != "tags" for r in recipes.load_recipes() if r["id"] in [x["id"] for x in page["recipes"]])
         page = app.put("/api/factory/settings", json={"kind": "concept"}).json()
-        assert page["recipe"] == "concept" and "needs your concept" in page["recipe_not_ready"]
+        assert page["recipe"] == "concept-2step" and "needs your concept" in page["recipe_not_ready"]
         refused = app.post("/api/factory/start", json={})
         assert refused.status_code == 409 and "needs your concept" in refused.json()["detail"]
         assert app.put("/api/factory/settings", json={"kind": "dog"}).status_code == 422

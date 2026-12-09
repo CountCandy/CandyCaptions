@@ -16,7 +16,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from . import checks, factory
+from . import apples, checks, factory
 from .dataset import Project
 from .store import natural_key
 from .tagger import split_tags
@@ -27,7 +27,8 @@ class SortingError(Exception):
 
 
 # Why a caption is near the top, in the order it is shown.
-REASONS = ("flagged", "failed", "cut off", "out of date", "no hint")
+# "bad apple": the caption check (Bad Apples) put a high flag on this exact caption.
+REASONS = ("bad apple", "flagged", "failed", "cut off", "out of date", "no hint")
 
 
 def row(project: Project, image: dict[str, Any], banned: list[str]) -> dict[str, Any] | None:
@@ -38,12 +39,14 @@ def row(project: Project, image: dict[str, Any], banned: list[str]) -> dict[str,
     if not in_file and not record.get("at"):
         return None
     text = in_file or app
-    flags = checks.check(text, banned)
+    flags = checks.check(text, banned, image.get("note") or "")
     stale = factory.out_of_date(project, image) if record.get("at") else ""
     hint = (image.get("note") or "").strip()
     failed = bool(record.get("at")) and not app and not in_file
     cut_off = bool(record.get("error")) and bool(app) and not record.get("edited")
-    reasons = [name for name, on in (("flagged", bool(flags)), ("failed", failed), ("cut off", cut_off),
+    found = apples.critique(project, image, text)
+    bad = bool(found and not found["stale"] and found["verdict"] == "flagged")
+    reasons = [name for name, on in (("bad apple", bad), ("flagged", bool(flags)), ("failed", failed), ("cut off", cut_off),
                                      ("out of date", bool(stale)), ("no hint", not hint)) if on]
     return {
         "id": image["id"], "rel": image["rel"], "text": text, "words": len(text.split()),
@@ -56,7 +59,7 @@ def row(project: Project, image: dict[str, Any], banned: list[str]) -> dict[str,
         "flags": flags, "flag_line": checks.summary(flags) if flags else "",
         "stale": stale, "hint": hint, "tags": record.get("tags") if record.get("at") else ", ".join(split_tags(project.read_tags(image))),
         "tags_from": record.get("tags_from") or "tag file", "recipe": (record.get("recipe") or {}).get("name") or "",
-        "looked": image.get("reviewed") == 1, "reasons": reasons,
+        "looked": image.get("reviewed") == 1, "reasons": reasons, "critique": found,
     }
 
 

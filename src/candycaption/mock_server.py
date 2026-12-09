@@ -139,10 +139,77 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             line = lambda items: ", ".join(items) if items else "none"      # noqa: E731
             return 200, f"KEEP: {line(keep)}\nREMOVE: {line(remove)}\nADD: {line(add)}\nUNSURE: {line(unsure)}", {}
 
+        if lower.startswith("you are a strict danbooru tag auditor"):
+            # The hybrid systems' audit. A candidate with "mock wrong" in it is removed; "mock json" among the
+            # candidates makes the reply something other than JSON. Every conflict group gets its first tag, the
+            # viewpoint is "from above" and the framing "full body". "mock menu" picks a viewpoint and a framing
+            # that are not in the menus, "mock stray" asks to remove a tag that was not listed, "mock level"
+            # picks "straight-on" beside "from above", and "mock sections" answers in the older sectioned shape.
+            if "mock json" in lower:
+                return 200, "These tags all look plausible to me.", {}
+            simple = re.search(r"^Candidate tags: (.*)$", text, re.M)
+            if simple:
+                listed = [t.strip() for t in simple.group(1).split(",") if t.strip() and t.strip() != "(none)"]
+            else:
+                block = text.split("Candidate tags to audit:", 1)[-1].split("\n\n", 1)[0]
+                listed = [line.split(" [", 1)[0].strip() for line in block.splitlines() if " [" in line]
+            groups = {}
+            if "Conflict groups (pick" in text:
+                for line in text.split("Conflict groups (pick", 1)[1].split("\n\n", 1)[0].splitlines()[1:]:
+                    name, _, members = line.partition(": ")
+                    groups[name] = [members.split(",")[0].strip()]
+            remove = [t for t in listed if "mock wrong" in t] + (["not in the list"] if "mock stray" in lower else [])
+            # The gaze: the first of the taggers' suggestions, or none. "mock no gaze" answers as an older prompt would.
+            looks = re.search(r"Gaze menu \(pick 0 to 2\): .*\nThe taggers suggested:\n(.+)", text)
+            gaze = [looks.group(1).split(" [", 1)[0].strip()] if looks else []
+            answer = {"remove": remove, "conflicts": groups, "gaze": gaze,
+                      "viewpoint": ["from above", "sideways"] if "mock menu" in lower else ["from above", "straight-on"] if "mock level" in lower else ["from above"],
+                      "framing": "extreme close-up" if "mock menu" in lower else "full body"}
+            if simple:
+                answer.pop("conflicts")
+            if "Gaze menu" not in text or "mock no gaze" in lower:
+                answer.pop("gaze")
+            if "mock sections" in lower:
+                answer["objects_setting"] = {"remove": answer.pop("remove")}
+            return 200, "```json\n" + json.dumps(answer) + "\n```", {}
+
+        if lower.startswith("you are a strict fact checker for image captions"):
+            # Bad Apples' critic. "mock_bad" in the caption is reported; "mock_loose" quotes words that are not there;
+            # "mock_prose" answers without JSON. A request that carries tags says so in a low issue.
+            caption = text.split("Caption to check:", 1)[-1].split("\n\n", 1)[0].strip()
+            if "mock_prose" in caption:
+                return 200, "The caption looks fine to me.", {}
+            issues = []
+            if "mock_bad" in caption:
+                issues.append({"category": "color", "severity": "high", "quote": "mock_bad", "problem": "The image shows two plain squares."})
+            if "mock_loose" in caption:
+                issues.append({"category": "hallucination", "severity": "high", "quote": "words that are nowhere", "problem": "Not in the image."})
+            if "Tags for this image" in text and "mock_tagged" in caption:
+                issues.append({"category": "gaze", "severity": "low", "quote": "mock_tagged", "problem": "The tags were given."})
+            return 200, json.dumps({"ok": not issues, "issues": issues}), {}
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
 
-        if "write the caption for this image" in lower or "please describe this image in full detail" in lower:
+        if "fill in the fact sheet for this image" in lower:
+            # Step 1 of a two-step caption recipe: a fact sheet that shows what the request held. It must hold an
+            # image and no tags. "mock_sheet_error" in a hint fails it; "mock_bw" makes the image black and white.
+            if "mock_sheet_error" in lower:
+                return 500, "mock server error", {}
+            hint = re.search(r"^Note from the owner: (.*)$", text, re.M)
+            facts = re.search(r"^Facts about every image in this dataset, from the owner: (.*)$", text, re.M)
+            lines = [f"COLOR MODE: {'black and white' if 'mock_bw' in lower else 'full color'}",
+                     "STYLE AND MEDIUM: flat digital drawing",
+                     "FRAMING AND CROP: two squares, centered, nothing cut off",
+                     f"SUBJECT: two squares, seed {int(body.get('seed') or 0)}",
+                     "CLOTHING AND ACCESSORIES: none",
+                     "POSE, HANDS AND EXPRESSION: none",
+                     f"BACKGROUND AND PROPS: a flat background{'; the owner says: ' + hint.group(1).strip() if hint else ''}",
+                     f"TEXT: {'tags were sent' if re.search(r'^Tags: ', text, re.M) else 'none'}",
+                     f"EFFECTS: {'no image was sent' if not image else 'none'}{'; dataset: ' + facts.group(1).strip() if facts else ''}"]
+            return 200, "\n".join(lines), {}
+
+        if ("write the caption for this image" in lower or "please describe this image in full detail" in lower
+                or "write the caption from this fact sheet" in lower or "and write the final caption" in lower):
             # The new caption step: one paragraph, different for each seed, that shows what the request held.
             if "mock_loop" in lower:
                 return 200, "The same sentence comes around again. " * 60, {}
@@ -154,6 +221,11 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             words = ["quiet", "bright", "plain", "busy"]
             sentence = f"A {words[int(body.get('seed') or 0) % len(words)]} drawing of two squares on a flat background."
             sentence += f" The request listed {count} tags." if count else " The request listed no tags."
+            if "write the caption from this fact sheet" in lower or "and write the final caption" in lower:
+                # Step 2: the fact sheet, with the image again or (the recipe's choice) without it.
+                sheet = re.search(r"^SUBJECT: (.*)$", text, re.M)
+                sentence += f" Written from a fact sheet ({sheet.group(1).strip() if sheet else 'missing'})" \
+                            f"{', with an image' if image else ', with no image'}."
             if hint:
                 sentence += f" The owner's hint says: {hint.group(1).strip()}"
             if "mock_same" in lower:
