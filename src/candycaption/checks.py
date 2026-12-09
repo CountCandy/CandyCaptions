@@ -65,7 +65,10 @@ def sentences(text: str) -> list[str]:
 
 
 def _phrase(word: str) -> re.Pattern[str]:
-    return re.compile(r"(?<!\w)" + re.escape(" ".join(word.split())).replace(r"\ ", r"\s+") + r"(?!\w)", re.I)
+    """A banned word or phrase as a pattern. A space or a hyphen in it matches either, so "paint splatter" also
+    finds "paint-splatter" and "cel-shaded" also finds "cel shaded"."""
+    parts = [re.escape(part) for part in re.split(r"[-\s]+", word.strip()) if part]
+    return re.compile(r"(?<!\w)" + r"[-\s]+".join(parts) + r"(?!\w)", re.I)
 
 
 def check(caption: str, banned: list[str] | None = None, hint: str = "") -> list[dict[str, Any]]:

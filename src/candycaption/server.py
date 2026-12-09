@@ -694,11 +694,16 @@ def trials_payload() -> dict[str, Any]:
         images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
                        "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image))),
                        "reviewed": bool((image.get("tagcheck") or {}).get("check")), "scored": multitag.recorded(image), "saved_review": tagsystems.saved_review(proj, image),
-                       "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip())})
+                       "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip()),
+                       "captioned": bool(proj.read_caption(image).strip())})
     images.sort(key=lambda image: natural_key(image["rel"]))
+    caption_tests: list[dict[str, Any]] = []
     listed = []
     for trial in proj.store.trials():
         config = trial["config"]
+        if (config.get("kind") or "caption") == "caption":
+            # What Bad Apples (the caption check) can read from this test: its recipes.
+            caption_tests.append({"id": trial["id"], "label": trial["label"], "arms": [{"id": a["id"], "name": a["name"]} for a in config["arms"]]})
         listed.append({"id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
                        "count": trial["count"], "model": config.get("model"), "hints": config["hints"],
                        "seeds": config["seeds"], "arms": short_arms(config),
@@ -706,7 +711,7 @@ def trials_payload() -> dict[str, Any]:
                        "notes": len(config.get("notes") or {})})
     job = state.trial_job
     return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"},
-            "hybrid_installed": multitag.status()["installed"]}
+            "hybrid_installed": multitag.status()["installed"], "caption_tests": caption_tests}
 
 
 @app.get("/api/trials")

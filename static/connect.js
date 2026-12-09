@@ -37,7 +37,7 @@
         const backend = h('select', {
             onchange: (e) => act(null, async () => {
                 models = []; findings = null;
-                await save({ backend: e.target.value, base_url: App.backends[e.target.value].default_url, model: '', verifier_model: '' });
+                await save({ backend: e.target.value, base_url: App.backends[e.target.value].default_url, model: '', verifier_model: '', critic_model: '' });
                 render();
             }),
         }, Object.entries(App.backends).map(([id, b]) => h('option', { value: id, selected: id === s.backend }, b.name)));
@@ -64,7 +64,9 @@
             h('div', { class: 'fields' },
                 field('Captioner', modelSelect('model', 'choose a model…'), { plain: 'checks the tags and writes the captions' }),
                 field('Taste Tester', modelSelect('verifier_model', 'same as the captioner'), { plain: 'for Flavor Profile only',
-                    help: 'Answers whether each image fits the set\'s style. A second model gives a real second opinion.' })),
+                    help: 'Answers whether each image fits the set\'s style. A second model gives a real second opinion.' }),
+                field('Caption critic', modelSelect('critic_model', 'same as the captioner'), { plain: 'for Bad Apples in Taste Test only',
+                    help: 'Checks finished captions against the image. Pick a model from another family than the captioner: the model that wrote a caption tends to agree with its own misreadings.' })),
             field('Requests at once', h('div', { class: 'with-unit' },
                 h('input', { type: 'number', class: 'narrow', min: 1, max: 8, step: 1, value: s.requests_at_once || 4,
                     onchange: (e) => act(null, () => save({ requests_at_once: Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 4)) }).then(render)) }),

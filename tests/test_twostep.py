@@ -316,3 +316,18 @@ def test_the_checks_flag_the_new_style_words_and_not_visible():
     # "not visible" is flagged for every recipe (no banned words needed), but not inside quotation marks.
     assert found("Her feet are not visible.", []) == [{"format": ['"not visible" (a fact sheet placeholder)']}]
     assert found('A sign reads "not visible".', []) == []
+
+
+def test_step_2_audits_the_fact_sheet_and_gaze_is_no_longer_held_back(data_dir):
+    book = {r["id"]: r for r in recipes.load_recipes()}
+    for key in ("style-2step", "character-2step", "concept-2step"):
+        recipe = book[key]
+        assert recipe["request"] == ("Audit the fact sheet against the image and tags, correct any errors in color, gaze, crop, "
+                                     "or clothing, and write the final caption.")
+        assert "Before writing, explicitly verify five error-prone areas against the image itself" in recipe["system"]
+        assert "(5) counts of people and objects" in recipe["system"] and "the reply is the caption alone" in recipe["system"]
+        assert "only when clearly visible in the image or stated by the owner" in recipe["system"]
+        assert "only when the fact sheet or the owner states them" not in recipe["system"]
+        assert 'say "looking at the viewer" whenever the eyes make direct eye contact' in recipe["sheet_system"]
+        assert "Never assume a character is looking at the viewer" not in recipe["sheet_system"]
+        assert "closed, hidden, or too small to tell, do not guess" in recipe["sheet_system"]

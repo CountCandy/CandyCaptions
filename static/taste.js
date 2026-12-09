@@ -18,7 +18,9 @@
     const sysPicked = { arms: [{ system: 'hybrid-b', recipe: '' }, { system: 'classic', recipe: '' }], hints: 'with', seeds: '1' };
     const SYSTEMS = [['classic', 'Classic', 'the tag file as it is now, then the tag check'],
         ['hybrid-b', 'Hybrid B', 'three taggers vote; weak lone tags are dropped by code; the model audits the rest, picks one where tags cannot all be true, and picks the viewpoint, framing and gaze from menus']];
-    let what = ['caption', 'tags', 'tagging', 'levels'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
+    // Bad Apples (the caption check): which methods run, on which captions, and which results are shown.
+    const applePicked = { methods: new Set(['code', 'critic', 'both']), source: 'files', sourceArm: '', recipe: 'critic', thinking: true, show: 'all' };
+    let what = ['caption', 'tags', 'tagging', 'levels', 'apples'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
         hints: 'with', notes: 'now', seeds: '1' };
@@ -66,6 +68,7 @@
     // --- Run -----------------------------------------------------------------
 
     function showRequest() {
+        if (what === 'apples') { toast('The critic\'s request is built from each caption as the check runs. Every critic result has a "Request" button once it is done.'); return; }
         if (what === 'tagging') { toast('A tagging-system test builds each request from the taggers\' readings as it runs. Every result has a "Request" button once it is done.'); return; }
         if (what === 'tags') {
             const first = inTest().find((i) => i.tags), arm = tagPicked.arms[0];
@@ -94,7 +97,7 @@
     }), 300);
 
     function whatField(busy) {
-        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['tagging', 'Tagging systems'], ['levels', 'Tagger thresholds']], what, (value) => {
+        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['tagging', 'Tagging systems'], ['levels', 'Tagger thresholds'], ['apples', 'Caption check']], what, (value) => {
             what = value;
             localStorage.setItem('tasteWhat', value);
             warnings = [];
@@ -133,6 +136,7 @@
         if (what === 'tags') return tagRunCard();
         if (what === 'tagging') return systemsRunCard();
         if (what === 'levels') return levelsRunCard();
+        if (what === 'apples') return applesRunCard();
         const set = inTest();
         const modes = picked.hints === 'both' ? 2 : 1;
         const seeds = picked.seeds.split(/[\s,]+/).filter(Boolean);
@@ -294,6 +298,70 @@
             h('div', { class: 'card-foot' }, go, busy ? stopButton() : null));
     }
 
+    // --- Bad Apples: the caption check ---------------------------------------
+    const APPLE_METHODS = [
+        ['code', 'A: cross-checks', 'Code compares each caption with its tags: gaze, framing, eye and hair color, clothing color, things left out. No model is asked, so it takes no time.'],
+        ['critic', 'B: critic', 'A second model is shown the image, your hints and the caption, no tags, and lists what the image contradicts.'],
+        ['both', 'A + B: cross-checks and critic with tags', 'The cross-checks, and the critic is also given the tags as leads to check against the image.']];
+    const APPLE_KINDS = { hallucination: 'not in the image', major_omission: 'major omission', short: 'short caption', other: 'other' };
+    const appleKind = (kind) => APPLE_KINDS[kind] || kind;
+    const VERDICTS = { flagged: ['bad', 'flagged'], glance: ['warn', 'worth a glance'], clean: ['ok', 'clean'] };
+
+    function applesRunCard() {
+        const busy = running();
+        const tests = page.caption_tests || [];
+        if (applePicked.source !== 'files' && !tests.some((t) => String(t.id) === applePicked.source)) applePicked.source = 'files';
+        const test = tests.find((t) => String(t.id) === applePicked.source);
+        if (test && !test.arms.some((a) => a.id === applePicked.sourceArm)) applePicked.sourceArm = test.arms[0].id;
+        const prompts = book.recipes.filter((r) => r.step === 'critic');
+        if (!prompts.some((r) => r.id === applePicked.recipe)) applePicked.recipe = (prompts[0] || {}).id || '';
+        const set = inTest(), captioned = set.filter((i) => i.captioned).length;
+        const pinned = page.images.filter((i) => i.pinned).length;
+        const asks = applePicked.methods.has('critic') || applePicked.methods.has('both');
+        const critic = App.settings.critic_model || '';
+        const methods = APPLE_METHODS.filter(([id]) => applePicked.methods.has(id)).map(([id]) => id);
+        const nothing = applePicked.source === 'files' && !captioned;
+        const go = h('button', { disabled: busy || !methods.length || nothing || (asks && !critic && !App.settings.model), onclick: (e) => act(e.target, async () => {
+            live.clear();
+            const started = await api('/api/trials/start', 'POST', { kind: 'apples', label: picked.label, methods, source: applePicked.source,
+                source_arm: applePicked.sourceArm, recipe: applePicked.recipe, thinking: applePicked.thinking, images: picked.images, limit: picked.limit });
+            page = started;
+            watch();
+            openTrial = started.trial_id;
+            shownHints = null;
+            render();
+        }) }, busy ? 'Running…' : applePicked.source === 'files' ? `Check the captions (${captioned * methods.length} checks)` : 'Check the captions');
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Bad Apples', h('span', { class: 't-plain' }, 'find the captions with mistakes'))),
+            whatField(busy),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'This runs after the captions are written. Each method goes over the same captions and flags the ones worth reading first. It only flags: no caption, tag file or anything in Candy Factory (Run) is changed.'),
+            field('Captions to check', h('select', { disabled: busy, onchange: (e) => { applePicked.source = e.target.value; renderLeft(); } },
+                h('option', { value: 'files', selected: applePicked.source === 'files' }, `The caption files in this folder (${captioned})`),
+                tests.map((t) => h('option', { value: String(t.id), selected: String(t.id) === applePicked.source }, `Caption test: ${t.label}`))),
+                { help: 'The caption files are what Candy Factory (Run) wrote. A caption test is one you ran here under "Captions".' }),
+            test ? field('Recipe', h('select', { disabled: busy, onchange: (e) => { applePicked.sourceArm = e.target.value; } },
+                test.arms.map((a) => h('option', { value: a.id, selected: a.id === applePicked.sourceArm }, a.name))),
+                { plain: 'whose captions', help: 'Every seed and hint setting of that recipe in the test is checked.' }) : null,
+            nothing ? notice('warn', 'None of these images has a caption file yet.', 'Write captions in Candy Factory (Run) first, or pick a caption test above.') : null,
+            field('Methods', h('div', { class: 'stack' }, APPLE_METHODS.map(([id, name, about]) => choice('checkbox', name, { checked: applePicked.methods.has(id), disabled: busy, help: about,
+                onchange: (e) => { if (e.target.checked) applePicked.methods.add(id); else applePicked.methods.delete(id); renderLeft(); } }))),
+                { help: 'Tick one to see what it finds alone, or several to see them side by side on the same captions.' }),
+            asks ? field('Critic prompt', h('select', { disabled: busy, onchange: (e) => { applePicked.recipe = e.target.value; } },
+                prompts.map((r) => h('option', { value: r.id, selected: r.id === applePicked.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`))),
+                { help: 'Edit it, or make a copy, in Recipe Box (Prompts).' }) : null,
+            asks ? choice('checkbox', 'Thinking on for the critic', { checked: applePicked.thinking, disabled: busy, help: 'Slower. Turn it off if the critic model has no thinking, or runs out of room before its answer.',
+                onchange: (e) => { applePicked.thinking = e.target.checked; } }) : null,
+            asks && !critic ? notice('warn', 'The critic is the model that wrote the captions.',
+                'It tends to agree with its own misreadings. Pick a model from another family under "Caption critic" in Candy Shop (Connect), and load it in your model server.') : null,
+            field('Images', segmented([['all', `Every image (${page.images.length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); }, { label: 'Images', disabled: busy })),
+            h('div', { class: 'fields' },
+                field('Time limit', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 30, max: 3600, value: picked.limit, disabled: busy, onchange: (e) => { picked.limit = Number(e.target.value) || 600; } }), h('span', null, 'seconds')),
+                    { help: 'For each request to the critic.' })),
+            field('Name this test', h('input', { type: 'text', value: picked.label, disabled: busy, placeholder: 'such as "critic on the 16 two-step captions"', oninput: (e) => { picked.label = e.target.value; } })),
+            h('p', { class: 't-meta' }, asks ? `Critic model: ${critic || `${App.settings.model || 'none chosen'} (the caption model)`} · ${App.settings.requests_at_once || 4} at once · model settings from Candy Shop (Connect)` : 'No model is asked.'),
+            h('div', { class: 'card-foot' }, go, busy ? stopButton() : null));
+    }
+
     function stopButton() {
         return h('button', { class: 'quiet', disabled: page.job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/trials/stop', 'POST'); refreshLive(); e.target.textContent = 'Stopping after the requests in flight…'; }) },
             page.job.stopping ? 'Stopping after the requests in flight…' : 'Cancel');
@@ -337,7 +405,7 @@
             h('div', { class: 'card-head' }, h('h2', null, 'Now running', h('span', { class: 't-plain' }, page.trials.length && page.trials[0].id === job.trial_id ? page.trials[0].label : ''))),
             h('div', { class: 'progress' },
                 h('div', { class: 'progress-top' },
-                    h('span', null, job.step ? `${job.step} · ` : '', `${job.done} of ${job.total} ${job.kind === 'tags' ? 'tag checks' : job.kind === 'tagging' ? 'tag lists' : 'captions'} done`, job.failed ? `, ${job.failed} need a look` : ''),
+                    h('span', null, job.step ? `${job.step} · ` : '', `${job.done} of ${job.total} ${job.kind === 'tags' ? 'tag checks' : job.kind === 'tagging' ? 'tag lists' : job.kind === 'apples' ? 'caption checks' : 'captions'} done`, job.failed ? `, ${job.failed} need a look` : ''),
                     h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the requests in flight finish, no new one starts.'
                         : cards.length ? `${cards.length} in flight now, up to ${job.at_once || 1} at once` : 'Getting ready…')),
                 h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
@@ -366,7 +434,7 @@
                 h('thead', null, h('tr', null, h('th', null, 'Test'), h('th', null, 'Arms'), h('th', { class: 'num' }, 'Images'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Results'), h('th'))),
                 h('tbody', null, page.trials.map((t) => h('tr', { class: t.id === openTrial ? 'selected' : '', 'data-trial': t.id },
                     h('td', null, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openTrial = t.id; shownHints = null; markOpenTest(); refreshResults(); } }, t.label),
-                        h('div', { class: 't-meta' }, `${t.kind === 'tags' ? 'Tag check · ' : t.kind === 'tagging' ? 'Tagging systems · ' : ''}${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
+                        h('div', { class: 't-meta' }, `${t.kind === 'tags' ? 'Tag check · ' : t.kind === 'tagging' ? 'Tagging systems · ' : t.kind === 'apples' ? 'Caption check · ' : ''}${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
                     h('td', null, t.arms.join(' · ')),
                     h('td', { class: 'num' }, t.images),
                     h('td', null, t.hints),
@@ -407,6 +475,7 @@
         if (!d.hint_modes.includes(shownHints)) shownHints = d.hint_modes[0];
         if (d.kind === 'tags') return tagResultsCard(d);
         if (d.kind === 'tagging') return systemsResultsCard(d);
+        if (d.kind === 'apples') return applesResultsCard(d);
         const columns = `120px repeat(${d.arms.length}, minmax(0, 1fr))`;
         const wantsThinking = d.arms.filter((a) => a.thinking).map((a) => a.id);
         const surprise = d.summary.filter((s) => (wantsThinking.includes(s.arm) ? s.thought < s.captions + s.failed : s.thought > 0));
@@ -595,6 +664,69 @@
                     (block.cells[`${shownHints}|${a.id}`] || []).length ? null : h('span', { class: 'hint' }, 'not run'))))));
     }
 
+    function appleCell(c, block, arm) {
+        const check = c.check || {};
+        const [kind, word] = VERDICTS[c.verdict] || VERDICTS.clean;
+        return h('div', { class: 'taste-result' + (c.error ? ' failed' : '') },
+            h('div', { class: 'spread' },
+                h('span', null, h('b', null, arm.name), ' ', chip(kind, word)),
+                h('span', { class: 'row' },
+                    h('span', { class: 't-meta' }, c.asked ? `${c.seconds} s · thinking ${check.thought ? 'seen' : 'not seen'}` : 'no model asked'),
+                    check.request ? h('button', { class: 'ghost small', onclick: () => requestOverlay(`${arm.name}, ${block.rel}`, check.request, check.message || '') }, 'Request') : null)),
+            c.error ? notice('error', c.error) : null,
+            (c.flags || []).map((f) => h('p', null,
+                chip(f.severity === 'high' ? 'bad' : 'warn', `${f.severity} · ${appleKind(f.kind)}`, { title: f.source === 'code' ? 'Found by code: the caption and a tag disagree. Either one may be the mistake.' : 'Reported by the critic model' }), ' ',
+                f.source === 'critic' && f.quote ? h('q', null, f.quote) : null, f.source === 'critic' && f.quote ? ' ' : null, f.why,
+                f.loose ? h('span', { class: 't-meta' }, ' The quoted words are not in the caption, so this was made low.') : null,
+                f.sheet ? h('span', { class: 't-meta' }, ` ${f.sheet}`) : null)),
+            !c.error && !(c.flags || []).length ? h('p', { class: 't-help' }, c.asked ? 'The critic reported nothing.' : 'Nothing disagrees with the tags.') : null,
+            check.reply ? h('details', null, h('summary', { class: 'hint' }, 'The critic\'s reply'), h('pre', { class: 'payload' }, check.reply)) : null,
+            check.reasoning ? h('details', { class: 'taste-think' }, h('summary', null, 'Thinking'), h('pre', null, check.reasoning)) : null);
+    }
+
+    function applesResultsCard(d) {
+        const zero = (n) => n || h('span', { class: 'muted' }, '0');
+        const source = d.source || {};
+        const worst = (block) => block[`worst_${shownHints}`] || 'clean';
+        const shown = d.images.filter((block) => Object.keys(block.captions).some((k) => k.startsWith(`${shownHints}|`)))
+            .filter((block) => applePicked.show === 'all' || worst(block) === applePicked.show);
+        const count = (v) => d.images.filter((block) => Object.keys(block.captions).some((k) => k.startsWith(`${shownHints}|`)) && worst(block) === v).length;
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+                h('h2', null, 'Results', h('span', { class: 't-plain' }, d.label)),
+                h('div', { class: 'row' },
+                    d.hint_modes.length > 1 ? segmented(d.hint_modes.map((m) => [m, m === 'with' ? 'With hints' : 'Without hints']), shownHints, (m) => { shownHints = m; refreshResults(); }, { label: 'Which results' }) : null,
+                    h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                    h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request and reply' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Bad Apples (caption check) · captions from ${source.label || 'not recorded'}${source.arm ? `, recipe "${source.arm}"` : ''} · ${d.model ? `critic: ${d.model}` : 'no model asked'}${d.recipe.name ? ` · prompt: ${d.recipe.name}` : ''} · ${d.count} checks`),
+            d.same_model ? notice('warn', 'The critic was the model that wrote the captions.', 'It tends to agree with its own misreadings, so a quiet result means less here.') : null,
+            h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, h('th', null, 'Method'), h('th', { class: 'num' }, 'Captions'),
+                    h('th', { class: 'num', title: 'At least one high flag' }, 'Flagged'), h('th', { class: 'num', title: 'Only low flags' }, 'Worth a glance'),
+                    h('th', { class: 'num' }, 'Clean'), h('th', { class: 'num', title: 'The critic\'s reply could not be used' }, 'Need a look'),
+                    h('th', { class: 'num' }, 'High flags'), h('th', { class: 'num' }, 'Low flags'), h('th', { class: 'num', title: 'Per caption, for the critic request' }, 'Seconds'))),
+                h('tbody', null, d.summary.filter((s) => s.hints === (shownHints === 'with')).map((s) => h('tr', null, h('td', null, s.name), h('td', { class: 'num' }, s.captions),
+                    h('td', { class: 'num' }, zero(s.flagged)), h('td', { class: 'num' }, zero(s.glance)), h('td', { class: 'num' }, zero(s.clean)), h('td', { class: 'num' }, zero(s.failed)),
+                    h('td', { class: 'num' }, zero(s.high)), h('td', { class: 'num' }, zero(s.low)), h('td', { class: 'num' }, s.arm === 'code' ? '–' : s.seconds)))))),
+            h('p', { class: 't-help', style: 'margin-top:8px' }, 'How to read it. A method is good when it flags the captions that really have a mistake and stays quiet on the rest. ',
+                'Compare its flagged list with the captions your scoring model marked wrong: how many of the bad ones it caught, and how many flagged ones were fine. A flag from the cross-checks means the caption and a tag disagree; either may be the mistake. The app does not judge whether a flag is right.'),
+            h('div', { class: 'row', style: 'margin:12px 0 4px' }, segmented([['all', `All (${d.images.length})`], ['flagged', `Flagged (${count('flagged')})`], ['glance', `Worth a glance (${count('glance')})`], ['clean', `Clean (${count('clean')})`]],
+                applePicked.show, (v) => { applePicked.show = v; refreshResults(); }, { label: 'Which captions' }),
+                h('span', { class: 't-meta' }, 'by the strongest flag from any method')),
+            shown.length ? null : h('p', { class: 't-help' }, 'No captions in this group.'),
+            shown.map((block) => h('div', { class: 'taste-grid', style: 'grid-template-columns:96px minmax(0, 1fr)' },
+                h('div', null,
+                    h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),
+                    h('div', { class: 'hint', style: 'word-break:break-all' }, block.rel),
+                    block.note ? h('p', { class: 'hint' }, h('b', null, 'Hint: '), block.note) : null),
+                h('div', null, Object.entries(block.captions).filter(([k]) => k.startsWith(`${shownHints}|`)).map(([key, cap]) => h('div', { style: 'margin-bottom:12px' },
+                    h('p', { class: 't-meta' }, [d.seeds.length > 1 ? `seed ${cap.seed}` : null, `${cap.words} words`, cap.votes ? null : 'no tagger votes for this image, so "left out" was not checked'].filter(Boolean).join(' · ')),
+                    h('p', { style: 'margin:4px 0 8px; line-height:1.6' }, cap.caption),
+                    h('details', { style: 'margin-bottom:8px', keep: `apples-given-${block.image_id}-${key}` }, h('summary', { class: 'hint' }, cap.sheet ? 'Tags and fact sheet' : 'Tags'),
+                        h('p', { class: 'hint' }, cap.tags || '(no tags)'), cap.sheet ? h('pre', { class: 'payload' }, cap.sheet) : null),
+                    d.arms.map((a) => (block.cells[`${shownHints}|${a.id}`] || []).filter((c) => c.seed === cap.seed).map((c) => appleCell(c, block, a)))))))));
+    }
+
     // The threshold lists: each image's tags grouped by the level they drop out at.
     const pct = (level) => `${Math.round(level * 100)}%`;
     function bands(tags, levels, now) {
@@ -720,6 +852,8 @@
         }),
         reset: () => { openTrial = null; shownHints = null; resultsSlot = null; },
         // From Recipe Box (Prompts): tick this recipe as an arm, keeping the ones already ticked to compare with.
+        // From Recipe Box (Prompts): use this critic prompt in Bad Apples (the caption check).
+        useCritic: (id) => { applePicked.recipe = id; what = 'apples'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
         useRecipe: (id) => { picked.arms.add(id); what = 'caption'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
     };
 })();

@@ -277,7 +277,7 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     assert record["system"] == "hybrid-b" and record["held"] == ["kandy"] and record["original"][0] == "kandy"
     check = record["check"]
     assert set(check["settled"]["remove"]) == {"mock wrong hat", "upper body", "green eyes"} and "watermark" not in record["original"]
-    assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.4
+    assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.2
     assert len(check["votes"]) == 3 and check["audit_reply"].startswith("Vote 1:") and "Asked 3 times" in check["settled"]["notes"][0]
     assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b2"
     request = str(check["request"])

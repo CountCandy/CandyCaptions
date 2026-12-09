@@ -65,7 +65,7 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 
 The first design (a form of fields, prefills, the autopilot, doubt scores and the old run) was removed in build
 piece 6, and its leftovers (word categories, store columns, settings, styles) in the sweep after piece 7. Each
-step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`, `checks.py`,
+step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`, `checks.py`, `apples.py`,
 `factory.py`, `sorting.py` and `sweettalk.py`. Taste Test's tag-check tests are `tagtests.py` and its threshold
 lists `thresholds.py`. The tagger is `tagger.py`, Flavor Profile is `style.py` and `similar.py`, and live progress
 is `events.py`. A store, settings file or word list saved by the first design still opens: its old parts are
@@ -90,6 +90,11 @@ JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze". The rules, f
   decides; they are not retries, so the no-second-round rule stands. Only changed settings are saved.
 - Switches in the `hybrid` settings: `gate` (only three votes at `keep_floor` or more skip the model), `rescue`
   (a tag the hint states, outside a negation, becomes a candidate; never kept by code), `gaze_menu`.
+
+Bad Apples (`apples.py`, Taste Test's "Caption check") runs after the captions exist and only flags: method A is
+`crosscheck.py` (the caption against its tags, in code), method B a critic model (`critic_model` in the app settings;
+the prompt is a recipe with step "critic", `prompts/critic.txt`) that sees the image, the hints and the caption, and
+A + B adds the tags to the critic's request. It reads JSON with "ok" and "issues". It is in Taste Test only.
 
 `tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The tests fake the taggers; the
 real ones cannot be downloaded or run in a cloud session.

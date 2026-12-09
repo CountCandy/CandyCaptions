@@ -37,7 +37,7 @@ def test_writing_prompt_is_the_decided_text():
 def test_model_settings_are_the_hand_tests_and_are_checked(settings):
     from candycaption.config import model_settings
 
-    assert model_settings({}) == {"temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+    assert model_settings({}) == {"temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
                                   "max_tokens": 1000, "max_tokens_thinking": 4096, "long_side": 1536}
     changed = recipes.check_model_settings({"temperature": "0.2", "repeat_penalty": ""}, model_settings({}))
     assert changed["temperature"] == 0.2 and changed["repeat_penalty"] is None and changed["top_k"] == 40
@@ -92,7 +92,7 @@ def test_a_copy_keeps_its_own_changes():
     with pytest.raises(recipes.RecipeError, match=r"\{tags\}"):
         recipes.save_recipe(copy["id"], {"tags_line": "Tags follow"})
     recipes.delete_recipe(copy["id"])
-    assert [r["id"] for r in recipes.load_recipes()] == ["prompt-c", "audit-b", "audit-b2", "style-2step", "character-2step", "concept-2step", "style", "character", "concept", "writing-v2", "old-baseline"]
+    assert [r["id"] for r in recipes.load_recipes()] == ["prompt-c", "audit-b", "audit-b2", "critic", "style-2step", "character-2step", "concept-2step", "style", "character", "concept", "writing-v2", "old-baseline"]
 
 
 def test_each_kind_has_a_default_and_a_copy_can_take_its_place(data_dir):
@@ -164,7 +164,7 @@ async def test_one_request_writes_the_caption(settings, dataset):
     assert seen and seen[-1].strip() == one["caption"]          # the words arrived as they were written
     assert two["caption"] != one["caption"] and two["shown"] == {"tags": 3, "hint": False, "facts": False, "two_step": False}
     body = one["request"]
-    assert body["seed"] == 1 and body["temperature"] == 0.4 and body["stream"] is True
+    assert body["seed"] == 1 and body["temperature"] == 0.2 and body["stream"] is True
     assert body["chat_template_kwargs"] == {"enable_thinking": True} and one["thought"] is True
     assert one["thinking"]                                         # the thinking is kept apart from the caption
     assert "repeat_penalty" not in body                            # left to the server, as in the hand tests
@@ -394,12 +394,12 @@ def test_recipe_and_test_routes(settings, dataset, mock_url):
         assert kept["temperature"] == 0.5 and kept["top_k"] == 40          # only the setting named changes
         assert app.get("/api/recipes").json()["model_settings"]["temperature"] == 0.5
         listed = app.get("/api/recipes").json()
-        assert [r["id"] for r in listed["recipes"]] == ["prompt-c", "audit-b", "audit-b2", "style-2step", "character-2step", "concept-2step", "style", "character", "concept", "writing-v2", "old-baseline"]
+        assert [r["id"] for r in listed["recipes"]] == ["prompt-c", "audit-b", "audit-b2", "critic", "style-2step", "character-2step", "concept-2step", "style", "character", "concept", "writing-v2", "old-baseline"]
         assert listed["recipes"][-1]["not_ready"] and listed["thinking_control"] == "chat_template_kwargs"
         assert listed["dataset_kind"] == "style" and listed["tag_recipe"] == "prompt-c"
         assert app.put("/api/recipes/writing-v2", json={"request": ""}).status_code == 422
         made = app.post("/api/recipes/writing-v2/duplicate", json={"name": "v3 try"}).json()
-        assert made["id"] == "v3-try" and len(made["recipes"]) == 12
+        assert made["id"] == "v3-try" and len(made["recipes"]) == 13
         assert app.post("/api/recipes/v3-try/default").status_code == 422          # any kind: no default to take
         app.put("/api/recipes/v3-try", json={"kind": "character"})
         assert app.post("/api/recipes/v3-try/default").json()["recipes"][-1]["default"]

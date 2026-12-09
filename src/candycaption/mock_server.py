@@ -173,6 +173,20 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
                 answer["objects_setting"] = {"remove": answer.pop("remove")}
             return 200, "```json\n" + json.dumps(answer) + "\n```", {}
 
+        if lower.startswith("you are a strict fact checker for image captions"):
+            # Bad Apples' critic. "mock_bad" in the caption is reported; "mock_loose" quotes words that are not there;
+            # "mock_prose" answers without JSON. A request that carries tags says so in a low issue.
+            caption = text.split("Caption to check:", 1)[-1].split("\n\n", 1)[0].strip()
+            if "mock_prose" in caption:
+                return 200, "The caption looks fine to me.", {}
+            issues = []
+            if "mock_bad" in caption:
+                issues.append({"category": "color", "severity": "high", "quote": "mock_bad", "problem": "The image shows two plain squares."})
+            if "mock_loose" in caption:
+                issues.append({"category": "hallucination", "severity": "high", "quote": "words that are nowhere", "problem": "Not in the image."})
+            if "Tags for this image" in text and "mock_tagged" in caption:
+                issues.append({"category": "gaze", "severity": "low", "quote": "mock_tagged", "problem": "The tags were given."})
+            return 200, json.dumps({"ok": not issues, "issues": issues}), {}
         if lower.rstrip().endswith("say ok."):
             return 200, "ok", {}
 
@@ -195,7 +209,7 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             return 200, "\n".join(lines), {}
 
         if ("write the caption for this image" in lower or "please describe this image in full detail" in lower
-                or "write the caption from this fact sheet" in lower):
+                or "write the caption from this fact sheet" in lower or "and write the final caption" in lower):
             # The new caption step: one paragraph, different for each seed, that shows what the request held.
             if "mock_loop" in lower:
                 return 200, "The same sentence comes around again. " * 60, {}
@@ -207,7 +221,7 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
             words = ["quiet", "bright", "plain", "busy"]
             sentence = f"A {words[int(body.get('seed') or 0) % len(words)]} drawing of two squares on a flat background."
             sentence += f" The request listed {count} tags." if count else " The request listed no tags."
-            if "write the caption from this fact sheet" in lower:
+            if "write the caption from this fact sheet" in lower or "and write the final caption" in lower:
                 # Step 2: the fact sheet, with the image again or (the recipe's choice) without it.
                 sheet = re.search(r"^SUBJECT: (.*)$", text, re.M)
                 sentence += f" Written from a fact sheet ({sheet.group(1).strip() if sheet else 'missing'})" \

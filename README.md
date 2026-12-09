@@ -221,6 +221,26 @@ in, and one request again when that box is emptied.
 The code checks also flag slips in form: a raw tag with an underscore, a rating code, a line break or a literal
 "\n", and a double space. The word "signature" is not flagged when the image's hint speaks of one.
 
+### Bad Apples: finding the captions with mistakes
+
+**Taste Test, "Caption check"** runs after the captions are written and flags the ones worth reading first. It
+checks the caption files in the folder, or the captions of one recipe in a caption test. Three methods, which
+can run side by side on the same captions:
+
+- **A: cross-checks.** Code compares each caption with its tags. High flags: gaze, framing, eye color and hair
+  color (the last three on single-character images only). Low flags: clothing color, two or more things all
+  three taggers saw that the caption never names, and a caption far shorter than the rest. A flag means the
+  caption and a tag disagree; either may be the mistake. No model is asked.
+- **B: critic.** A second model sees the image, your hints and the caption, no tags, and lists what the image
+  contradicts, as JSON: color, something that is not there, crop, gaze, text, a count. It never rewrites. Pick
+  it under **Caption critic** in Candy Shop; a model from another family than the captioner is the point. Its
+  prompt is the "Caption critic" recipe in Recipe Box.
+- **A + B.** The cross-checks, and the critic is also given the tags as leads.
+
+A caption is "flagged" on any high flag, "worth a glance" on low flags only, and "clean" otherwise. Nothing is
+changed anywhere, and the app does not judge whether a flag is right: export the test and compare the flagged
+captions with the ones your scoring model marked wrong.
+
 ### Clean Slate: starting a test over
 
 At the bottom of Pantry, "Clean Slate" deletes a folder's tags and captions in one go: the tag files, the
@@ -391,6 +411,8 @@ src/candycaption/
 ├── prompts/        the built-in prompt text
 ├── capstep.py      the caption step: one request with the image, its tags, the dataset hint and its hint
 ├── trials.py       Taste Test: tests run side by side, the one-change warning, and their export
+├── apples.py       Taste Test: Bad Apples, the caption check (cross-checks, a critic model, or both)
+├── crosscheck.py   Bad Apples' method A: a caption against its tags, in code
 ├── tagtests.py     Taste Test: tag-check tests, with your tag notes replayed in every arm
 ├── multitag.py     Label Maker, on trial: the hybrid systems (three taggers, the vote, the model's audit)
 ├── tagsystems.py   Taste Test: the tagging systems side by side

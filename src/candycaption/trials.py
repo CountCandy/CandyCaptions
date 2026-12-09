@@ -24,7 +24,7 @@ from .config import load_settings, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import SHEET_KEYS, RecipeError, get_recipe, ready, sheet_text, split_tags, two_step, user_text
-from . import checks, multitag, tagcheck, tagsystems, tagtests
+from . import apples, checks, multitag, tagcheck, tagsystems, tagtests
 from .store import natural_key
 
 logger = logging.getLogger(__name__)
@@ -92,6 +92,11 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
         try:
             return tagsystems.plan(project, body, load_settings())
         except tagsystems.TagSystemError as exc:
+            raise TrialError(str(exc)) from None
+    if body.get("kind") == "apples":
+        try:
+            return apples.plan(project, body, load_settings())
+        except apples.AppleError as exc:
             raise TrialError(str(exc)) from None
     if body.get("kind") == "tags":
         earlier = None
@@ -215,11 +220,13 @@ class TrialJob:
     def start(self, label: str, config: dict[str, Any]) -> int:
         if self.busy:
             raise TrialError("A test is already running.")
-        model = self.app.get("model") or ""
-        if not model:
+        model = self.app.get("model") or config.get("critic_model") or ""
+        if not model and not (config.get("kind") == "apples" and not config.get("critic_model")):
             raise TrialError("No model is chosen. Pick one in the Candy Shop tab first.")
         self.at_once = requests_at_once(self.app)
         # The Candy Shop's model settings as they are now: every arm of this test runs with this copy.
+        if config.get("kind") == "apples":
+            model = config.get("critic_model") or ""        # the model this test asks, if it asks one at all
         config = {**config, "model": model, "backend": self.app.get("backend"), "at_once": self.at_once,
                   "model_settings": model_settings(self.app),
                   "thinking_control": effective_caps(self.app).get("thinking_control"),
@@ -261,7 +268,7 @@ class TrialJob:
         finished: dict[int, dict[str, Any]] = {}
         client = self.client_factory(self.app)
         trouble: list[BaseException] = []        # what stopped the test early, if anything did
-        noun = {"tags": "tag checks", "tagging": "tag lists"}.get(config.get("kind"), "captions")
+        noun = {"tags": "tag checks", "tagging": "tag lists", "apples": "caption checks"}.get(config.get("kind"), "captions")
         vocab: dict[str, set[str]] = {}
 
         # The picture sent with each request is made once and shared by the requests that use it (the seeds
@@ -304,8 +311,23 @@ class TrialJob:
                     self.publish({"type": "trial_text", **self._card(card)})
 
             try:
-                url = await picture(image, long_side)
+                if config.get("kind") == "apples" and arm["method"] == "code":
+                    url = ""                    # the cross-checks ask no model, so no picture is made for them
+                    uses[(image_id, long_side)] -= 1
+                    if uses[(image_id, long_side)] <= 0:
+                        pictures.pop((image_id, long_side), None)
+                else:
+                    url = await picture(image, long_side)
                 http_url = f"{self.image_base_url}/api/image/{image_id}?size=prepared" if self.image_base_url else None
+                if config.get("kind") == "apples":
+                    result = await apples.run_one(client, config, arm, image, url, http_url, with_hints, seed, settings, live)
+                    self.done += 1
+                    if result is not None:
+                        finished[order] = result
+                        self.failed += 1 if result["error"] else 0
+                        store.update_trial(self.trial_id, results=keep())
+                    self._tell()
+                    return
                 if config.get("kind") in ("tags", "tagging"):
                     if config["kind"] == "tagging":
                         result = await tagsystems.run_one(client, config["model"], config, arm, project, image, url, http_url,
@@ -365,7 +387,7 @@ class TrialJob:
                     break
             if trouble:
                 raise trouble[0]
-            if self._stop and len(finished) < self.total:
+            if self._stop and self.done < self.total:
                 self.state, self.message = "stopped", f"Stopped. {len(finished)} of {self.total} {noun} were done and kept."
             else:
                 self.state, self.message = "done", f"Test done: {len(finished)} {noun}" + (f", {self.failed} need a look." if self.failed else ".")
@@ -414,6 +436,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
     code checks' flags (`banned` is the dataset's leave-out words). The flags are worked out when the test is
     read, so a test saved before the checks existed gets them too."""
     config = trial["config"]
+    if config.get("kind") == "apples":
+        return apples.detail(trial)
     if config.get("kind") == "tagging":
         return tagsystems.detail(trial)
     if config.get("kind") == "tags":
@@ -470,6 +494,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
 def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, Any]:
     """Everything about a test, for a model or a script to read, with the code checks' flags."""
     config = trial["config"]
+    if config.get("kind") == "apples":
+        return apples.export_json(trial)
     if config.get("kind") == "tagging":
         return tagsystems.export_json(trial)
     if config.get("kind") == "tags":
@@ -509,6 +535,8 @@ def settings_line(settings: dict[str, Any]) -> str:
 def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> str:
     """The same test as one page a person or a model can read top to bottom."""
     config = trial["config"]
+    if config.get("kind") == "apples":
+        return apples.export_markdown(trial, settings_line)
     if config.get("kind") == "tagging":
         return tagsystems.export_markdown(trial, settings_line)
     if config.get("kind") == "tags":

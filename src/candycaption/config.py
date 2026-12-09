@@ -46,8 +46,9 @@ def save_json(name: str, value: Any) -> None:
 # The model settings every step of the new design uses: Taste Test (Test bench), the tag check and tag notes.
 # Set in Candy Shop (Connect); recipes hold only the prompts and thinking. Temperature 0.4, Top K 40, Top P 0.95
 # and Min P 0.05 are what every hand test used. No repeat penalty is set, so the server's own value applies.
+# Temperature 0.2 since 9 December: at 0.4, two seeds of one caption disagreed on colors, gaze and small props.
 MODEL_DEFAULTS: dict[str, Any] = {
-    "temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+    "temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
     "max_tokens": 1000,            # the longest answer, in tokens; about 700 words
     "max_tokens_thinking": 4096,   # extra room for thinking, on top of the answer
     "long_side": 1536,             # the picture is scaled so its longer side is this many pixels
@@ -60,6 +61,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "model": "",
     # The Taste Tester: a second model for the Flavor Profile style check's yes-or-no questions. Empty: the model above.
     "verifier_model": "",
+    # The Caption critic: the model Bad Apples (the caption check in Taste Test) asks. Empty: the model above, which
+    # shares the caption model's blind spots; a model from another family is the point.
+    "critic_model": "",
     # What the connected server was seen to support. Filled by Test connection.
     "caps": {},
     "request_timeout": 300,
@@ -111,11 +115,16 @@ def load_settings() -> dict[str, Any]:
             settings[key].update(value)
         else:
             settings[key] = value
-    if saved and not saved.get("defaults_moved"):
+    moved = saved.get("defaults_moved")
+    moved = 1 if moved is True else int(moved or 0)
+    if saved and moved < 1:
         for key, (old, new) in MOVED_DEFAULTS.items():
             if key in saved and saved[key] == old:
                 settings[key] = new
-    settings["defaults_moved"] = True
+    # 9 December: the temperature went from 0.4 to 0.2. A saved 0.4 is moved once; any other value is the owner's.
+    if saved and moved < 2 and (saved.get("model_settings") or {}).get("temperature") == 0.4:
+        settings["model_settings"]["temperature"] = 0.2
+    settings["defaults_moved"] = 2
     return settings
 
 
