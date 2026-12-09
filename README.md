@@ -1,10 +1,16 @@
 # CandyCaption 🍬
 
 CandyCaption is a local web app that prepares a LoRA dataset's tags and captions through any
-OpenAI-compatible model server: the tagger, a model check of every tag list that you review, then one caption
-per image from its reviewed tags and your hints, with code checks that point at the captions worth a look. It is built first for
-MOSS-Image LoRAs (style, character and concept) trained with BluFlow-Trainer. Images only ever go to the
-model server you connect, normally on the same PC.
+OpenAI-compatible model server. Three taggers and a model audit make each tag list, which you review. A vision
+model then writes one caption per image from the image, a fact sheet it filled in first, the reviewed tags and
+your hints. Last, a caption check (code, plus a second model from another family) points at the captions with a
+factual mistake, so you read those and not all of them. It is built first for MOSS-Image LoRAs (style, character
+and concept) trained with BluFlow-Trainer. Images only ever go to the model server you connect, normally on the
+same PC.
+
+**The stack it was tuned with** (18 benchmark images, scored by another model): Hybrid B tagging with the prompt
+"Audit B, strict on hidden things"; the "Style, two-step" caption recipe on Gemma 4 31B; and the caption check's
+method A + B with a Qwen 27B vision model as the critic.
 
 For every image it writes `<image>_nl.txt` next to the image and its tag file `<image>.txt`, which is the
 layout BluFlow reads. Remember `caption_mode = "mixed"` in BluFlow's `[dataset.caption]`, or it trains on
@@ -43,6 +49,7 @@ parallel requests. On a smaller card, use one model for both jobs or pick a smal
 | --- | --- | --- |
 | Captioner | Gemma 4 31B, the family MOSS-Image's own captions came from | `google/gemma-4-31b` |
 | Taste Tester (optional) | Qwen3.5-27B, a different family so it does not share Gemma's blind spots | `qwen/qwen3.5-27b` |
+| Caption critic (optional) | The same second model does well here: it checks Gemma's captions against the image | `qwen/qwen3.5-27b` |
 
 The Taste Tester only answers Flavor Profile's style questions. Check on the model's LM Studio page that it accepts images; each question sends it one.
 
@@ -84,13 +91,13 @@ what your server supports.
 
 | Tab | Plain name | What you do there |
 | --- | --- | --- |
-| Candy Shop | 1 · Connect | Pick the backend and the Captioner (and, for Flavor Profile, a Taste Tester), then Test connection. Set **Requests at once** and the **Model settings** (temperature and the rest) every step uses. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
+| Candy Shop | 1 · Connect | Pick the backend and the Captioner (and, for Flavor Profile, a Taste Tester; for the caption check, a **Caption critic**), then Test connection. Set **Requests at once** and the **Model settings** (temperature and the rest) every step uses. Also the token counter (Wrapper Size) and the finish sound (Gumdrop Bell). |
 | Pantry | 2 · Images | Open a folder. Health checks (Freshness Check) run at once. Write the **dataset hint** (what is true of every image; it is also in Label Maker and Candy Factory), and a hint for any image the model is likely to misread. |
 | Flavor Profile | 3 · Style check | For style datasets: the images that do not fit the rest of the set, and pairs of images or captions that are too alike. |
-| Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. |
+| Label Maker | 4 · Tags | Tag the images, let the model check each list, review every image's tags and write tag notes where it went wrong, then save the reviewed tags to the tag files. Also the Leave-Out Jars and the dataset's tag lists. The "add a tag by hand" box offers Danbooru tags as you type and is spell checked. |
 | Taste Test | 5 · Test bench | Four kinds of test, each exported for scoring. **Tagging systems:** arms of a system plus its prompt (Hybrid B, Classic; the same system twice compares two prompts) on the same images, with the tags only one system kept marked, what each removed, added and left out, and the seconds. **Captions:** caption recipes side by side on the same images, tags and seeds. **Tag check:** tag-check prompts with their thinking side by side, your tag notes replayed in every arm (the thinking test is both on against both off). **Tagger thresholds:** each image's tags at 35 to 75% (characters 50 to 80%), from one tagger run. Arms that differ in more than one thing are named. Pin images to the Sampler Box to test on a few. The code checks mark sentences with banned words (the Leave-Out Jars), hedges ("appears to", "seems") or a body part's own left or right; they only flag, and quoted text is skipped. |
-| Candy Factory | 6 · Run | The whole folder, step after step: where the hints, tags, tag check and your review stand; the tag check started from here; then the captions, one request per image with the reviewed tags and hint, with pause, resume and cancel. Captions are kept in the app and flagged by the code checks until **Save to the files** writes them to `_nl.txt`, with the reviewed tags to the tag files and the old files in history. **Export** gives every image step by step. |
-| Sorting Table | 7 · Review | Optional. Every caption as a plain paragraph, the ones worth a look first: flagged by the code checks, failed, cut off, out of date, then no hint. Edit a caption (straight into its `_nl.txt`, the old text in history), mark it as looked at, add a hint, write it again in Candy Factory, or use **Sweet Talk** (the review chat): say what is wrong, and the model answers with the caption changed only there, the changed sentences marked. Nothing is saved until you click "Use this caption". |
+| Candy Factory | 6 · Run | The whole folder, step after step: where the hints, tags, tag check and your review stand; then the captions (step 5), with pause, resume and cancel; the code checks (step 6); **Bad Apples**, the caption check (step 7), which flags the captions with a factual mistake; and **Save to the files** (step 8). Captions are kept in the app until you save them. |
+| Sorting Table | 7 · Review | Optional. Every caption as a plain paragraph, the ones worth a look first: bad apples (the caption check's high flags), then flagged by the code checks, failed, cut off, out of date, then no hint. The words the critic quoted are marked in the caption; click a quote to open the editor with those words selected. Edit a caption (straight into its `_nl.txt`, the old text in history), mark it as looked at, add a hint, write it again, or use **Sweet Talk** (the review chat), which is told what the caption check found. |
 | Recipe Box | 8 · Prompts | The recipes: one per version of the prompts, with thinking, grouped as the tag check (used in Label Maker), Style, Character, Concept and any kind. Each group has a default. Every recipe can be edited and reset. "Test in Taste Test" ticks a caption recipe there; "Use in Label Maker" picks a tag check. The Leave-Out Jars, each with the tags and caption words it keeps out, and the word lists are at the bottom. |
 
 Lists are in file-name order everywhere, with numbers read as numbers, so `ta (2)` comes before `ta (16)`.
@@ -158,8 +165,9 @@ How it sorts and audits (changed over three rounds of tests, 8 December):
   picks, and its pick replaces the others.
 - Gaze tags such as "looking at viewer" go to the model unless all three taggers vote for them.
 - The model is told to be strict with tags only one tagger gave: they are removed unless it can confirm them.
-- The audit has its own temperature and thinking room, set in the hybrid card. Captions and the Classic tag
-  check keep Candy Shop's settings.
+- The audit has its own temperature and thinking room, set in the hybrid card (0.3 and 8192 tokens to start
+  with: at 4096, dense images used all the room thinking and lost votes; Label Maker now says when a vote is
+  lost). Captions and the Classic tag check keep Candy Shop's settings (temperature 0.3, thinking room 8192).
 
 Added after round 3 (each can be switched off in the hybrid card, to test with and without it):
 
@@ -172,6 +180,13 @@ Added after round 3 (each can be switched off in the hybrid card, to test with a
 - A tag your hint mentions is always sent to the model, with the hint. Code never keeps or drops it by itself,
   because "not wings" mentions wings.
 - The audit prompt is a recipe. Pick it per system in Label Maker, edit or duplicate it in Recipe Box.
+
+- **Parent and child tags.** After the audit, code drops a general tag that a kept, more specific tag covers:
+  "apron" under "maid apron", "grey vest" and "sweater vest" under "grey sweater vest". A tag that says what is
+  done with a thing ("holding wand") never drops the thing. Pairs with different words, such as
+  "sweater vest -> sweater" or "fox ears -> animal ears", come from a list you can edit in the hybrid card.
+  Each dropped tag is shown with the removed ones and one click puts it back.
+- Artists and ratings are not kept. The "Ratings" Leave-Out Jar also keeps rating tags out for Classic.
 
 Your hints and the dataset hint are sent as true, the trigger word is never sent, and the "never write" lists
 apply. The result lands in the same review as Classic: click tags, write tag
@@ -192,6 +207,69 @@ access token (Settings, Access Tokens, type Read), and paste it into Candy Shop,
 token". Its weights are GPL-3.0; the app downloads them and does not include them. PixAI's tagger runs its own
 loading code from its Hugging Face page, which is how its makers publish it.
 
+### Two-step captions
+
+Since 9 December the default caption recipes ("Style, two-step" and the same for Character and Concept) send
+two requests for each image, each as a batch over the whole folder:
+
+1. **The fact sheet.** The model sees the image, the dataset hint and the image's hint, and no tags. It fills
+   in nine labeled lines: color mode, style and medium, framing and crop, subject, clothing, pose and hands,
+   background and props, text, and drawn effects.
+2. **The caption.** The model gets the image again, first, then the fact sheet, the reviewed tags and the
+   hints, and writes the caption. Your hints always win. Where the fact sheet and the tags disagree, or a tag
+   names something the fact sheet missed, the model looks at the image to settle it. (A recipe can switch the
+   image off in step 2, with "Step 2 sees the image too" in Recipe Box, to compare the two ways.)
+
+The fact sheet is kept for each image and shown under its caption in Candy Factory. It is made again only when
+the image, its hint, the dataset hint or the fact sheet prompt changes; a changed tag or caption prompt reuses
+it. The one-request recipes ("Style", "Character", "Concept", "Writing prompt v2") are still in Recipe Box, and
+Taste Test can run both kinds side by side. Any recipe becomes two-step when its "Fact sheet prompt" is filled
+in, and one request again when that box is emptied.
+
+The code checks also flag slips in form: a raw tag with an underscore, a rating code, a line break or a literal
+"\n", and a double space. The word "signature" is not flagged when the image's hint speaks of one.
+
+### Bad Apples: finding the captions with mistakes
+
+**Candy Factory, step 7** runs after the captions are written and flags the ones worth reading first. Three
+methods; A + B is the default, and in the owner's tests it flagged only captions with real mistakes:
+
+- **A: cross-checks.** Code compares each caption with its tags. High flags: gaze, framing, eye color and hair
+  color (the last three on single-character images only). Low flags: clothing color, two or more things all
+  three taggers saw that the caption never names, and a caption far shorter than the rest. A flag means the
+  caption and a tag disagree; either may be the mistake. No model is asked.
+- **B: critic.** A second model sees the image, your hints and the caption, no tags, and lists what the image
+  contradicts, as JSON: color, something that is not there, crop, gaze, text, a count. It never rewrites. Pick
+  it under **Caption critic** in Candy Shop; a model from another family than the captioner is the point, since
+  a model tends to agree with its own misreadings. Its prompt is the "Caption critic" recipe in Recipe Box. It
+  always runs at temperature 0.2.
+- **A + B.** The cross-checks, and the critic is also given the tags as leads.
+
+A caption is "flagged" on any high flag, "worth a glance" on low flags only, and "clean" otherwise. Nothing is
+changed anywhere. What the check found is shown under each caption in Candy Factory and the Sorting Table, where
+flagged captions come first and the critic's quoted words are marked; **Sweet Talk** is told about it too, so
+"fix what the check found" is enough. A check belongs to the exact caption it read: edit the caption and the
+check is out of date until you run it again.
+
+To compare the methods or two critic prompts on the same captions, use **Taste Test, "Caption check"**. It reads
+the caption files or one recipe of a caption test, runs any of the three methods side by side, and exports the
+result for scoring. The app does not judge whether a flag is right.
+
+### Tags as you type
+
+In Label Maker, the "add a tag by hand" box offers Danbooru tags as you type, most used first, with each tag's
+kind (character, series, artist) and how many posts use it. Up and Down pick one, Enter takes it. The list is
+`src/candycaption/data/danbooru_tags.csv` (about 140,000 tags: name, category, post count), from the
+[a1111-sd-webui-tagcomplete](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete) project (MIT license).
+To update it, replace that file with a newer list in the same three columns.
+
+### Clean Slate: starting a test over
+
+At the bottom of Pantry, "Clean Slate" deletes a folder's tags and captions in one go: the tag files, the
+caption files, and what the app remembers about them (tag reviews, captions, and, if you tick them, fact sheets
+and the three taggers' readings). **Hints are never deleted**, and neither are settings, jars, recipes or old
+tests. Each deleted file is first copied to the app's backup folder, `data/backups/<dataset>/cleared <date>`.
+
 ### Hints and the dataset hint
 
 A vision model misreads some images every time: a small figure, an odd pose, an object it does not know.
@@ -200,6 +278,20 @@ and plays an ocarina." It is given to the model as true with that image's tag ch
 biggest single gain in every test. The **dataset hint** is a hint for every image: what is true of all of them,
 such as who the character is. It is in Pantry, Label Maker (Tags) and Candy Factory (Run), one setting shown in
 three places. It helps most for a character or concept dataset. Changing a hint or the dataset hint marks that image's tag check and caption out of date; nothing is redone by itself.
+
+**What makes a good hint.** One to three short phrases. Skip what the model sees anyway (hair color, plain
+clothing, a standard pose) and spend the words on what vision models reliably get wrong:
+
+| Worth saying | Such as |
+| --- | --- |
+| Angle and crop | `from above`, `strong low angle`, `from behind`, `cropped at mid-thigh`, `toes slightly cropped` |
+| Gaze, when it is not obvious | `looking at viewer`, or `looking at the monitor (not at viewer)` |
+| Color traps and lighting | `cream sweater tinted warm by firelight`, `red speech bubbles with white text`, `strictly black and white` |
+| Unusual anatomy and shapes | `four arms (upper clasped, lower folded)`, `folded mermaid tail (not wings or pants)` |
+| Who is who | `left girl (blonde, recurve bow) looks at the right girl (white hair, kyudo outfit)` |
+| A quick "not" | `black bow hairband (not rabbit ears)`, `arms empty behind her back (not holding paper)` |
+
+The same list is under every hint box, behind "What makes a good hint?".
 
 ## Update
 
@@ -262,15 +354,18 @@ doubt, miss a tag or break its four lines; `mock_error` makes the caption step f
 Every model request holds one image. The one exception in the whole app is **How does it differ?** in the
 Flavor Profile tab, which shows the model four images at once so it can compare them.
 
-1. **The caption step** (Candy Factory, step 5) is one request: the image (turned upright, transparency
-   filled, scaled to the "image long side"), the caption recipe's system prompt, and a message with the
-   image's reviewed tags (never the trigger word), the dataset hint and the image's hint. The model
-   returns only the caption, and the app keeps it exactly as written.
-2. **The code checks** flag sentences with banned words (the ticked Leave-Out Jars), hedges such as "appears
-   to" or "seems", or a body part's own left or right. Text in quotation marks is skipped. They never change a
-   caption.
-3. **You save** the captions into `picture_nl.txt` (step 7), with the old files kept in history.
-4. **Optional review** in the Sorting Table: the captions worth a look come first. Edit by hand, or use Sweet
+1. **The caption step** (Candy Factory, step 5). With a two-step recipe, the default: first the model gets
+   the image (turned upright, transparency filled, scaled to the "image long side") and your hints, no tags,
+   and fills in a fact sheet. Then it gets the image again with the fact sheet, the reviewed tags (never the
+   trigger word), the dataset hint and the image's hint, checks them against the image, and writes the caption.
+   A one-request recipe does it in a single request. Either way the model returns only the caption, and the app
+   keeps it exactly as written.
+2. **The code checks** (step 6) flag sentences with banned words (the ticked Leave-Out Jars), hedges such as
+   "appears to" or "seems", a body part's own left or right, or a slip in form. Text in quotation marks is
+   skipped. They never change a caption.
+3. **The caption check** (step 7, Bad Apples) flags the captions with a factual mistake: see above.
+4. **You save** the captions into `picture_nl.txt` (step 8), with the old files kept in history.
+5. **Optional review** in the Sorting Table: the captions worth a look come first. Edit by hand, or use Sweet
    Talk.
 
 A caption recipe is chosen per dataset: each kind (Style, Character, Concept) has a default in Recipe Box, and
@@ -355,6 +450,9 @@ src/candycaption/
 ├── prompts/        the built-in prompt text
 ├── capstep.py      the caption step: one request with the image, its tags, the dataset hint and its hint
 ├── trials.py       Taste Test: tests run side by side, the one-change warning, and their export
+├── apples.py       Bad Apples, the caption check: Candy Factory's step 7 and Taste Test's comparison
+├── tagbook.py      The Danbooru tag list behind "add a tag by hand"
+├── crosscheck.py   Bad Apples' method A: a caption against its tags, in code
 ├── tagtests.py     Taste Test: tag-check tests, with your tag notes replayed in every arm
 ├── multitag.py     Label Maker, on trial: the hybrid systems (three taggers, the vote, the model's audit)
 ├── tagsystems.py   Taste Test: the tagging systems side by side
@@ -404,4 +502,4 @@ A style-embedding model (CSD) as a third opinion for subtle differences.
 
 ## License
 
-MIT.
+MIT. The Danbooru tag list in `src/candycaption/data/` comes from a1111-sd-webui-tagcomplete (MIT, Dominik Reh).

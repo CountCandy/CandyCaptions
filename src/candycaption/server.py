@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import natural_key
-from . import factory, multitag, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
+from . import apples, factory, multitag, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,7 @@ class State:
     trial_job: "trials.TrialJob | None" = None
     tag_work: "tagcheck.TagWorkJob | None" = None
     factory: "factory.CaptionRun | None" = None
+    check: "apples.CheckRun | None" = None
 
 
 state = State()
@@ -94,6 +95,8 @@ def something_running() -> str | None:
         return "The captions are being written in the Candy Factory (Run) tab."
     if state.trial_job and state.trial_job.busy:
         return "A taste test is running."
+    if state.check and state.check.busy:
+        return "The captions are being checked in the Candy Factory (Run) tab."
     if state.style_job and state.style_job.busy:
         return "The style check is running in the Flavor Profile tab."
     if state.tag_job and state.tag_job.busy:
@@ -338,6 +341,7 @@ async def open_dataset(body: dict = Body(...)):
     state.tag_work = None
     state.hybrid_job = None
     state.factory = None
+    state.check = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
     save_settings(settings)
@@ -364,6 +368,19 @@ async def put_dataset_settings(body: dict = Body(...)):
     if rescan:
         await asyncio.to_thread(proj.scan)
     return {"settings": settings}
+
+
+@app.post("/api/dataset/clear")
+async def clear_dataset(body: dict = Body(...)):
+    """Delete tags, captions, fact sheets or tagger readings across the open folder, to start over. Never a hint.
+    With "dry", only count what would go."""
+    proj = project()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish, or stop it, before deleting.")
+    parts = body.get("parts")
+    if not isinstance(parts, list) or not [part for part in parts if part in proj.CLEAR_PARTS]:
+        raise fail(422, "Tick what to delete: tags, captions, fact sheets or the taggers' readings.")
+    return await asyncio.to_thread(proj.clear, parts, bool(body.get("dry")))
 
 
 @app.post("/api/dataset/fix")
@@ -681,11 +698,16 @@ def trials_payload() -> dict[str, Any]:
         images.append({"id": image["id"], "rel": image["rel"], "pinned": image["id"] in pinned,
                        "note": image.get("note") or "", "tags": len(recipes.split_tags(proj.read_tags(image))),
                        "reviewed": bool((image.get("tagcheck") or {}).get("check")), "scored": multitag.recorded(image), "saved_review": tagsystems.saved_review(proj, image),
-                       "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip())})
+                       "tag_notes": bool(((image.get("tagcheck") or {}).get("notes") or "").strip()),
+                       "captioned": bool(proj.read_caption(image).strip())})
     images.sort(key=lambda image: natural_key(image["rel"]))
+    caption_tests: list[dict[str, Any]] = []
     listed = []
     for trial in proj.store.trials():
         config = trial["config"]
+        if (config.get("kind") or "caption") == "caption":
+            # What Bad Apples (the caption check) can read from this test: its recipes.
+            caption_tests.append({"id": trial["id"], "label": trial["label"], "arms": [{"id": a["id"], "name": a["name"]} for a in config["arms"]]})
         listed.append({"id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
                        "count": trial["count"], "model": config.get("model"), "hints": config["hints"],
                        "seeds": config["seeds"], "arms": short_arms(config),
@@ -693,7 +715,7 @@ def trials_payload() -> dict[str, Any]:
                        "notes": len(config.get("notes") or {})})
     job = state.trial_job
     return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"},
-            "hybrid_installed": multitag.status()["installed"]}
+            "hybrid_installed": multitag.status()["installed"], "caption_tests": caption_tests}
 
 
 @app.get("/api/trials")
@@ -775,10 +797,14 @@ def factory_payload() -> dict[str, Any]:
         "kind": kind, "kinds": {k: v for k, v in recipes.KINDS.items() if k},
         "recipe": recipe["id"], "recipe_not_ready": recipes.ready(recipe),
         "recipes": [{"id": r["id"], "name": r["name"], "kind": r["kind"], "default": r["default"] and r["kind"] == kind,
-                     "not_ready": recipes.ready(r), "thinking": bool(r["thinking"].get("caption"))}
+                     "not_ready": recipes.ready(r), "thinking": bool(r["thinking"].get("caption")), "two_step": recipes.two_step(r)}
                     for r in recipes.load_recipes() if r["step"] == "caption"],
         "images": rows,
         "job": state.factory.status() if state.factory else {"state": "idle"},
+        "check_job": state.check.status() if state.check else {"state": "idle"},
+        "critic": {"model": settings.get("critic_model") or "", "method": settings.get("critic_method") or "both",
+                   "thinking": settings.get("critic_thinking", True) is not False,
+                   "methods": [{"id": key, "name": name, "about": about} for key, (name, about) in apples.METHODS.items()]},
         "tag_job": state.tag_work.status() if state.tag_work else {"state": "idle"},
         "tagger_job": state.tag_job.status() if state.tag_job else {"state": "idle"},
         "model": settings.get("model") or "", "at_once": requests_at_once(settings),
@@ -799,6 +825,11 @@ def factory_payload() -> dict[str, Any]:
             "to_write": sum(1 for r in rows if not r["caption"] or r["error"] or r["stale"]),
             "flagged": sum(1 for r in written if r["flags"]),
             "in_files": sum(1 for r in written if r["file"] == "same"),
+            "apples_checked": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and not r["critique"]["error"]),
+            "apples_to_check": sum(1 for r in rows if (r["caption"] or r["file"] != "none") and (not r["critique"] or r["critique"]["stale"] or r["critique"]["error"])),
+            "apples_flagged": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and r["critique"]["verdict"] == "flagged"),
+            "apples_glance": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and r["critique"]["verdict"] == "glance"),
+            "apples_failed": sum(1 for r in rows if r["critique"] and not r["critique"]["stale"] and r["critique"]["error"]),
         },
         "save": factory.save_plan(proj), "lists_locked": bool(ds.get("tags_locked")),
     }
@@ -813,6 +844,7 @@ async def factory_get():
 async def factory_status():
     """Only the progress of the caption run, and of the tag check it can start."""
     return {"job": state.factory.status() if state.factory else {"state": "idle"},
+            "check_job": state.check.status() if state.check else {"state": "idle"},
             "tag_job": state.tag_work.status() if state.tag_work else {"state": "idle"}}
 
 
@@ -843,9 +875,46 @@ async def factory_start(body: dict = Body(default={})):
     ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
     images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
-    job.start(images, factory.caption_recipe(proj.store.settings()))
+    # A run of chosen images ("Write it again") makes their fact sheets again too; so does "Every image" when asked.
+    job.start(images, factory.caption_recipe(proj.store.settings()), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
     state.factory = job
     return await asyncio.to_thread(factory_payload)
+
+
+@app.exception_handler(apples.AppleError)
+async def apple_error(_: Request, exc: apples.AppleError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.post("/api/factory/check")
+async def factory_check(body: dict = Body(default={})):
+    """Bad Apples over the captions: scope "new" (never checked, failed, or the caption changed since) or "all"."""
+    proj, settings = project(), load_settings()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    images = await asyncio.to_thread(apples.to_check, proj, "all" if body.get("scope") == "all" else "new", ids)
+    job = apples.CheckRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    job.start(images, str(settings.get("critic_method") or "both"))
+    state.check = job
+    return await asyncio.to_thread(factory_payload)
+
+
+@app.post("/api/factory/check/stop")
+async def factory_check_stop():
+    if not state.check or not state.check.busy:
+        raise fail(409, "No captions are being checked right now.")
+    state.check.stop()
+    return {"check_job": state.check.status()}
+
+
+@app.get("/api/factory/{image_id}/check")
+async def factory_check_detail(image_id: int):
+    """One image's caption check as it ran: what the critic was sent, its reply and its thinking."""
+    record = image_or_404(image_id).get("critique") or {}
+    if not record.get("at"):
+        raise fail(404, "This image's caption has not been checked yet.")
+    return {k: record.get(k) for k in ("at", "caption", "method", "model", "prompt", "verdict", "flags", "error", "seconds", "reply", "reasoning", "message")}
 
 
 @app.post("/api/factory/save")
@@ -887,11 +956,19 @@ async def factory_control(action: str):
 @app.get("/api/factory/{image_id}/request")
 async def factory_request(image_id: int):
     """One image's caption request exactly as it was sent, with the model's thinking."""
-    record = image_or_404(image_id).get("captionrun") or {}
+    image = image_or_404(image_id)
+    record = image.get("captionrun") or {}
     if not record.get("at"):
         raise fail(404, "This image has no caption from the run yet.")
-    return {k: record.get(k) for k in ("request", "message", "thinking", "thought", "thinking_asked", "recipe", "tags",
-                                       "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
+    out = {k: record.get(k) for k in ("request", "message", "thinking", "thought", "thinking_asked", "recipe", "tags",
+                                      "tags_from", "hint", "model", "settings", "seconds", "error", "partial")}
+    sheet = image.get("factsheet") or {}
+    if recipes.two_step(record.get("recipe") or {}) and sheet.get("at"):
+        # Step 1, as it was sent: the image and the hints, no tags. `current` is false when the fact sheet has been
+        # made again since this caption was written.
+        out["sheet"] = {k: sheet.get(k) for k in ("text", "request", "message", "thinking", "thought", "thinking_asked", "seconds",
+                                                  "error", "model", "at")} | {"current": (record.get("sheet") or {}).get("at") == sheet.get("at")}
+    return out
 
 
 # -- Sorting Table (Review): the captions, the ones worth a look first -------------------------
@@ -1146,7 +1223,8 @@ async def tags_hybrid_settings(body: dict = Body(...)):
     try:
         checked = {} if body.get("reset") else multitag.check_config(body, multitag.config(settings))
         # Only what differs from the starting values is saved, so a later change to those reaches you.
-        start = {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS, **multitag.FLAGS, "keep_meta": multitag.KEEP_META_DEFAULT}
+        start = {**multitag.DEFAULTS, **multitag.AUDIT_DEFAULTS, **multitag.FLAGS, "keep_meta": multitag.KEEP_META_DEFAULT,
+                 "collapse_list": multitag.COLLAPSE_LIST}
         settings["hybrid"] = {key: value for key, value in checked.items() if value != start.get(key)}
         if settings["hybrid"]:
             settings["hybrid"]["_v"] = 2
@@ -1180,6 +1258,16 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
     project().store.update_image(image_id, tagcheck=record)
     return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
                          tagcheck.held_tags(project()), tagcheck.known_facts(project()))
+
+
+@app.get("/api/tags/suggest")
+async def tags_suggest(q: str = "", id: int = 0):
+    """Danbooru tags for what has been typed so far, for the "add a tag by hand" box. Tags the image's reviewed
+    list already has are left out."""
+    have: set[str] = set()
+    if id and state.project and (image := state.project.store.image(id)):
+        have = {t.lower() for t in ((image.get("tagcheck") or {}).get("check") or {}).get("keep", []) if isinstance(t, str)}
+    return {"tags": await asyncio.to_thread(tagbook.suggest, q, 10, have)}
 
 
 @app.post("/api/tags/save")

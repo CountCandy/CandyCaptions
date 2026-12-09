@@ -141,7 +141,7 @@ def test_the_dataset_lists_decide_what_leads_and_what_is_left_out():
     assert arrange(tags, first, never) == ["kandrevel", "best quality", "1girl", "straw hat", "hairband"]
     assert arrange(["hat"], ["hat"], ["hat"]) == ["hat"]                    # a first tag wins over a never pattern
     assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False})[0] == []
-    off = {"marks": False, "labels": False, "praise": False}
+    off = {"marks": False, "ratings": False, "labels": False, "praise": False}
     assert tag_rules({"trigger": "kandrevel", "tags_trigger_first": False, "leave_out": off}) == ([], [])
     assert arrange(tags, [], []) == tags
 

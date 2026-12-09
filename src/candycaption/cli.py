@@ -40,7 +40,7 @@ def _connection(args: argparse.Namespace) -> dict[str, Any]:
 
 async def _caption(args: argparse.Namespace) -> int:
     """Candy Factory (Run), step 5: write the captions with the reviewed tags and hints, then, with --save,
-    step 7: write them into the _nl.txt files. The tag check and its review are done in the web GUI first."""
+    step 8: write them into the _nl.txt files. The tag check and its review are done in the web GUI first."""
     from . import factory, recipes
     from .wordlists import leave_out_phrases, load_wordlists
 

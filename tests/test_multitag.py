@@ -93,12 +93,14 @@ def test_version_a_keeps_what_is_agreed_and_audits_the_rest():
     assert pool["conflicts"] == {"eye color": ["blue eyes", "green eyes"]}       # version A asks the model to pick too
     assert got["upper body"] == "framing"                                        # waits for the framing menu
     # The never list takes a tag out before the vote, and says so.
-    assert "watermark" not in got and pool["filtered"][0]["tag"] == "watermark" and pool["filtered"][0]["votes"]["pixai"] == 0.9
+    assert "watermark" not in got and pool["filtered"][-1]["tag"] == "watermark" and pool["filtered"][-1]["votes"]["pixai"] == 0.9
     assert got["senko (sewayaki kitsune no senko-san)"] == "meta" and pool["route"]["senko (sewayaki kitsune no senko-san)"] == "name sure"
-    assert got["artist name"] == "meta" and got["sensitive"] == "meta" and "general" not in got      # only the surest rating
-    # Metadata the owner unticks is left out, and listed as taken out by that rule.
-    off = multitag.sort_pool(RED, "hybrid-b", {**CFG, "keep_meta": ["character"]})
-    assert "artist name" not in status_of(off) and any(f["tag"] == "artist name" for f in off["filtered"])
+    # Artists and the rating are no longer kept (9 December): they are listed as taken out by that rule.
+    assert "artist name" not in got and "sensitive" not in got and "general" not in got
+    assert {"artist name", "sensitive"} <= {f["tag"] for f in pool["filtered"]}
+    # Ticked again, they are kept without a vote, and only the surest rating.
+    on = status_of(multitag.sort_pool(RED, "hybrid-b", {**CFG, "keep_meta": ["character", "style", "rating"]}))
+    assert on["artist name"] == "meta" and on["sensitive"] == "meta" and "general" not in on
 
 
 def test_a_hint_never_keeps_or_drops_a_tag_by_itself():
@@ -191,7 +193,7 @@ def test_version_b_drops_weak_lone_tags_and_groups_what_cannot_all_be_true():
     assert moved["b.canary.general"] == 0.34 and moved["b.pixai.general"] == 0.2 and moved["b.weak.canary"] == 0.44
     assert multitag.config({"hybrid": {"b.weak.canary": 0.35, "_v": 2}})["b.weak.canary"] == 0.35
     # The audit has its own temperature and thinking room.
-    assert CFG["audit_temperature"] == 0.25 and CFG["audit_thinking"] == 4096 and CFG["audit_votes"] == 3
+    assert CFG["audit_temperature"] == 0.3 and CFG["audit_thinking"] == 8192 and CFG["audit_votes"] == 3
     assert multitag.check_config({"audit_temperature": 0, "audit_thinking": 1536}, CFG)["audit_thinking"] == 1536
     with pytest.raises(multitag.MultiTagError, match="thinking room"):
         multitag.check_config({"audit_thinking": 10}, CFG)
@@ -255,7 +257,7 @@ def test_the_audit_uses_the_prompt_picked_for_it():
     # The built-in prompts are recipes: listed, editable, and picked per dataset and system.
     book = {r["id"]: r for r in recipes.load_recipes()}
     assert book["audit-b"]["step"] == "audit" and "one eye covered" in book["audit-b"]["system"]
-    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b" and recipes.audit_recipe({"audit_recipe_b": "audit-b"}, "hybrid-b")["id"] == "audit-b"
+    assert recipes.audit_recipe({}, "hybrid-b")["id"] == "audit-b2" and recipes.audit_recipe({"audit_recipe_b": "audit-b"}, "hybrid-b")["id"] == "audit-b"
     made = recipes.duplicate_recipe("audit-b", "Audit A, shorter")
     assert made["step"] == "audit" and recipes.audit_recipe({}, "hybrid-b", made["id"])["id"] == made["id"]
     with pytest.raises(recipes.RecipeError, match="picked for each dataset"):
@@ -275,9 +277,9 @@ async def test_a_hybrid_run_makes_a_review_the_rest_of_the_app_understands(setti
     assert record["system"] == "hybrid-b" and record["held"] == ["kandy"] and record["original"][0] == "kandy"
     check = record["check"]
     assert set(check["settled"]["remove"]) == {"mock wrong hat", "upper body", "green eyes"} and "watermark" not in record["original"]
-    assert check["request"]["temperature"] == 0.25                               # the audit's own setting, not Candy Shop's 0.4
+    assert check["request"]["temperature"] == 0.3                                # the audit's own setting
     assert len(check["votes"]) == 3 and check["audit_reply"].startswith("Vote 1:") and "Asked 3 times" in check["settled"]["notes"][0]
-    assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b"
+    assert check["settled"]["add"] == ["full body", "from above"] and check["audit_recipe"]["id"] == "audit-b2"
     request = str(check["request"])
     assert "kandy" not in request and "1girl" not in request and "fox ears" in request     # only the audit queue is sent; never the trigger
     assert check["reply"].startswith("KEEP: ") and "\"remove\"" in check["audit_reply"]
@@ -345,7 +347,7 @@ async def test_version_b_runs_from_the_same_tagger_scores(settings, folder):
     assert record["system"] == "hybrid-b" and settled["add"] == ["full body", "from above"]
     assert {"mock wrong hat", "green eyes", "upper body"} <= set(settled["remove"]) and "blue eyes" in settled["keep"]
     assert {"tag": "wind", "why": "weak: Canary alone at 0.30"} in record["check"]["hybrid"]["dropped"]
-    assert record["check"]["audit_recipe"]["id"] == "audit-b"
+    assert record["check"]["audit_recipe"]["id"] == "audit-b2"
     assert "wind" not in record["original"]
     assert "Viewpoint menu (pick 0 to 2)" in str(record["check"]["request"]) and "eye color: blue eyes, green eyes" in str(record["check"]["request"])
 
@@ -371,10 +373,8 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     with pytest.raises(trials.TrialError, match="uv sync --extra taggers"):       # PyTorch is not installed where the tests run
         trials.plan(project, {"kind": "tagging", "systems": ["classic", "hybrid-b"]})
     monkeypatch.setattr(multitag, "status", lambda: {"installed": True, "models": []})
-    with pytest.raises(trials.TrialError, match="at least two"):
-        trials.plan(project, {"kind": "tagging", "systems": ["classic"]})
     with pytest.raises(trials.TrialError, match="in the test twice"):
-        trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": "audit-b"}]})
+        trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": "audit-b2"}]})
     with pytest.raises(trials.TrialError, match="not a tag-check prompt"):
         trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic", "recipe": "audit-b"}, {"system": "hybrid-b"}]})
     with pytest.raises(trials.TrialError, match="Hybrid A was retired"):
@@ -383,7 +383,7 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     mine = recipes.duplicate_recipe("audit-b", "Audit B, shorter")
     two = trials.plan(project, {"kind": "tagging", "arms": [{"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": mine["id"]}]})
     assert [a["id"] for a in two["arms"]] == ["hybrid-b", f"hybrid-b~{mine['id']}"]
-    assert [a["name"] for a in two["arms"]] == ["Hybrid B · Audit B", "Hybrid B · Audit B, shorter"]
+    assert [a["name"] for a in two["arms"]] == ["Hybrid B · Audit B, strict on hidden things", "Hybrid B · Audit B, shorter"]
     config = trials.plan(project, {"kind": "tagging", "arms": [{"system": "classic"}, {"system": "hybrid-b"}, {"system": "hybrid-b", "recipe": mine["id"]}],
                                    "hints": "with", "seeds": [1]})
     recipes.delete_recipe(mine["id"])                                             # the test keeps its own copy of the prompt
@@ -406,12 +406,12 @@ async def test_taste_test_compares_the_tagging_systems_side_by_side(settings, fo
     d = trials.detail(trial)
     red = next(block for block in d["images"] if block["rel"] == "red.png")
     assert d["kind"] == "tagging" and red["only"]["with|classic"] == ["apron"] and red["only"]["with|hybrid-b"] == []
-    assert d["arms"][1]["recipe"] == {"id": "audit-b", "name": "Audit B"} and d["arms"][0]["system"] == "classic"
+    assert d["arms"][1]["recipe"] == {"id": "audit-b2", "name": "Audit B, strict on hidden things"} and d["arms"][0]["system"] == "classic"
     row = next(s for s in d["summary"] if s["arm"] == "hybrid-b")
     assert row["added"] == 2 and row["asked"] == 2 and row["system"] == "hybrid-b"
     text = trials.export_markdown(trial)
     assert "## Totals" in text and "- Only here:" in text and "fox ears [2/3 eva; px 0.90, ca 0.80]" in text
-    assert "Taken out by a rule before the vote: " in text and "watermark (your never-write list" in text and "<summary>Prompt: Audit B<" in text
+    assert "Taken out by a rule before the vote: " in text and "watermark (your never-write list" in text and "<summary>Prompt: Audit B, strict on hidden things<" in text
     assert "- Cannot all be true (eye color): blue eyes, green eyes" in text
     assert any(r["final"] for r in trials.export_json(trial)["results"])
 
@@ -422,7 +422,7 @@ def test_hybrid_a_is_retired_but_what_it_made_still_opens(folder):
 
     assert list(multitag.SYSTEMS) == ["hybrid-b"] and DEFAULT_DATASET["tag_system"] == "hybrid-b"       # the default for a new dataset
     assert not any(key.startswith("a.") for key in CFG)
-    assert [r["id"] for r in recipes.load_recipes() if r["step"] == "audit"] == ["audit-b"]
+    assert [r["id"] for r in recipes.load_recipes() if r["step"] == "audit"] == ["audit-b", "audit-b2"]
     # A review Hybrid A made still shows, under its old name; the next Hybrid B run takes the image again.
     project = open_project(folder)
     red = project.store.image_by_rel("red.png")

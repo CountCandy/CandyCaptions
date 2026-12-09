@@ -128,7 +128,7 @@
             hybridScope === 'all' ? choice('checkbox', 'Run the three taggers again too', { checked: hybridAgain, disabled: running,
                 help: `${hy.scored} of ${c.images} images already have all three readings; without this they are reused.`,
                 onchange: (e) => { hybridAgain = e.target.checked; } }) : null,
-            h('details', null, h('summary', null, `Thresholds for ${SYSTEM_NAMES[system]}`),
+            h('details', { keep: 'labels-thresholds' }, h('summary', null, `Thresholds for ${SYSTEM_NAMES[system]}`),
                 h('p', { class: 't-help', style: 'margin:8px 0' }, 'How sure each tagger must be for its vote to count. Hover over a box to see its starting value. A change needs no new reading by the taggers, but lists already made are marked out of date until you run them again.'),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     number(`${p}.pixai.general`, 'PixAI, general'), number(`${p}.canary.general`, 'Canary, general'), number(`${p}.convnext.general`, 'ConvNeXtV2, general'),
@@ -152,6 +152,13 @@
                         help: 'The taggers\' gaze tags ("looking at viewer" and the like) become suggestions under a fixed menu, and the model\'s pick replaces them. The audit prompt has to ask for "gaze"; a copy made before this needs that added.',
                         onchange: (e) => setHybrid({ gaze_menu: e.target.checked }) })),
                 h('div', { class: 'fields', style: '--cols: 2' }, number('keep_floor', 'Sure enough to skip the model')),
+                h('h3', null, 'Parent and child tags', h('span', { class: 't-plain' }, 'after the audit, by code')),
+                choice('checkbox', 'Drop a general tag when a more specific one is kept', { checked: cfg.collapse, disabled: running,
+                    help: 'A shorter tag goes when a kept longer tag ends in the same word and holds its other words: "apron" under "maid apron", "grey vest" and "sweater vest" under "grey sweater vest". A tag that says what is done with a thing or where it is ("holding wand", "arms behind back") never drops the thing. Each dropped tag is listed with the removed ones, naming the tag that covers it, and one click puts it back.',
+                    onchange: (e) => setHybrid({ collapse: e.target.checked }) }),
+                field('Pairs with different words', h('textarea', { rows: 8, spellcheck: false, disabled: running || !cfg.collapse, value: cfg.collapse_list,
+                    onchange: (e) => setHybrid({ collapse_list: e.target.value }) }),
+                    { plain: 'specific tag -> general tag, one per line', help: 'For a specific tag that does not end in the general tag\'s word. Several specific tags can share a line, split by " / ". The same words before them still count: "sweater vest -> sweater" also drops "grey sweater" under "grey sweater vest".' }),
                 h('h3', null, 'The audit\'s model settings', h('span', { class: 't-plain' }, 'for the hybrid audit only')),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     field('Asked', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 1, max: 5, step: 2, value: cfg.audit_votes, disabled: running, title: `Starting value: ${hy.defaults.audit_votes}`,
@@ -229,7 +236,7 @@
             h('p', { class: 't-help' }, `Step 1. The tagger reads each image and writes its tags next to it, minus what the Leave-Out Jars and your lists keep out. ${c.tagged} of ${c.images} images have a tag file.`),
             field('Which images', select),
             lists.tags_locked ? notice('info', 'The tag files that are here are locked.', 'Only images with no tag file get one. Untick the lock under Settings to change that.') : null,
-            h('details', null, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
+            h('details', { keep: 'labels-classic-settings' }, h('summary', null, `Settings: tags written at ${Math.round(App.settings.tagger_general * 100)}%, character names at ${Math.round(App.settings.tagger_character * 100)}%`),
                 h('div', { class: 'fields' },
                     field('General tags', bar('tagger_general', 0.35), { help: 'How sure the tagger must be.' }),
                     field('Character tags', bar('tagger_character', 0.80), { help: 'Higher: a wrong name does more harm.' })),
@@ -419,6 +426,16 @@
         return h('div', { class: 'tagrev-search' }, input, searchCount);
     }
 
+    // A line above the list when the audit lost votes, so it is seen at once on a large batch.
+    let lostSlot = null;
+    function lostNote() {
+        const lost = page.images.filter((row) => row.checked && row.votes_lost);
+        if (!lost.length) return '';
+        const votes = lost.reduce((n, row) => n + row.votes_lost, 0);
+        return notice('warn', `${plural(lost.length, 'image')} lost ${plural(votes, 'vote')} in the audit.`,
+            'A vote is lost when its reply cannot be read, most often because the model used all its thinking room and never answered. The votes that were read still decided. Raise "Thinking room" under "Thresholds for Hybrid B" and audit those images again; each one is marked in the list.');
+    }
+
     function reviewCard() {
         listSlot = h('div', { class: 'tagrev-list' });
         footSlot = h('div', { class: 'card-foot tagrev-foot' }, ...footParts());
@@ -427,6 +444,7 @@
             h('div', { class: 'card-head' }, h('h2', null, 'Tag review', h('span', { class: 't-plain' }, 'step 3, every image as the model sorted its tags')), filterSlot),
             h('p', { class: 't-help' }, 'Click a kept tag to take it out, a removed one to put it back. Where the model got it wrong, write tag notes under the hint, then send them all with the button at the bottom.'),
             searchBox(),
+            lostSlot = h('div', null, lostNote()),
             listSlot, footSlot);
     }
 
@@ -548,7 +566,8 @@
         const code = (hy.route || {})[tagText];
         return why ? `${why[0].toUpperCase()}${why.slice(1)}${scores ? ` (${scores})` : ''}${code ? ` [${code}]` : ''}. ` : '';
     }
-    const byWhom = (row, item) => (row.hybrid && item.by === 'check' ? (row.hybrid.by[item.tag] ? 'by the audit' : 'by the taggers') : BY[item.by]);
+    const byWhom = (row, item) => (row.hybrid && item.by === 'check'
+        ? (!row.hybrid.by[item.tag] ? 'by the taggers' : row.hybrid.by[item.tag].startsWith('collapsed') ? 'collapsed' : 'by the audit') : BY[item.by]);
 
     function fieldsView(row) {
         const line = (name, items, title) => h('div', { class: 'tagrev-row' },
@@ -571,9 +590,9 @@
         return h('div', null,
             h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing + (c.gaze || 0)} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
             Object.keys(hy.conflicts || {}).length ? h('p', { class: 't-meta' }, 'Pick-one questions: ', Object.entries(hy.conflicts).map(([name, tags]) => `${name} (${tags.join(', ')})`).join('; ')) : null,
-            (hy.filtered || []).length ? h('details', null, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
+            (hy.filtered || []).length ? h('details', { keep: `labels-filtered-${row.id}` }, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, hy.filtered.map((f) => tag(f.tag, { class: 'taste-below', title: `${f.why}. ${Object.entries(f.votes).map(([m, s]) => `${TAGGERS[m]} ${Math.round(s * 100)}%`).join(', ')}` })))) : null,
-            dropped.length ? h('details', null, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
+            dropped.length ? h('details', { keep: `labels-dropped-${row.id}` }, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, dropped.map((d) => mark(tag(d.tag, { class: 'clickable taste-below', title: `${d.why}. Click to add it.`, onclick: () => hand(row.id, 'add', d.tag) }), d.tag)))) : null);
     }
 
@@ -613,6 +632,7 @@
         else out.push(chip('ok', row.notes_round ? 'notes applied' : row.hybrid ? 'audited' : 'checked'));
         if (row.system !== 'classic') out.push(tag(SYSTEM_NAMES[row.system]));
         if (row.stale) out.push(chip('warn', 'out of date'));
+        if (row.votes_lost) out.push(chip('warn', `${row.votes_lost} of ${row.votes_asked} votes lost`, { title: 'That many of the audit\'s votes could not be read, most often because the model used all its thinking room and never answered. The votes that were read decided. Raise "Thinking room" under "Thresholds for Hybrid B", then audit this image again.' }));
         if (row.notes_state === 'unsent') out.push(chip('info', 'notes not sent'));
         if (row.notes_state === 'changed') out.push(chip('info', 'notes changed'));
         if (!row.stale) out.push(row.in_file ? tag('in the tag file', { title: row.saved_at ? `Saved ${new Date(row.saved_at * 1000).toLocaleString()}` : 'The tag file already holds this list.' })
@@ -631,10 +651,9 @@
     }
 
     function addByHand(row) {
-        const input = h('input', { type: 'text', placeholder: 'add a tag by hand', 'data-focus': `add-${row.id}`, 'aria-label': `Add a tag to ${row.rel}`,
-            onkeydown: (e) => { if (e.key === 'Enter') add(); } });
-        const add = () => { if (input.value.trim()) hand(row.id, 'add', input.value); };
-        return h('div', { class: 'row tagrev-add' }, input, h('button', { class: 'quiet small', onclick: add }, 'Add'));
+        const typing = tagInput({ imageId: row.id, label: `Add a tag to ${row.rel}`, attrs: { 'data-focus': `add-${row.id}` },
+            onpick: (tagText) => hand(row.id, 'add', tagText) });
+        return h('div', { class: 'row tagrev-add' }, typing.box, h('button', { class: 'quiet small', onclick: () => typing.take() }, 'Add'));
     }
 
     function pictureSize(id) {
@@ -664,6 +683,7 @@
     // in a redrawn image, it comes back to the same box.
     function drawList(all) {
         if (!listSlot) return;
+        if (lostSlot && lostSlot.isConnected) lostSlot.replaceChildren(lostNote());
         const rows = page.images.filter(shown);
         const active = document.activeElement;
         // Only a text box you are writing in holds its image back; a clicked tag or the add box may be redrawn.
@@ -714,7 +734,7 @@
 
     let leftSlot = null;
     function renderLeft() {
-        if (leftSlot) leftSlot.replaceChildren(systemCard(), ...(page.system === 'classic' ? [taggerCard(), checkCard()] : [hybridCard()]), jarsCard());
+        if (leftSlot) keepFocus(leftSlot, () => leftSlot.replaceChildren(systemCard(), ...(page.system === 'classic' ? [taggerCard(), checkCard()] : [hybridCard()]), jarsCard()));
     }
 
     function render() {

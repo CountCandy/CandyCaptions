@@ -71,8 +71,8 @@ def _arms(project: Project, body: dict[str, Any], thinking: bool) -> list[dict[s
     for arm in arms:          # the prompt goes into the name when a system is in the test more than once
         if sum(1 for a in arms if a["system"] == arm["system"]) > 1:
             arm["name"] = f"{arm['name']} · {arm['recipe']['name']}"
-    if len(arms) < 2:
-        raise TagSystemError("Pick at least two things to compare: two systems, or one system with two prompts.")
+    if not arms:
+        raise TagSystemError("Pick at least one tagging system to run.")
     if len(arms) > 6:
         raise TagSystemError("A test compares up to six at a time.")
     return arms

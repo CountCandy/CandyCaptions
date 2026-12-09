@@ -25,7 +25,8 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 
 - The browser never talks to the model server. Every model request goes through `client.py`, holds
   exactly one image and sets `stream` explicitly.
-  The one exception is `style.explain` ("How does it differ?"), which sends four images to compare.
+  Two exceptions: `style.explain` ("How does it differ?") sends four images to compare, and step 2 of a
+  two-step caption recipe with `step2_image` off sends none (it is given that image's fact sheet in its place).
 - A request holds only its own image's tags, hint and messages. Nothing from another image is ever sent.
   Earlier messages are resent in two places only, each within one image's own chat: the owner's tag notes, which
   continue that image's tag-check chat (step 3, and each arm of a tag-check test in Taste Test), and Sweet Talk
@@ -33,9 +34,16 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 - The dataset hint (stored as `known_facts`: true of every image) goes with every tag check and caption, through
   each recipe's facts line. Changing it marks the tag checks and captions made before out of date.
 - Every step runs as a batch: one step over every image before the next step starts.
-- One request writes the caption, with the image in front of the model. The caption step returns only the caption,
-  and the app does not rewrite it.
-- Code checks only flag. They never change a caption.
+- A caption recipe is one request with the image in front of the model, or two steps (the default since
+  9 December, `recipes.two_step`): step 1 shows the model the image and the hints, never the tags, and it fills
+  in a fact sheet; step 2 gives it the image again, first, then the fact sheet, the tags and the hints, and it
+  writes the caption (a recipe's `step2_image: false` leaves the image out of step 2).
+  The fact sheet is kept per image (the store's `factsheet` column) and goes out of date only with the image, its
+  hint, the dataset hint or step 1's own wording; a changed tag or caption prompt reuses it. Either way the
+  caption step returns only the caption, and the app does not rewrite it.
+- Code checks only flag. They never change a caption. Code does take tags out of a list in two places, both
+  shown in the review and put back with one click: the Leave-Out Jars and never-write lists, and, in Hybrid B,
+  a general tag that a kept, more specific tag covers (`multitag.collapse`).
 - Nothing the model decides touches a tag file until the owner has reviewed it.
 - Nothing true is deleted on one model's say-so. A tag the model did not place is kept and shown.
 - No automatic step goes round twice. A step that fails on an image marks the image; it is not retried in a loop.
@@ -57,7 +65,7 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
 
 The first design (a form of fields, prefills, the autopilot, doubt scores and the old run) was removed in build
 piece 6, and its leftovers (word categories, store columns, settings, styles) in the sweep after piece 7. Each
-step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`, `checks.py`,
+step has its own module: `recipes.py` (and `prompts/`), `tagcheck.py`, `capstep.py`, `trials.py`, `checks.py`, `apples.py`,
 `factory.py`, `sorting.py` and `sweettalk.py`. Taste Test's tag-check tests are `tagtests.py` and its threshold
 lists `thresholds.py`. The tagger is `tagger.py`, Flavor Profile is `style.py` and `similar.py`, and live progress
 is `events.py`. A store, settings file or word list saved by the first design still opens: its old parts are
@@ -82,6 +90,18 @@ JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze". The rules, f
   decides; they are not retries, so the no-second-round rule stands. Only changed settings are saved.
 - Switches in the `hybrid` settings: `gate` (only three votes at `keep_floor` or more skip the model), `rescue`
   (a tag the hint states, outside a negation, becomes a candidate; never kept by code), `gaze_menu`.
+
+Bad Apples (`apples.py`, Taste Test's "Caption check") runs after the captions exist and only flags: method A is
+`crosscheck.py` (the caption against its tags, in code), method B a critic model (`critic_model` in the app settings;
+the prompt is a recipe with step "critic", `prompts/critic.txt`) that sees the image, the hints and the caption, and
+A + B adds the tags to the critic's request. It reads JSON with "ok" and "issues". The critic always runs at
+temperature 0.2. Candy Factory's step 7 (`apples.CheckRun`) runs it over the dataset's captions and keeps each
+result with its image (the store's `critique` column); a result belongs to the exact caption it read and is out of
+date once that text changes. Candy Factory and the Sorting Table show it (a high flag is the "bad apple" reason,
+first in the order), and Sweet Talk's first message carries it as possible mistakes, never as facts.
+
+`tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `data/danbooru_tags.csv`
+(name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 
 `tagsystems.py` is Taste Test's comparison: each arm is a system with a prompt. The tests fake the taggers; the
 real ones cannot be downloaded or run in a cloud session.

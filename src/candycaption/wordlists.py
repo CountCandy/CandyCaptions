@@ -24,6 +24,10 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
          "tags": ["watermark", "signature", "artist name", "artist logo", "web address", "dated", "* username", "username",
                   "logo", "character name", "copyright name", "company name"],
          "phrases": ["watermark", "watermarks", "signature", "artist name", "web address"]},
+        {"id": "ratings", "name": "Ratings", "on": "all",
+         "why": "a rating says who may see the post, not what the image shows",
+         "tags": ["rating:*", "rating *", "general", "sensitive", "questionable", "explicit", "safe", "nsfw", "sfw"],
+         "phrases": []},
         {"id": "labels", "name": "Labels about the picture, not in it", "on": "all",
          "why": "they say what kind of post it was, not what the image shows",
          "tags": ["animification", "parody", "fanart", "derivative work", "alternate costume", "alternate hairstyle",
@@ -33,11 +37,13 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
          "phrases": []},
         {"id": "style", "name": "Style and medium", "on": [],
          "why": "for a style LoRA, the style is what the trigger learns, so the words must not name it",
-         "tags": ["halftone", "halftone background", "screentone", "dithering", "crosshatching", "hatching (texture)",
-                  "linear hatching", "anime coloring", "impasto", "soft shading", "hard shading", "outline", "* outline"],
+         "tags": ["dithering", "crosshatching", "hatching (texture)",
+                  "linear hatching", "anime coloring", "impasto", "soft shading", "hard shading", "outline", "* outline",
+                  "* (style)", "* style", "* (medium)"],
          "tag_groups": ["style"],
-         "phrases": ["halftone", "screentone", "cel shading", "cel-shaded", "line work", "linework", "lineart",
-                     "brushstrokes", "brush strokes", "art style", "hatching", "cross-hatching", "crosshatching"]},
+         "phrases": ["cel shading", "cel-shaded", "line work", "linework", "lineart", "shading",
+                     "brushstroke", "brushstrokes", "brush stroke", "brush strokes", "paint splatter", "paint splatters",
+                     "ink splatter", "ink splatters", "plain paper", "rendered with", "art style", "hatching", "cross-hatching", "crosshatching"]},
         {"id": "camera", "name": "Camera and lighting terms", "on": [],
          "why": "for sets of flat illustrations, where these are almost always made up",
          "tags": ["depth of field", "blurry background", "blurry foreground", "bokeh", "lens flare", "chromatic aberration",
@@ -63,6 +69,9 @@ DEFAULT_WORDLISTS: dict[str, Any] = {
 }
 
 
+NEW_JARS = {"ratings"}          # built-in jars added after the first release of the lists
+
+
 def load_wordlists() -> dict[str, Any]:
     """The saved word lists. Lists saved by the first design also held the review signals' word categories and
     tag map; only the jars and the tag groups a jar takes in are kept from them."""
@@ -70,6 +79,9 @@ def load_wordlists() -> dict[str, Any]:
     if not isinstance(saved, dict):
         return copy.deepcopy(DEFAULT_WORDLISTS)
     jars = saved.get("leave_out") if isinstance(saved.get("leave_out"), list) else copy.deepcopy(DEFAULT_WORDLISTS["leave_out"])
+    # A built-in jar added after the lists were saved (such as "Ratings") joins them; the saved jars stay as they are.
+    have = {jar.get("id") for jar in jars if isinstance(jar, dict)}
+    jars = jars + [copy.deepcopy(jar) for jar in DEFAULT_WORDLISTS["leave_out"] if jar["id"] not in have and jar["id"] in NEW_JARS]
     groups = saved.get("tag_groups")
     if not isinstance(groups, list):
         old = (saved.get("tag_map") or {}).get("tag_groups") or []

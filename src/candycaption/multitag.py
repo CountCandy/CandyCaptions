@@ -97,19 +97,79 @@ DEFAULTS: dict[str, float] = {
 # tag check and tag notes keep the Candy Shop's settings.
 # v4 (speed set aside): the audit is asked three times and the majority decides, so the temperature is a little
 # higher to make the three differ, and the thinking room is back at 4096 because the candidate lists are longer.
-AUDIT_DEFAULTS = {"audit_temperature": 0.25, "audit_thinking": 4096, "audit_votes": 3}
+# Thinking room 8192 and temperature 0.3 since 9 December: on images with 60 to 85 candidates the audit used all
+# 4096 tokens thinking and lost one or two of its three votes, and 0.3 breaks the loops low temperatures fall into.
+AUDIT_DEFAULTS = {"audit_temperature": 0.3, "audit_thinking": 8192, "audit_votes": 3}
 AUDIT_RANGE = {"audit_temperature": (0.0, 2.0, "The audit's temperature"), "audit_thinking": (256, 32000, "The audit's thinking room"),
                "audit_votes": (1, 5, "How many times the audit is asked")}
 # Switches. gate: the tighter keep rule above. rescue: a tag your hint states that no tagger was sure of is sent
 # to the model as a candidate. gaze_menu: gaze tags are picked from a menu, like the viewpoint and the framing.
-FLAGS = {"gate": True, "rescue": True, "gaze_menu": True}
+FLAGS = {"gate": True, "rescue": True, "gaze_menu": True, "collapse": True}
+# Parent and child tags (9 December). The taggers give whole chains: sweater, grey sweater, vest, grey vest, sweater
+# vest, grey sweater vest. After the audit, code drops a shorter tag that a kept longer tag covers. The rule sees
+# only tags that end in the same word; this list holds the pairs where the specific tag uses another word.
+COLLAPSE_LIST = """sweater vest -> sweater
+miniskirt -> skirt
+fox ears / cat ears / rabbit ears -> animal ears
+mary janes / loafers / sneakers / boots -> shoes
+tabi -> socks
+hakama skirt -> hakama
+game boy -> handheld game console"""
+# A tag with one of these words says what is done with a thing or where it is, so it never stands in for the thing:
+# "holding wand" does not drop "wand", "arms behind back" does not drop "back".
+ACTION_WORDS = frozenset("holding on in behind over under wearing between against around at with from to into through above "
+                         "below beside near removing adjusting grabbing pulling lifting carrying covering touching".split())
+
+
+def collapse_pairs(text: str) -> list[tuple[list[str], list[str]]]:
+    """The owner's list as (specific tag's words, general tag's words). A line reads "sweater vest -> sweater";
+    several specific tags share a line with " / "."""
+    out = []
+    for line in (text or "").splitlines():
+        left, arrow, right = line.partition("->")
+        general = same(right).split()
+        if not arrow or not general:
+            continue
+        out += [(words, general) for words in (same(part).split() for part in left.split("/")) if words]
+    return out
+
+
+def collapse(tags: list[str], pairs: list[tuple[list[str], list[str]]] | None = None) -> dict[str, str]:
+    """{a tag to drop: the kept tag that covers it}. A shorter tag is covered when a longer one ends in the same
+    word and holds every other word of the shorter one, anywhere ("grey vest" by "grey sweater vest"); or, through
+    the owner's list, when the longer one ends in a listed specific tag and the shorter one ends in its general tag
+    ("grey sweater" by "grey sweater vest", "animal ears" by "fox ears"). Names with brackets are left alone."""
+    words = {tag: same(tag).split() for tag in tags if "(" not in tag}
+    out: dict[str, str] = {}
+    for short, ws in words.items():
+        if not ws:
+            continue
+        best = ""
+        for long, wl in words.items():
+            if long == short or ACTION_WORDS & set(wl):
+                continue
+            covers = len(wl) > len(ws) and wl[-1] == ws[-1] and set(ws[:-1]) <= set(wl)
+            for specific, general in pairs or ():
+                if covers:
+                    break
+                if wl[-len(specific):] == specific and ws[-len(general):] == general and wl != ws \
+                        and set(ws[:-len(general)]) <= set(wl):
+                    covers = True
+            if covers and (not best or len(wl) > len(words[best])):
+                best = long
+        if best:
+            out[short] = best
+    # A tag that is itself dropped still covers what it covered; what matters is that something kept covers each.
+    return out
 GAZE_MENU = ["looking at viewer", "looking ahead", "looking away", "looking to the side", "looking back", "looking down",
              "looking up", "looking at another", "looking at object"]
 # Gaze tags are wrong often enough that two taggers agreeing is not enough: they go to the model unless all three vote.
 GAZE = ("looking at viewer", "looking away", "looking to the side", "looking back", "looking down", "looking up",
         "looking ahead", "looking afar", "looking at another", "eye contact")
 _GAZE_WORDS = re.compile(r"\b(?:viewer|look|looks|looking|gaze|gazes|gazing|stare|stares|staring|glance|glances|eye contact)\b", re.I)
-KEEP_META_DEFAULT = ["character", "copyright", "style", "meta", "rating"]
+# Names and metadata kept without a vote. Artists ("style") and the rating are left out since 9 December: neither is
+# something to train on. A saved choice stands.
+KEEP_META_DEFAULT = ["character", "copyright", "meta"]
 # A saved value that is still an old starting value moves to the new one. (Only changed values are saved now;
 # settings saved before 9 December hold every value.)
 MOVED_DEFAULTS = {"b.pixai.general": (0.13,), "b.canary.general": (0.28,), "b.convnext.general": (0.18,),
@@ -157,6 +217,7 @@ def config(app_settings: dict[str, Any]) -> dict[str, Any]:
         values[key] = type(default)(min(high, max(low, value))) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
     for key, default in FLAGS.items():
         values[key] = saved[key] if isinstance(saved.get(key), bool) else default
+    values["collapse_list"] = saved["collapse_list"] if isinstance(saved.get("collapse_list"), str) else COLLAPSE_LIST
     keep = saved.get("keep_meta")
     values["keep_meta"] = [k for k in keep if k in META] if isinstance(keep, list) else list(KEEP_META_DEFAULT)
     return values
@@ -164,12 +225,18 @@ def config(app_settings: dict[str, Any]) -> dict[str, Any]:
 
 def check_config(change: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """The owner's change to the thresholds, each number checked. Returns the whole saved setting."""
-    out = {key: now[key] for key in (*DEFAULTS, *AUDIT_DEFAULTS, *FLAGS)} | {"keep_meta": list(now["keep_meta"])}
+    out = {key: now[key] for key in (*DEFAULTS, *AUDIT_DEFAULTS, *FLAGS, "collapse_list")} | {"keep_meta": list(now["keep_meta"])}
     for key, value in (change or {}).items():
         if key == "keep_meta":
             out[key] = [k for k in value if k in META] if isinstance(value, list) else out[key]
         elif key in FLAGS:
             out[key] = bool(value)
+        elif key == "collapse_list":
+            lines = [" ".join(line.split()) for line in str(value or "").replace("\r\n", "\n").splitlines() if line.strip()]
+            wrong = [line for line in lines if "->" not in line or not same(line.partition("->")[0]) or not same(line.partition("->")[2])]
+            if wrong:
+                raise MultiTagError(f"Each line of the collapse list reads \"specific tag -> general tag\". This one does not: {wrong[0]}")
+            out[key] = "\n".join(lines)
         elif key in AUDIT_DEFAULTS:
             low, high, what = AUDIT_RANGE[key]
             try:
@@ -872,7 +939,7 @@ def detail(system: str, pool: dict[str, Any], settled: dict[str, Any], scores: d
         "filtered": pool["filtered"],
         "votes": {names[k]: pool["votes"].get(k) or {} for k in order},
         "tagger_seconds": {m: ((scores.get("models") or {}).get(m) or {}).get("seconds", 0) for m in MODELS},
-        "thresholds": {k: v for k, v in cfg.items() if k in ("keep_meta", "keep_floor", *FLAGS) or k.startswith(("pixai.", "sure.", "b."))},
+        "thresholds": {k: v for k, v in cfg.items() if k in ("keep_meta", "keep_floor", "collapse_list", *FLAGS) or k.startswith(("pixai.", "sure.", "b."))},
         "audit_settings": {"temperature": cfg["audit_temperature"], "thinking_room": cfg["audit_thinking"], "votes": cfg["audit_votes"]},
     }
 
@@ -939,6 +1006,15 @@ async def audit_one(client: ModelClient, model: str, project: Project, image: di
                 "error": "", "request": None}
         answer = {}
     settled = settle(system, pool, answer, asked)
+    if cfg.get("collapse", True) and settled["whole"]:
+        # After the audit, by code: a general tag that a kept, more specific tag covers is taken out. It is listed
+        # with the removed tags, saying which tag covers it, and one click in the review puts it back.
+        kinds = pool["kinds"]
+        plain = [t for t in settled["keep"] + settled["add"] if same(t) not in kinds]
+        for short, long in collapse(plain, collapse_pairs(cfg.get("collapse_list") or "")).items():
+            (settled["keep"] if short in settled["keep"] else settled["add"]).remove(short)
+            settled["remove"].append(short)
+            settled["by"][short] = f"collapsed by code: covered by \"{long}\""
     if asked and answer is not None and len(rounds) > 1:
         settled["notes"].insert(0, f"Asked {len(rounds)} times; what more than half of the {len(answers)} readable replies said was applied."
                                 + (f" Left out: {'; '.join(failed)}" if failed else ""))

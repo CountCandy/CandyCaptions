@@ -37,8 +37,8 @@ def test_writing_prompt_is_the_decided_text():
 def test_model_settings_are_the_hand_tests_and_are_checked(settings):
     from candycaption.config import model_settings
 
-    assert model_settings({}) == {"temperature": 0.4, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
-                                  "max_tokens": 1000, "max_tokens_thinking": 4096, "long_side": 1536}
+    assert model_settings({}) == {"temperature": 0.3, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": None,
+                                  "max_tokens": 1000, "max_tokens_thinking": 8192, "long_side": 1536}
     changed = recipes.check_model_settings({"temperature": "0.2", "repeat_penalty": ""}, model_settings({}))
     assert changed["temperature"] == 0.2 and changed["repeat_penalty"] is None and changed["top_k"] == 40
     with pytest.raises(recipes.RecipeError, match="between"):
@@ -47,7 +47,7 @@ def test_model_settings_are_the_hand_tests_and_are_checked(settings):
         recipes.check_model_settings({"max_tokens": ""})
     sampling = recipes.sampling_for(changed, True, 2)
     assert sampling == {"temperature": 0.2, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "thinking": True,
-                        "max_tokens_thinking": 4096, "long_side": 1536, "seed": 2}
+                        "max_tokens_thinking": 8192, "long_side": 1536, "seed": 2}
 
 
 def test_message_matches_the_design_doc():
@@ -92,12 +92,12 @@ def test_a_copy_keeps_its_own_changes():
     with pytest.raises(recipes.RecipeError, match=r"\{tags\}"):
         recipes.save_recipe(copy["id"], {"tags_line": "Tags follow"})
     recipes.delete_recipe(copy["id"])
-    assert [r["id"] for r in recipes.load_recipes()] == ["prompt-c", "audit-b", "style", "character", "concept", "writing-v2", "old-baseline"]
+    assert [r["id"] for r in recipes.load_recipes()] == ["prompt-c", "audit-b", "audit-b2", "critic", "style-2step", "character-2step", "concept-2step", "style", "character", "concept", "writing-v2", "old-baseline"]
 
 
 def test_each_kind_has_a_default_and_a_copy_can_take_its_place(data_dir):
     book = {r["id"]: r for r in recipes.load_recipes()}
-    assert [r["id"] for r in book.values() if r["default"]] == ["prompt-c", "style", "character", "concept"]
+    assert [r["id"] for r in book.values() if r["default"]] == ["prompt-c", "style-2step", "character-2step", "concept-2step"]
     # The kinds carry the old prefills' own rules over to writing prompt v2.
     assert "Never mention the art style" in book["style"]["system"] and "1. Style:" not in book["style"]["system"]
     assert "fixed traits" in book["character"]["system"] and "1. Style:" in book["character"]["system"]
@@ -111,12 +111,12 @@ def test_each_kind_has_a_default_and_a_copy_can_take_its_place(data_dir):
     assert recipes.default_id("concept") == mine["id"] and not recipes.get_recipe("concept")["default"]
     # Moving it to another kind gives the Concept default back to the built-in one.
     recipes.save_recipe(mine["id"], {"kind": "style"})
-    assert recipes.default_id("concept") == "concept"
+    assert recipes.default_id("concept") == "concept-2step"
     with pytest.raises(recipes.RecipeError, match="any kind"):
         recipes.make_default("writing-v2")
     recipes.make_default(mine["id"])
     recipes.delete_recipe(mine["id"])
-    assert recipes.default_id("style") == "style"
+    assert recipes.default_id("style") == "style-2step"
 
 
 def test_tag_check_recipes_are_prompts_only_and_stay_out_of_taste_test(settings, dataset):
@@ -160,11 +160,11 @@ async def test_one_request_writes_the_caption(settings, dataset):
     finally:
         await client.close()
     assert one["error"] == "" and one["caption"].endswith("The owner's hint says: A red square.")
-    assert "listed 3 tags" in one["caption"] and one["shown"] == {"tags": 3, "hint": True, "facts": False}
+    assert "listed 3 tags" in one["caption"] and one["shown"] == {"tags": 3, "hint": True, "facts": False, "two_step": False}
     assert seen and seen[-1].strip() == one["caption"]          # the words arrived as they were written
-    assert two["caption"] != one["caption"] and two["shown"] == {"tags": 3, "hint": False, "facts": False}
+    assert two["caption"] != one["caption"] and two["shown"] == {"tags": 3, "hint": False, "facts": False, "two_step": False}
     body = one["request"]
-    assert body["seed"] == 1 and body["temperature"] == 0.4 and body["stream"] is True
+    assert body["seed"] == 1 and body["temperature"] == 0.3 and body["stream"] is True
     assert body["chat_template_kwargs"] == {"enable_thinking": True} and one["thought"] is True
     assert one["thinking"]                                         # the thinking is kept apart from the caption
     assert "repeat_penalty" not in body                            # left to the server, as in the hand tests
@@ -394,17 +394,17 @@ def test_recipe_and_test_routes(settings, dataset, mock_url):
         assert kept["temperature"] == 0.5 and kept["top_k"] == 40          # only the setting named changes
         assert app.get("/api/recipes").json()["model_settings"]["temperature"] == 0.5
         listed = app.get("/api/recipes").json()
-        assert [r["id"] for r in listed["recipes"]] == ["prompt-c", "audit-b", "style", "character", "concept", "writing-v2", "old-baseline"]
+        assert [r["id"] for r in listed["recipes"]] == ["prompt-c", "audit-b", "audit-b2", "critic", "style-2step", "character-2step", "concept-2step", "style", "character", "concept", "writing-v2", "old-baseline"]
         assert listed["recipes"][-1]["not_ready"] and listed["thinking_control"] == "chat_template_kwargs"
         assert listed["dataset_kind"] == "style" and listed["tag_recipe"] == "prompt-c"
         assert app.put("/api/recipes/writing-v2", json={"request": ""}).status_code == 422
         made = app.post("/api/recipes/writing-v2/duplicate", json={"name": "v3 try"}).json()
-        assert made["id"] == "v3-try" and len(made["recipes"]) == 8
+        assert made["id"] == "v3-try" and len(made["recipes"]) == 13
         assert app.post("/api/recipes/v3-try/default").status_code == 422          # any kind: no default to take
         app.put("/api/recipes/v3-try", json={"kind": "character"})
         assert app.post("/api/recipes/v3-try/default").json()["recipes"][-1]["default"]
         assert app.delete("/api/recipes/v3-try").status_code == 200
-        assert next(r for r in app.get("/api/recipes").json()["recipes"] if r["id"] == "character")["default"]
+        assert next(r for r in app.get("/api/recipes").json()["recipes"] if r["id"] == "character-2step")["default"]
 
         page = app.get("/api/trials").json()
         assert [i["rel"] for i in page["images"]] == ["clash.png", "plain.png", "unsure.png"] and page["images"][1]["tags"] == 3
