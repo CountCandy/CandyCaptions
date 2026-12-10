@@ -545,7 +545,31 @@
     }
 
     // A tag you can click. Enter and Space work too, because it is a button.
-    const mark = (el, tagText) => { if (hit(tagText)) el.classList.add('hit'); return el; };
+    // Every tag drawn for an image carries its text, so the image's own search box can find it.
+    const mark = (el, tagText) => { el.dataset.tag = same(tagText); if (hit(tagText)) el.classList.add('hit'); return el; };
+
+    // Each image's own search: what was typed for it, kept while the page is open. Tags that match are lit, the
+    // others are dimmed, and a fold-out with a match in it opens.
+    const finds = new Map();
+    function applyFind(block, id) {
+        const typed = same(finds.get(id) || '');
+        const tags = [...block.querySelectorAll('[data-tag]')];
+        let found = 0;
+        for (const el of tags) {
+            const yes = !!typed && el.dataset.tag.includes(typed);
+            el.classList.toggle('found', yes);
+            el.classList.toggle('dim', !!typed && !yes);
+            if (yes) { found += 1; const fold = el.closest('details'); if (fold) fold.open = true; }
+        }
+        const count = block.querySelector('.tagrev-find .t-meta');
+        if (count) count.textContent = typed ? (found ? `${plural(found, 'tag')} found` : 'no tag here has that') : '';
+    }
+    function findBox(row) {
+        const input = h('input', { type: 'search', value: finds.get(row.id) || '', placeholder: 'Find a tag in this image', spellcheck: 'false',
+            'aria-label': `Find a tag in ${row.rel}`, 'data-focus': `find-${row.id}`,
+            oninput: (e) => { if (e.target.value.trim()) finds.set(row.id, e.target.value); else finds.delete(row.id); applyFind(e.target.closest('.tagrev'), row.id); } });
+        return h('div', { class: 'tagrev-find' }, input, h('span', { class: 't-meta' }));
+    }
     const kept = (row, item) => mark(keptTag(row, item), item.tag);
     const keptTag = (row, item) => {
         const out = () => hand(row.id, 'out', item.tag);
@@ -573,10 +597,21 @@
         const line = (name, items, title) => h('div', { class: 'tagrev-row' },
             h('span', { class: 'tagrev-name', title }, name),
             h('div', { class: 'chips' }, items.length ? items : h('span', { class: 't-meta' }, 'none')));
+        // What went, by who took it out. Only the model's removals (and your own) are in the REMOVE line; what code
+        // took out sits in fold-outs under it, since those need no checking.
+        const goneChip = (item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to put this tag back`, onclick: () => hand(row.id, 'back', item.tag) }), item.tag);
+        const who = (item) => (row.hybrid && item.by === 'check' ? (!row.hybrid.by[item.tag] ? 'taggers' : row.hybrid.by[item.tag].startsWith('collapsed') ? 'collapsed' : 'model') : 'model');
+        const gone = { model: row.remove.filter((i) => who(i) === 'model'), collapsed: row.remove.filter((i) => who(i) === 'collapsed'), taggers: row.remove.filter((i) => who(i) === 'taggers') };
         return h('div', { class: 'tagrev-fields' },
             line('KEEP', row.keep.map((item) => kept(row, item)), 'The tags that stay'),
             line('ADD', row.add.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to take this tag out`, onclick: () => hand(row.id, 'out', item.tag) }), item.tag)), 'New tags'),
-            line('REMOVE', row.remove.map((item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to put this tag back`, onclick: () => hand(row.id, 'back', item.tag) }), item.tag)), 'The tags that go'),
+            line('REMOVE', gone.model.map(goneChip), row.hybrid ? 'Taken out by the model, by your notes or by you. These are the ones worth checking.' : 'The tags that go'),
+            gone.collapsed.length ? h('details', { class: 'tagrev-fold', keep: `labels-collapsed-${row.id}` }, h('summary', { class: 't-help' }, `Collapsed into a more specific tag (${gone.collapsed.length})`),
+                h('p', { class: 't-meta' }, 'Taken out by code, not by the model: a kept tag already says it, such as "skirt" beside "pleated skirt". Click one to put it back.'),
+                h('div', { class: 'chips', style: 'margin-top:8px' }, gone.collapsed.map(goneChip))) : null,
+            gone.taggers.length ? h('details', { class: 'tagrev-fold', keep: `labels-bytaggers-${row.id}` }, h('summary', { class: 't-help' }, `Taken out by the taggers' votes (${gone.taggers.length})`),
+                h('p', { class: 't-meta' }, 'Taken out by code, not by the model: the three taggers did not back it. Click one to put it back.'),
+                h('div', { class: 'chips', style: 'margin-top:8px' }, gone.taggers.map(goneChip))) : null,
             row.hybrid ? null : line('UNSURE', row.unsure.map((t) => mark(tag(t), t)), 'Tags the model kept but is unsure of'),
             row.hybrid ? hybridFacts(row) : null);
     }
@@ -591,7 +626,7 @@
             h('p', { class: 't-meta', style: 'margin-top:8px' }, `${c.keep} agreed on by the taggers and ${c.meta} kept as names or metadata, not sent to the model · ${c.audit + c.conflict + c.framing + (c.gaze || 0)} sent to the model · taggers ${Math.round(secs * 10) / 10} s. Hover over a tag to see why it is where it is.`),
             Object.keys(hy.conflicts || {}).length ? h('p', { class: 't-meta' }, 'Pick-one questions: ', Object.entries(hy.conflicts).map(([name, tags]) => `${name} (${tags.join(', ')})`).join('; ')) : null,
             (hy.filtered || []).length ? h('details', { keep: `labels-filtered-${row.id}` }, h('summary', { class: 't-help' }, `Taken out by a rule before the vote (${hy.filtered.length})`),
-                h('div', { class: 'chips', style: 'margin-top:8px' }, hy.filtered.map((f) => tag(f.tag, { class: 'taste-below', title: `${f.why}. ${Object.entries(f.votes).map(([m, s]) => `${TAGGERS[m]} ${Math.round(s * 100)}%`).join(', ')}` })))) : null,
+                h('div', { class: 'chips', style: 'margin-top:8px' }, hy.filtered.map((f) => mark(tag(f.tag, { class: 'taste-below', title: `${f.why}. ${Object.entries(f.votes).map(([m, s]) => `${TAGGERS[m]} ${Math.round(s * 100)}%`).join(', ')}` }), f.tag)))) : null,
             dropped.length ? h('details', { keep: `labels-dropped-${row.id}` }, h('summary', { class: 't-help' }, `Left out by code as weak lone tags (${dropped.length})`),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, dropped.map((d) => mark(tag(d.tag, { class: 'clickable taste-below', title: `${d.why}. Click to add it.`, onclick: () => hand(row.id, 'add', d.tag) }), d.tag)))) : null);
     }
@@ -662,10 +697,17 @@
     }
 
     function imageBlock(row) {
+        const block = imageParts(row);
+        applyFind(block, row.id);
+        return block;
+    }
+
+    function imageParts(row) {
         return h('div', { class: 'tagrev', 'data-id': row.id },
             h('img', { class: 'tagrev-pic', src: thumbUrl(row.id), loading: 'lazy', alt: row.rel, title: 'Click to see the image at full size', onclick: () => viewImage(row.id, row.rel), ...pictureSize(row.id) }),
             h('div', { class: 'tagrev-body' },
                 h('div', { class: 'tagrev-head' }, h('b', null, row.rel), h('div', { class: 'chips' }, statusChips(row))),
+                row.checked || row.tags_now.length ? findBox(row) : null,
                 h('div', { class: 'row tagrev-meta' }, roundMeta(row, 'check'), roundMeta(row, 'notes'),
                     row.checked && !row.stale && !row.in_file ? h('button', { class: 'ghost small', title: 'Write this image\'s reviewed tags into its tag file', onclick: () => saveTags([row.id]) }, 'Save to tag file') : null),
                 hintBox(row.id, row.note, () => refreshSoon(), { class: 'tagrev-hint', 'data-focus': `hint-${row.id}` }),

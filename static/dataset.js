@@ -153,6 +153,7 @@
             h('p', { class: 't-help', style: 'margin-bottom:12px' }, view === 'list'
                 ? 'Write a hint only for an image the model needs help with; it is given to the model as true. Click a picture to see it large; the star pins it to the Sampler Box.'
                 : 'Click an image to see it large and give it a hint. The star pins it to the Sampler Box.'),
+            hintTip(),
             h('div', { class: view === 'grid' ? 'tiles pantry-tiles' : `pantry-list size-${size}` }, images.slice(0, shown).map((image) => {
                 const unreadable = image.health.some((b) => b.check === 'unreadable');
                 const pin = h('button', {
