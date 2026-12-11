@@ -341,7 +341,8 @@ def test_the_full_look_character_recipe_describes_the_character_as_drawn(data_di
     assert full["default"] and not old["default"] and full["kind"] == "character" and recipes.two_step(full) and full["step2_image"]
     assert "Do not describe the character's fixed traits" in old["system"] and "fixed traits" not in full["system"]
     for said in ("Describe the character's whole look as this image draws it", "Describe only what this image shows",
-                 "say what it is and where it sits", "where this image plainly draws the character another way, the image wins",
+                 "say what it is and where it sits", "skin lit pink is not pink skin", "never from these instructions", "where this image plainly draws the character another way, the image wins",
                  "Do not name the character", "Before writing, explicitly verify five error-prone areas"):
         assert said in full["system"], said
+    assert "tufts of white fur" not in full["system"]          # an example that fit the owner's character was copied into captions
     assert full["sheet_system"] == old["sheet_system"] and full["request"] == old["request"]          # only step 2's wording differs
