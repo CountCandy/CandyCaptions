@@ -1,0 +1,148 @@
+"""The mass stage in Label Maker (owner, 11 December): tags put on many images at once, by the owner or by the model
+from the owner's own tags and their meanings, kept apart in the review's FROM MASS ADD row."""
+
+import pytest
+
+from candycaption import owntags, recipes, tagcheck, trials
+from candycaption.dataset import Project
+
+from conftest import make_image
+
+OWN = "horn eyebrows: small horns where the eyebrows would be, mock yes\nwhite_dragon_tail: a long furry tail, mock no\nfurry forehead: mock flip"
+
+
+@pytest.fixture
+def project(tmp_path):
+    folder = tmp_path / "set"
+    folder.mkdir()
+    make_image(folder / "a (1).png", (200, 60, 60), tags="1girl, solo, apron")
+    make_image(folder / "a (2).png", (60, 200, 60), tags="1girl, horns")
+    make_image(folder / "a (3).png", (60, 60, 200))                              # never tagged, so never reviewed
+    made = Project(folder)
+    made.scan()
+    return made
+
+
+async def checked(project, settings):
+    job = tagcheck.TagWorkJob(project, settings, lambda e: None)
+    job.start("check", job.check_todo("new"))
+    await job.wait()
+    assert job.state == "done", job.message
+
+
+def row(project, rel):
+    image = project.store.image_by_rel(rel)
+    return tagcheck.view(image, tagcheck.split_tags(project.read_tags(image)) if hasattr(tagcheck, "split_tags") else project.read_tags(image).split(", "))
+
+
+def test_typed_tags_are_split_at_commas():
+    assert tagcheck.typed_tags("hairbun, long_hair") == ["hairbun", "long hair"]
+    assert tagcheck.typed_tags(" Red_Hair ,red hair,\nblue   eyes,, ") == ["Red Hair", "blue eyes"]
+    assert tagcheck.typed_tags("^_^, >_<, o_o, :3") == ["^_^", ">_<", "o_o", ":3"]            # faces keep their underscore
+    assert tagcheck.typed_tags("") == [] and tagcheck.typed_tags("one tag") == ["one tag"]
+    assert owntags.parse_list(OWN + "\n\n- horn eyebrows: again\nno meaning here") == [
+        {"tag": "horn eyebrows", "meaning": "small horns where the eyebrows would be, mock yes"},
+        {"tag": "white dragon tail", "meaning": "a long furry tail, mock no"}, {"tag": "furry forehead", "meaning": "mock flip"},
+        {"tag": "no meaning here", "meaning": ""}]
+
+
+async def test_the_owner_adds_tags_to_many_images_and_they_get_their_own_row(settings, project):
+    await checked(project, settings)
+    one = project.store.image_by_rel("a (1).png")
+    record, added = tagcheck.mass_add(one["tagcheck"], tagcheck.typed_tags("furry forehead, horn_eyebrows, apron"))
+    assert added == ["furry forehead", "horn eyebrows"]                              # "apron" is in the list already
+    project.store.update_image(one["id"], tagcheck=record)
+    seen = row(project, "a (1).png")
+    assert seen["mass"] == [{"tag": "furry forehead", "by": "you"}, {"tag": "horn eyebrows", "by": "you"}]
+    assert [a["tag"] for a in seen["add"]] == [] and "horn eyebrows" in seen["final"] and not seen["in_file"]
+    # One click takes a mass tag off this image; it is then not a "removed" tag, it is simply gone.
+    record = tagcheck.hand_edit(record, "out", "horn eyebrows")
+    project.store.update_image(one["id"], tagcheck=record)
+    seen = row(project, "a (1).png")
+    assert [m["tag"] for m in seen["mass"]] == ["furry forehead"] and "horn eyebrows" not in [r["tag"] for r in seen["remove"]]
+    # Taking the mass tags back, and a new check keeping the ones that are there.
+    record, gone = tagcheck.mass_remove(record, ["furry forehead", "apron"])
+    assert gone == ["furry forehead"] and tagcheck.mass_tags(record) == []
+    # Saving writes mass tags into the tag file like any other reviewed tag.
+    record, _ = tagcheck.mass_add(one["tagcheck"], ["furry forehead"])
+    project.store.update_image(one["id"], tagcheck=record)
+    tagcheck.save_tags(project, [one["id"]])
+    assert "furry forehead" in project.read_tags(project.store.image(one["id"]))
+
+
+async def test_the_model_places_the_owners_own_tags(settings, project):
+    await checked(project, settings)
+    ds = project.store.settings()
+    project.store.save_settings({**ds, "own_tags": OWN})
+    assert [i["rel"] for i in owntags.todo(project)] == ["a (1).png", "a (2).png"]                 # only reviewed images
+    app = {**settings, "hybrid": {"_v": 2, "audit_votes": 3}}
+    job = owntags.OwnTagsJob(project, app, lambda e: None)
+    job.start(owntags.todo(project))
+    await job.wait()
+    assert job.state == "done" and job.done == 2 and job.failed == 0, job.message
+    seen = row(project, "a (1).png")
+    # "mock yes" is present, "mock no" absent, and "mock flip" has no seed here so every vote says present.
+    assert seen["mass"] == [{"tag": "furry forehead", "by": "model"}, {"tag": "horn eyebrows", "by": "model"}]
+    run = project.store.image_by_rel("a (1).png")["tagcheck"]["mass"]["run"]
+    assert run["present"] == ["horn eyebrows", "furry forehead"] and run["votes_asked"] == 3 and run["votes_lost"] == 0 and not run["error"]
+    assert "- white dragon tail: a long furry tail, mock no" in run["message"] and len(run["votes"]) == 3
+    assert owntags.todo(project) == []                                                             # nothing left for this list
+    # The owner takes one off an image; asking again does not put it back there.
+    one = project.store.image_by_rel("a (1).png")
+    project.store.update_image(one["id"], tagcheck=tagcheck.hand_edit(one["tagcheck"], "out", "furry forehead"))
+    job = owntags.OwnTagsJob(project, app, lambda e: None)
+    job.start(owntags.todo(project, "all"))
+    await job.wait()
+    assert [m["tag"] for m in row(project, "a (1).png")["mass"]] == ["horn eyebrows"]
+    assert [m["tag"] for m in row(project, "a (2).png")["mass"]] == ["furry forehead", "horn eyebrows"]
+    # A changed meaning makes every answer out of date; a tag the model no longer calls present is taken back.
+    project.store.save_settings({**project.store.settings(), "own_tags": "horn eyebrows: mock no"})
+    assert len(owntags.todo(project)) == 2
+    job = owntags.OwnTagsJob(project, app, lambda e: None)
+    job.start(owntags.todo(project))
+    await job.wait()
+    assert row(project, "a (2).png")["mass"] == []
+    # A reply that is not JSON marks the image and adds nothing; no list at all cannot start.
+    project.store.save_settings({**project.store.settings(), "own_tags": "odd tag: mock_prose"})
+    job = owntags.OwnTagsJob(project, app, lambda e: None)
+    job.start(owntags.todo(project))
+    await job.wait()
+    assert job.failed == 2 and "None of the replies could be read" in row(project, "a (1).png")["mass_run"]["error"]
+    project.store.save_settings({**project.store.settings(), "own_tags": ""})
+    with pytest.raises(owntags.OwnTagError, match="Write your own tags first"):
+        owntags.OwnTagsJob(project, app, lambda e: None).start(owntags.todo(project, "all"))
+
+
+def test_votes_decide_and_only_listed_tags_count():
+    items = owntags.parse_list("a tag: x\nb tag: y")
+    assert owntags.read_reply('{"present": ["A_Tag", "made up"], "absent": []}', items) == {"present": ["a tag"], "absent": ["b tag"]}
+    assert owntags.read_reply("no json here", items) is None
+    yes, no = {"present": ["a tag", "b tag"], "absent": []}, {"present": ["a tag"], "absent": ["b tag"]}
+    assert owntags.decide([yes, no, no], items) == ["a tag"] and owntags.decide([yes, yes, no], items) == ["a tag", "b tag"]
+    assert owntags.decide([yes, no], items) == ["a tag"] and owntags.decide([], items) == []
+    recipe = recipes.get_recipe("own-tags")
+    assert recipe["step"] == "owntags" and "When you cannot tell, the tag is absent." in recipe["system"]
+    text = owntags.user_text(recipe, items, "She has a tail here.", "A dragon girl.")
+    assert "- a tag: x\n- b tag: y" in text and "She has a tail here." in text and "A dragon girl." in text
+
+
+async def test_the_list_can_be_tried_in_taste_test(settings, project):
+    before = {i["rel"]: i.get("tagcheck") for i in project.store.images()}
+    job = trials.TrialJob(project, settings, lambda e: None)
+    trial_id = job.start("try", owntags.plan(project, {"own_tags": OWN, "seeds": [1, 2], "images": "all"}, settings))
+    await job.wait()
+    assert job.state == "done" and job.total == 6 and job.failed == 0, job.message
+    assert {i["rel"]: i.get("tagcheck") for i in project.store.images()} == before                 # no review was touched
+    trial = project.store.trial(trial_id)
+    by = {(r["rel"], r["seed"]): r for r in trial["results"]}
+    assert by[("a (1).png", 1)]["present"] == ["horn eyebrows", "furry forehead"] and by[("a (1).png", 2)]["present"] == ["horn eyebrows"]
+    sent = by[("a (3).png", 1)]["check"]["request"]
+    assert [p["type"] for p in sent["messages"][1]["content"]] == ["image_url", "text"] and sent["seed"] == 1
+    d = trials.detail(trial)
+    rows = {s["tag"]: s for s in d["summary"]}
+    assert d["kind"] == "owntags" and (rows["horn eyebrows"]["always"], rows["white dragon tail"]["never"], rows["furry forehead"]["split"]) == (3, 3, 3)
+    assert d["images"][0]["steady"]["own-tags"] == {"horn eyebrows": 2, "white dragon tail": 0, "furry forehead": 1}
+    page = trials.export_markdown(trial)
+    assert "| Your own tags | furry forehead | 3 | 0 | 0 | 3 |" in page and trials.export_json(trial)["kind"] == "your own tags"
+    with pytest.raises(owntags.OwnTagError, match="Write the tags to try"):
+        owntags.plan(project, {"own_tags": "  "}, settings)

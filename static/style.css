@@ -573,7 +573,7 @@ select.pantry-order { width: auto; height: var(--h-small); font-size: var(--text
 .tagrev-meta:empty { display: none; }
 .tagrev-hint label { font-size: var(--text-md); }
 .tagrev-fields { display: grid; gap: var(--s2); }
-.tagrev-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: var(--s2); align-items: start; }
+.tagrev-row { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: var(--s2); align-items: start; }
 .tagrev-name { font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); letter-spacing: 0.04em; line-height: 22px; }
 .tagrev-body > .notice { margin: 0; }
 .tagrev-add input { width: auto; flex: 1 1 200px; height: var(--h-small); font-size: var(--text-sm); }
@@ -683,3 +683,8 @@ details .fields { align-items: end; }
 .tagrev [data-tag].dim { opacity: 0.28; }
 .tagrev [data-tag].found { outline: 2px solid var(--focus-color); outline-offset: 1px; }
 .tagrev-fold { margin-left: 0; }
+
+/* Label Maker's mass stage: tags for many images at once. */
+.tagrev-mass { margin: var(--s3) 0; padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-well); display: grid; gap: var(--s2); }
+.tagrev-mass-row input { flex: 1 1 260px; min-width: 0; }
+.tagrev-massrun { margin: 0 0 var(--s2); }

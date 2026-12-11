@@ -33,6 +33,10 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_trigger_first": True,
     "tags_first": "",
     "tags_never": "",
+    # Your own tags (Label Maker's mass stage): one per line, "tag: what it means". The model puts each one on the
+    # images that show it. Which recipe (step "owntags") asks; empty: the built-in one.
+    "own_tags": "",
+    "own_recipe": "",
     # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".
     "tags_drop_general": False,
     # Tag files that were already there are never changed by anything automatic: the tagger or the lists.

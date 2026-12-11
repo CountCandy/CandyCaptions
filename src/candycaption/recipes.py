@@ -119,6 +119,16 @@ def _critic(recipe_id: str, name: str, prompt_file: str, about: str) -> dict[str
             "note_line": "Note from the owner: {note}", "thinking": {}}
 
 
+OWN_NOTE = ("Label Maker's mass stage puts your own tags and their meanings after this prompt, with the hints, and reads "
+            "JSON with \"present\" and \"absent\", so a changed prompt still has to ask for those.")
+
+
+def _own(recipe_id: str, name: str, prompt_file: str, about: str) -> dict[str, Any]:
+    return {"id": recipe_id, "name": name, "step": "owntags", "kind": "", "builtin": True, "about": f"{about} {OWN_NOTE}",
+            "system": _prompt(prompt_file), "request": "", "tags_line": "", "facts_line": FACTS_LINE,
+            "note_line": "Note from the owner: {note}", "thinking": {}}
+
+
 def builtin_recipes() -> list[dict[str, Any]]:
     return [
         {"id": "prompt-c", "name": "Prompt C (tag check)", "step": "tags", "kind": "", "builtin": True,
@@ -133,6 +143,9 @@ def builtin_recipes() -> list[dict[str, Any]]:
                "The audit Hybrid B uses unless you pick another. Audit B with two more rules: a tag for something out of "
                "frame, fully hidden or only known from the character's lore is removed whatever its votes, and one "
                "garment keeps one noun."),
+        _own("own-tags", "Your own tags", "own_tags.txt",
+             "The model is shown one image and your own tags, each with its meaning, and says which the image shows. "
+             "A tag it cannot see is left off. Not tested yet."),
         _critic("critic", "Caption critic", "critic.txt",
                 "A second model checks a finished caption against the image and lists only what the image contradicts: "
                 "color, something that is not there, crop, gaze, text, a count. It never rewrites. Not tested yet."),
@@ -209,11 +222,12 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         out["step2_image"] = data["step2_image"] is not False
     if not out["name"]:
         raise RecipeError("Give the recipe a name.")
-    if out["step"] in ("audit", "critic"):
+    if out["step"] in ("audit", "critic", "owntags"):
         out["kind"], out["tags_line"], out["request"] = "", "", ""
         if not out.get("system"):
             raise RecipeError("An audit needs its system prompt: it asks for the JSON the review reads." if out["step"] == "audit"
-                              else "A critic needs its system prompt: it asks for the JSON that Bad Apples reads.")
+                              else "A critic needs its system prompt: it asks for the JSON that Bad Apples reads." if out["step"] == "critic"
+                              else "This prompt needs its system prompt: it asks for the JSON the mass stage reads.")
     elif out["step"] == "tags":
         out["kind"] = ""
         if not out.get("tags_line"):
@@ -247,7 +261,7 @@ def clean(data: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         raise RecipeError("The hint line needs {note} where the hint goes. Leave the line empty to send no hint.")
     for key in MOVED_KEYS:
         out.pop(key, None)
-    if out["step"] in ("tags", "audit", "critic"):
+    if out["step"] in ("tags", "audit", "critic", "owntags"):
         out["thinking"] = {}          # switched in Label Maker (Tags), for the check and the notes apart
         return out
     thinking = dict(out.get("thinking") or {})
@@ -299,7 +313,7 @@ def load_recipes() -> list[dict[str, Any]]:
         out.append(dict(recipe, builtin=False))
     picked = {key: default_id(key, out) for key in BUILTIN_DEFAULTS}
     for recipe in out:
-        key = "tags" if recipe["step"] == "tags" else "" if recipe["step"] in ("audit", "critic") else recipe["kind"]
+        key = "tags" if recipe["step"] == "tags" else "" if recipe["step"] in ("audit", "critic", "owntags") else recipe["kind"]
         recipe["default"] = bool(key) and picked.get(key) == recipe["id"]
     return out
 
@@ -379,6 +393,8 @@ def make_default(recipe_id: str) -> dict[str, Any]:
     recipe = get_recipe(recipe_id)
     if recipe["step"] == "audit":
         raise RecipeError("An audit prompt is picked for each dataset in Label Maker (Tags); there is no default to set.")
+    if recipe["step"] == "owntags":
+        raise RecipeError("A prompt for your own tags is picked in Label Maker (Tags); there is no default to set.")
     if recipe["step"] == "critic":
         raise RecipeError("A critic prompt is picked for each test in Taste Test (Test bench); there is no default to set.")
     key = "tags" if recipe["step"] == "tags" else recipe["kind"]

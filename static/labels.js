@@ -27,6 +27,7 @@
         if (!page) return;
         if ((page.job || {}).state === 'running') watchJob('tags', '/api/tags/status', (status) => [{ type: 'tags_progress', ...status.job }]);
         if ((page.tag_job || {}).state === 'running') watchJob('tagger', '/api/tags/status', (status) => [{ type: 'tag_progress', ...status.tag_job }]);
+        if (((page.own || {}).job || {}).state === 'running') watchJob('own', '/api/tags/status', (status) => [{ type: 'own_progress', ...status.own_job }]);
         if ((page.hybrid.job || {}).state === 'running') watchJob('hybrid', '/api/tags/status', (status) => [{ type: 'hybrid_progress', ...status.hybrid_job }]);
     }
 
@@ -436,6 +437,72 @@
             'A vote is lost when its reply cannot be read, most often because the model used all its thinking room and never answered. The votes that were read still decided. Raise "Thinking room" under "Thresholds for Hybrid B" and audit those images again; each one is marked in the list.');
     }
 
+    // --- The mass stage: tags for many images at once --------------------------
+    // By you (typed once, put on every image shown) or by the model (your own tags, each with its meaning, which it
+    // puts on the images that show them). Both land in each image's FROM MASS ADD row.
+    let massSlot = null, massText = '';
+    const massRows = () => page.images.filter((row) => row.checked && shown(row));
+    function massBlock() {
+        const own = page.own, job = own.job || {}, running = job.state === 'running';
+        const rows = massRows(), ids = rows.map((row) => row.id);
+        const input = h('input', { type: 'text', value: massText, placeholder: 'such as: furry forehead, horn eyebrows', spellcheck: 'true', 'aria-label': 'Tags to add to the images shown',
+            'data-focus': 'mass-add', oninput: (e) => { massText = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') send('add'); } });
+        const send = (action) => act(null, async () => {
+            if (!massText.trim()) { toast('Type the tags first, with a comma between them.'); return; }
+            const result = await api('/api/tags/mass', 'POST', { tags: massText, ids, action });
+            page = result;
+            const r = result.mass_result;
+            toast(r.changes ? `${action === 'remove' ? 'Took' : 'Put'} ${plural(r.tags.length, 'tag')} ${action === 'remove' ? 'off' : 'on'} ${plural(r.images, 'image')}.`
+                : action === 'remove' ? 'None of those images had these as mass tags.' : 'Every image shown has those tags already.');
+            if (r.changes && action === 'add') massText = '';
+            refreshAll(); drawMass();
+        });
+        const typed = h('textarea', { rows: 4, value: page.lists.own_tags || '', spellcheck: 'true', placeholder: 'horn eyebrows: small horns or spikes where the eyebrows would be\nfurry forehead: short fur drawn on the forehead',
+            'aria-label': 'Your own tags and what each means', 'data-focus': 'own-tags',
+            onchange: (e) => act(null, async () => { await saveDataset({ own_tags: e.target.value }); await load(); drawMass(); }) });
+        const ask = (scope, only) => act(null, async () => {
+            page = await api('/api/tags/own', 'POST', only ? { ids: only } : { scope });
+            watch(); drawMass();
+        });
+        return h('div', { class: 'tagrev-mass' },
+            h('div', { class: 'spread' }, h('span', null, h('b', null, 'Mass add'), h('span', { class: 't-plain' }, 'tags for many images at once')),
+                h('span', { class: 't-meta' }, `${plural(rows.length, 'reviewed image')} shown`)),
+            h('div', { class: 'row tagrev-mass-row' }, input,
+                h('button', { class: 'quiet small', disabled: !rows.length, title: 'Adds these tags to every image in the list below. Use the search box or the filter first to add them to only some.', onclick: () => send('add') }, `Add to the ${plural(rows.length, 'image')} shown`),
+                h('button', { class: 'ghost small', disabled: !rows.length, title: 'Takes these tags back off the images shown, where they came from a mass add', onclick: () => send('remove') }, 'Take back off')),
+            h('p', { class: 't-meta' }, 'Commas separate tags. They show in each image\'s FROM MASS ADD row, where one click takes a tag off that image. Nothing is written to a tag file until you save.'),
+            h('details', { keep: 'labels-own-tags' }, h('summary', null, 'Your own tags, placed by the model', own.items.length ? h('span', { class: 't-plain' }, `${plural(own.items.length, 'tag')} written`) : null),
+                h('p', { class: 't-help' }, 'For tags of your own that no tagger knows. Write one per line as "tag: what it means". The model looks at each reviewed image and adds a tag only where the image shows what the meaning says; a tag it cannot see is left off. ',
+                    `Each image is asked ${own.votes === 1 ? 'once' : `${own.votes} times and the majority decides`} (the audit's "Votes" setting).`),
+                field('Your own tags', typed, { plain: 'one per line', help: 'Say what to look for and where: "white dragon tail: a long furry white tail, visible behind or beside her". Changing a line makes the earlier answers out of date.' }),
+                own.recipes.length > 1 ? field('Prompt', h('select', { disabled: running, onchange: (e) => act(null, async () => { await saveDataset({ own_recipe: e.target.value }); await load(); drawMass(); }) },
+                    own.recipes.map((r) => h('option', { value: r.id, selected: r.id === own.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`)))) : null,
+                running ? h('div', { class: 'progress', role: 'status' },
+                    h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} images asked, ${plural(job.added, 'tag')} added`, job.failed ? `, ${job.failed} need a look` : ''),
+                        h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the requests in flight finish.' : (job.now || []).slice(0, 3).join(', '))),
+                    h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })))
+                    : job.message ? notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message) : null,
+                h('div', { class: 'row' },
+                    running ? h('button', { class: 'quiet', disabled: job.stopping, onclick: () => act(null, async () => { page = await api('/api/tags/stop', 'POST'); drawMass(); }) }, job.stopping ? 'Stopping…' : 'Stop')
+                        : [h('button', { disabled: !own.items.length || !own.to_do, onclick: () => ask('new') }, `Ask the model (${plural(own.to_do, 'image')})`),
+                            h('button', { class: 'quiet small', disabled: !own.items.length || !rows.length, title: 'Asks again about every image in the list below', onclick: () => ask('all', ids) }, `Ask again about the ${plural(rows.length, 'image')} shown`)],
+                    h('button', { class: 'ghost small', title: 'Try the list on a few images first; no review is changed', onclick: () => App.tabs.bench.tryOwnTags() }, 'Try it in Taste Test'))));
+    }
+    function drawMass() { if (massSlot && massSlot.isConnected) keepFocus(massSlot, () => massSlot.replaceChildren(massBlock())); }
+
+    function showOwn(row) {
+        act(null, async () => {
+            const d = await api(`/api/tags/${row.id}/own`);
+            overlay(h('div', { class: 'modal' },
+                h('h2', null, 'Your own tags: ', row.rel),
+                h('p', { class: 'hint', style: 'margin:6px 0 12px' }, `${d.model}, prompt "${d.prompt || 'Your own tags'}". It was sent this one image and the text below; nothing from any other image is in it.`),
+                h('h3', null, 'The message sent after the image'), h('pre', { class: 'payload' }, d.message || ''),
+                (d.votes || []).map((v, n) => [h('h3', { style: 'margin-top:12px' }, `Vote ${n + 1}`, h('span', { class: 't-plain' }, v.error ? 'could not be read' : `present: ${(v.present || []).join(', ') || 'none'} · ${v.seconds} s`)),
+                    v.error ? notice('warn', v.error) : null, h('pre', { class: 'payload' }, v.reply || '(no reply)'),
+                    v.reasoning ? h('details', null, h('summary', { class: 'hint' }, 'Thinking'), h('pre', { class: 'payload' }, v.reasoning)) : null])), { center: true });
+        });
+    }
+
     function reviewCard() {
         listSlot = h('div', { class: 'tagrev-list' });
         footSlot = h('div', { class: 'card-foot tagrev-foot' }, ...footParts());
@@ -444,6 +511,7 @@
             h('div', { class: 'card-head' }, h('h2', null, 'Tag review', h('span', { class: 't-plain' }, 'step 3, every image as the model sorted its tags')), filterSlot),
             h('p', { class: 't-help' }, 'Click a kept tag to take it out, a removed one to put it back. Where the model got it wrong, write tag notes under the hint, then send them all with the button at the bottom.'),
             searchBox(),
+            massSlot = h('div', null, massBlock()),
             lostSlot = h('div', null, lostNote()),
             listSlot, footSlot);
     }
@@ -605,6 +673,15 @@
         return h('div', { class: 'tagrev-fields' },
             line('KEEP', row.keep.map((item) => kept(row, item)), 'The tags that stay'),
             line('ADD', row.add.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to take this tag out`, onclick: () => hand(row.id, 'out', item.tag) }), item.tag)), 'New tags'),
+            row.mass.length || row.mass_run ? line('FROM MASS ADD', row.mass.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, item.by === 'model' ? 'by the model' : 'by you')],
+                { title: `${item.by === 'model' ? 'The model saw this one of your own tags in the image.' : 'You added this with a mass add.'} Click to take it off this image`, onclick: () => hand(row.id, 'out', item.tag) }), item.tag)),
+                'Tags put on many images at once: by you, or by the model from your own tags') : null,
+            row.mass_run ? h('p', { class: 't-meta tagrev-massrun' },
+                row.mass_run.error ? chip('warn', 'needs a look', { title: row.mass_run.error }) : null, row.mass_run.error ? ' ' : null,
+                `The model was asked about ${plural((row.mass_run.asked || []).length, 'tag')} of yours and saw ${(row.mass_run.present || []).length}`,
+                row.mass_run.votes_lost ? ` · ${row.mass_run.votes_lost} of ${row.mass_run.votes_asked} votes lost` : '',
+                row.mass_run.stale ? ' · your list has changed since' : '', ' ',
+                h('button', { class: 'ghost small', onclick: () => showOwn(row) }, 'What the model saw')) : null,
             line('REMOVE', gone.model.map(goneChip), row.hybrid ? 'Taken out by the model, by your notes or by you. These are the ones worth checking.' : 'The tags that go'),
             gone.collapsed.length ? h('details', { class: 'tagrev-fold', keep: `labels-collapsed-${row.id}` }, h('summary', { class: 't-help' }, `Collapsed into a more specific tag (${gone.collapsed.length})`),
                 h('p', { class: 't-meta' }, 'Taken out by code, not by the model: a kept tag already says it, such as "skirt" beside "pleated skirt". Click one to put it back.'),
@@ -726,6 +803,7 @@
     function drawList(all) {
         if (!listSlot) return;
         if (lostSlot && lostSlot.isConnected) lostSlot.replaceChildren(lostNote());
+        drawMass();
         const rows = page.images.filter(shown);
         const active = document.activeElement;
         // Only a text box you are writing in holds its image back; a clicked tag or the add box may be redrawn.
@@ -820,6 +898,15 @@
         if (!card) return;
         Object.assign(card, event);
         refreshLive();
+    });
+    on('own_progress', (event) => {
+        if (!page || !page.own) return;
+        const was = (page.own.job || {}).state, before = (page.own.job || {}).done;
+        page.own.job = event;
+        watch();
+        if (App.tab !== 'labels') return;
+        if (was === 'running' && event.state !== 'running') act(null, async () => { await load(); drawList(false); updateFoot(); });
+        else { drawMass(); if (event.done !== before) refreshSoon(); }
     });
     on('hybrid_progress', (event) => {
         if (!page) return;

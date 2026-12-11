@@ -24,7 +24,7 @@ from .config import load_settings, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
 from .recipes import SHEET_KEYS, RecipeError, get_recipe, ready, sheet_text, split_tags, two_step, user_text
-from . import apples, checks, multitag, tagcheck, tagsystems, tagtests
+from . import apples, checks, owntags, multitag, tagcheck, tagsystems, tagtests
 from .store import natural_key
 
 logger = logging.getLogger(__name__)
@@ -97,6 +97,11 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
         try:
             return apples.plan(project, body, load_settings())
         except apples.AppleError as exc:
+            raise TrialError(str(exc)) from None
+    if body.get("kind") == "owntags":
+        try:
+            return owntags.plan(project, body, load_settings())
+        except owntags.OwnTagError as exc:
             raise TrialError(str(exc)) from None
     if body.get("kind") == "tags":
         earlier = None
@@ -268,7 +273,7 @@ class TrialJob:
         finished: dict[int, dict[str, Any]] = {}
         client = self.client_factory(self.app)
         trouble: list[BaseException] = []        # what stopped the test early, if anything did
-        noun = {"tags": "tag checks", "tagging": "tag lists", "apples": "caption checks"}.get(config.get("kind"), "captions")
+        noun = {"tags": "tag checks", "tagging": "tag lists", "apples": "caption checks", "owntags": "answers"}.get(config.get("kind"), "captions")
         vocab: dict[str, set[str]] = {}
 
         # The picture sent with each request is made once and shared by the requests that use it (the seeds
@@ -326,6 +331,14 @@ class TrialJob:
                         finished[order] = result
                         self.failed += 1 if result["error"] else 0
                         store.update_trial(self.trial_id, results=keep())
+                    self._tell()
+                    return
+                if config.get("kind") == "owntags":
+                    result = await owntags.run_one(client, config["model"], config, arm, image, url, http_url, seed, settings, live)
+                    self.done += 1
+                    finished[order] = result
+                    self.failed += 1 if result["error"] else 0
+                    store.update_trial(self.trial_id, results=keep())
                     self._tell()
                     return
                 if config.get("kind") in ("tags", "tagging"):
@@ -438,6 +451,8 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
     config = trial["config"]
     if config.get("kind") == "apples":
         return apples.detail(trial)
+    if config.get("kind") == "owntags":
+        return owntags.detail(trial)
     if config.get("kind") == "tagging":
         return tagsystems.detail(trial)
     if config.get("kind") == "tags":
@@ -496,6 +511,8 @@ def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[
     config = trial["config"]
     if config.get("kind") == "apples":
         return apples.export_json(trial)
+    if config.get("kind") == "owntags":
+        return owntags.export_json(trial)
     if config.get("kind") == "tagging":
         return tagsystems.export_json(trial)
     if config.get("kind") == "tags":
@@ -537,6 +554,8 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
     config = trial["config"]
     if config.get("kind") == "apples":
         return apples.export_markdown(trial, settings_line)
+    if config.get("kind") == "owntags":
+        return owntags.export_markdown(trial, settings_line)
     if config.get("kind") == "tagging":
         return tagsystems.export_markdown(trial, settings_line)
     if config.get("kind") == "tags":

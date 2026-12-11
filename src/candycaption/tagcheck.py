@@ -59,6 +59,21 @@ def same(tag: str) -> str:
     return " ".join(tag.lower().replace("_", " ").split())
 
 
+def typed_tags(text: str) -> list[str]:
+    """Tags as the owner typed them, one or many: split at commas and line ends, each tidied the way the app writes
+    tags. "hairbun, long_hair" is two tags, "hairbun" and "long hair". An underscore becomes a space, except in a
+    face made of signs such as "^_^" or ">_<"."""
+    out, seen = [], set()
+    for part in str(text or "").replace("\n", ",").split(","):
+        tag = " ".join(part.split())
+        if sum(ch.isalnum() for ch in tag) >= 2 and len(tag) > 3:
+            tag = " ".join(tag.replace("_", " ").split())
+        if tag and same(tag) not in seen:
+            seen.add(same(tag))
+            out.append(tag)
+    return out
+
+
 def in_order(tags: list[str], first: list[str] | tuple[str, ...] = ()) -> list[str]:
     """Tags in reading order: the dataset's first tags (the trigger word and the "always first" list) in their
     own order, then every other tag from A to Z."""
@@ -261,12 +276,69 @@ def final_tags(record: dict[str, Any], first: list[str] | tuple[str, ...] = (), 
         if (key in kept or key in back) and key not in drop and key not in seen:
             out.append(tag)
             seen.add(key)
-    for tag in list(((in_force(record) or {}).get("settled") or {}).get("add") or []) + list(hand.get("add") or []):
+    for tag in list(((in_force(record) or {}).get("settled") or {}).get("add") or []) + list(hand.get("add") or []) + mass_tags(record):
         key = same(tag)
         if key not in drop and key not in seen:
             out.append(tag)
             seen.add(key)
     return in_order(out, first)
+
+
+# -- the mass stage: tags put on many images at once -----------------------------------------------------
+# After the model's check, tags can be added to many images in one go: by the owner ("you": typed once, put on every
+# image shown) or by the model ("model": the owner's own tags, each with its meaning, which the model puts on the
+# images that show them; see owntags.py). They are kept apart from the check's own ADD line, in the record's
+# `mass` part: {"you": [...], "model": [...], "off": [...], "run": {...}}. "off" holds mass tags the owner took off
+# this image by hand, so a later run of the model does not put them back.
+
+def mass_part(record: dict[str, Any]) -> dict[str, Any]:
+    mass = record.get("mass") or {}
+    return {"you": list(mass.get("you") or []), "model": list(mass.get("model") or []), "off": list(mass.get("off") or []),
+            "run": mass.get("run")}
+
+
+def mass_tags(record: dict[str, Any]) -> list[str]:
+    mass = record.get("mass") or {}
+    return list(mass.get("you") or []) + [t for t in mass.get("model") or [] if same(t) not in {same(y) for y in mass.get("you") or []}]
+
+
+def _without_mass(record: dict[str, Any]) -> dict[str, Any]:
+    return {**record, "mass": {**mass_part(record), "you": [], "model": []}}
+
+
+def mass_add(record: dict[str, Any], tags: list[str], by: str = "you", held: list[str] | tuple[str, ...] = ()) -> tuple[dict[str, Any], list[str]]:
+    """Put these tags on one image as mass tags. A tag the list already holds some other way is left alone.
+    Returns the record and the tags that were new to this image."""
+    mass = mass_part(record)
+    have = {same(t) for t in final_tags(_without_mass(record), (), held)} | _held(record, held)
+    added = []
+    for tag in tags:
+        key = same(tag)
+        if not key or key in have:
+            continue
+        if by == "you":
+            mass["off"] = [t for t in mass["off"] if same(t) != key]
+            mass["model"] = [t for t in mass["model"] if same(t) != key]
+        elif key in {same(t) for t in mass["off"]} or key in {same(t) for t in mass["you"]}:
+            continue                    # the owner took it off this image, or put it there already: that stands
+        if key not in {same(t) for t in mass[by]}:
+            mass[by].append(tag)
+            added.append(tag)
+    hand = {k: list((record.get("hand") or {}).get(k) or []) for k in ("keep", "drop", "add")}
+    if by == "you":                       # a mass add is the owner saying the tag belongs: it undoes an earlier "out"
+        keys = {same(t) for t in tags}
+        hand["drop"] = [t for t in hand["drop"] if same(t) not in keys or same(t) not in {same(m) for m in mass["you"]}]
+    return {**record, "mass": mass, "hand": hand}, added
+
+
+def mass_remove(record: dict[str, Any], tags: list[str]) -> tuple[dict[str, Any], list[str]]:
+    """Take these mass tags back off one image. Only tags that came from the mass stage are touched."""
+    mass = mass_part(record)
+    keys = {same(t) for t in tags}
+    gone = [t for t in mass["you"] + mass["model"] if same(t) in keys]
+    mass["you"] = [t for t in mass["you"] if same(t) not in keys]
+    mass["model"] = [t for t in mass["model"] if same(t) not in keys]
+    return {**record, "mass": mass}, list(dict.fromkeys(gone))
 
 
 def hand_edit(record: dict[str, Any], action: str, tag: str, held: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
@@ -275,6 +347,13 @@ def hand_edit(record: dict[str, Any], action: str, tag: str, held: list[str] | t
     if not tag:
         raise TagWorkError("Type the tag to add.")
     key = same(tag)
+    mass = mass_part(record)
+    if action == "out" and key in {same(t) for t in mass["you"] + mass["model"]}:
+        # A mass tag taken off this one image: it goes, and the model's mass run will not put it back here.
+        record, _ = mass_remove(record, [tag])
+        record["mass"]["off"] = [t for t in record["mass"]["off"] if same(t) != key] + [tag]
+        if key not in {same(t) for t in final_tags(record, (), held)}:
+            return record
     hand = {k: list((record.get("hand") or {}).get(k) or []) for k in ("keep", "drop", "add")}
     without = lambda items: [t for t in items if same(t) != key]      # noqa: E731
     original = {same(t) for t in record.get("original") or []}
@@ -381,7 +460,13 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         how = ("held" if key in held_keys and key not in hand_back else
                "back" if key in hand_back and key not in by_model else "unplaced" if key in unplaced else "unsure" if key in unsure else "plain")
         keep_row.append({"tag": tag, "how": how})
-    add_row = [{"tag": t, "by": who(same(t), True)} for t in final if same(t) not in {same(o) for o in original}]
+    mass = mass_part(record)
+    without = {same(t) for t in final_tags(_without_mass(record), first, held)}
+    mass_by = {**{same(t): "model" for t in mass["model"]}, **{same(t): "you" for t in mass["you"]}}
+    # FROM MASS ADD: the tags that are in the list only because of the mass stage, each with who put it there.
+    mass_row = [{"tag": t, "by": mass_by[same(t)]} for t in final if same(t) in mass_by and same(t) not in without]
+    in_mass = {same(item["tag"]) for item in mass_row}
+    add_row = [{"tag": t, "by": who(same(t), True)} for t in final if same(t) not in {same(o) for o in original} and same(t) not in in_mass]
     remove_row = [{"tag": t, "by": "you" if same(t) in held_keys else who(same(t), False)} for t in in_order(original, first) if same(t) not in final_keys]
     notes_round = record.get("notes_round")
     changed_by_notes = None
@@ -399,7 +484,10 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         return {k: one.get(k) for k in ("at", "model", "thinking", "thought", "seconds", "error", "reply", "notes", "audit_reply")} | {
             "problems": list((one.get("settled") or {}).get("notes") or []), "fields": one.get("fields")}
 
-    return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row,
+    run = mass.get("run") or {}
+    return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row, "mass": mass_row,
+            # The model's mass run on this image, in short: when, what it was asked about and what went wrong.
+            "mass_run": {k: run.get(k) for k in ("at", "model", "asked", "present", "error", "votes_asked", "votes_lost", "key")} if run else None,
             "remove": remove_row, "unsure": in_order(list(settled.get("unsure") or []), first),
             # The trigger word is held back, not left unplaced: it is never sent, so the model cannot place it.
             "unplaced": in_order([t for t in settled.get("unplaced") or [] if same(t) not in held_keys], first),
@@ -616,8 +704,10 @@ class TagWorkJob:
                     earlier = fresh.get("tagcheck") or {}
                     # A new check replaces the old one. Your tag notes are kept, ready to send again; hand edits were
                     # made against the old answer, so they go.
+                    # Mass tags are kept: they were decided for the image, not against the old answer.
                     record = {"original": tags, "held": holding, "recipe": recipe, "hint": tidy_hint(hint), "facts": facts, "check": result,
-                              "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []}}
+                              "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []},
+                              "mass": earlier.get("mass")}
                 else:
                     record = dict(image.get("tagcheck") or {})
                     check = record["check"]

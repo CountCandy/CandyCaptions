@@ -100,6 +100,15 @@ result with its image (the store's `critique` column); a result belongs to the e
 date once that text changes. Candy Factory and the Sorting Table show it (a high flag is the "bad apple" reason,
 first in the order), and Sweet Talk's first message carries it as possible mistakes, never as facts.
 
+The mass stage in Label Maker puts tags on many images at once, after the check: the owner's mass add
+(`/api/tags/mass`) and the model placing the owner's own tags (`owntags.py`; dataset setting `own_tags`, one
+"tag: meaning" per line; prompt recipe step "owntags", `prompts/own_tags.txt`; JSON with "present" and "absent";
+`audit_votes` requests per image, majority decides). Both are kept in the review record's `mass` part ("you",
+"model", "off", "run") and shown in the FROM MASS ADD row; a mass tag the owner takes off an image goes to "off"
+and the model does not put it back. A new check keeps `mass`. Typed tags go through `tagcheck.typed_tags`: commas
+split, underscores become spaces. Taste Test's "Your own tags" (`owntags.plan`, kind "owntags") runs one request per
+seed and changes no review.
+
 `tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 
