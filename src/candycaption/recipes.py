@@ -54,7 +54,9 @@ EDITABLE = ("kind", "system", "request", "tags_line", "facts_line", "note_line",
 FACTS_LINE = "Facts about every image in this dataset, from the owner: {facts}"
 # The Concept recipe's line for the owner to fill in, and the test that it was.
 CONCEPT_BLANK = "(write the concept here"
-BUILTIN_DEFAULTS = {"style": "style-2step", "character": "character-2step", "concept": "concept-2step", "tags": "prompt-c"}
+# Character: the full-look recipe since 11 December. The owner's characters are drawn, never real people, and vary
+# from image to image, so leaving the "fixed" traits out of the caption taught the LoRA the slips as well.
+BUILTIN_DEFAULTS = {"style": "style-2step", "character": "character-full-2step", "concept": "concept-2step", "tags": "prompt-c"}
 
 
 def _prompt(name: str) -> str:
@@ -141,6 +143,11 @@ def builtin_recipes() -> list[dict[str, Any]]:
         _two_step("character-2step", "Character, two-step", "character",
                   "Two requests for a character LoRA: a fact sheet from the image, then the caption from the image, the fact "
                   "sheet, the tags and your hints, leaving out the character's fixed traits and name.", "character_2step.txt"),
+        _two_step("character-full-2step", "Character, two-step, full look", "character",
+                  "For a character whose look is not the same in every image (an eye color that is off, a tail or fur that "
+                  "is sometimes missing). The same two requests, but the caption describes the character in full as this "
+                  "image draws them: hair, eyes, skin and every non-human feature, with where it sits. Only what is drawn "
+                  "goes in; nothing is filled in from the character's usual look. Not tested yet.", "character_full_2step.txt"),
         _two_step("concept-2step", "Concept, two-step", "concept",
                   "Two requests for a concept LoRA: a fact sheet from the image, then the caption from the image, the fact "
                   "sheet, the tags and your hints, leaving the concept out. Write your concept on the line near the top of "
