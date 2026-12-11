@@ -331,3 +331,17 @@ def test_step_2_audits_the_fact_sheet_and_gaze_is_no_longer_held_back(data_dir):
         assert 'say "looking at the viewer" whenever the eyes make direct eye contact' in recipe["sheet_system"]
         assert "Never assume a character is looking at the viewer" not in recipe["sheet_system"]
         assert "closed, hidden, or too small to tell, do not guess" in recipe["sheet_system"]
+
+
+def test_the_full_look_character_recipe_describes_the_character_as_drawn(data_dir):
+    """Owner, 11 December: drawn characters vary from image to image (an eye color that is off, fur or a tail that
+    is missing), so the Character default describes the whole look as each image draws it."""
+    book = {r["id"]: r for r in recipes.load_recipes()}
+    full, old = book["character-full-2step"], book["character-2step"]
+    assert full["default"] and not old["default"] and full["kind"] == "character" and recipes.two_step(full) and full["step2_image"]
+    assert "Do not describe the character's fixed traits" in old["system"] and "fixed traits" not in full["system"]
+    for said in ("Describe the character's whole look as this image draws it", "Describe only what this image shows",
+                 "say what it is and where it sits", "where this image plainly draws the character another way, the image wins",
+                 "Do not name the character", "Before writing, explicitly verify five error-prone areas"):
+        assert said in full["system"], said
+    assert full["sheet_system"] == old["sheet_system"] and full["request"] == old["request"]          # only step 2's wording differs

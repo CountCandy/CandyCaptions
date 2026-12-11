@@ -39,7 +39,7 @@ def record(project, rel):
 
 
 def test_the_recipe_is_the_kinds_default_unless_one_is_picked(data_dir):
-    assert factory.caption_recipe({"prefill_id": "character"})["id"] == "character-2step"      # the two-step recipes are the defaults
+    assert factory.caption_recipe({"prefill_id": "character"})["id"] == "character-full-2step" # the two-step recipes are the defaults
     assert factory.caption_recipe({})["id"] == "style-2step"
     assert factory.caption_recipe({"prefill_id": "style", "caption_recipe": "writing-v2"})["id"] == "writing-v2"
     assert factory.caption_recipe({"prefill_id": "style", "caption_recipe": "style"})["id"] == "style"          # the one-request recipe is still there

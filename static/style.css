@@ -676,3 +676,10 @@ td.taste-now { color: var(--accent); font-weight: 600; }
 
 /* In a fold-out's rows of small number boxes, a label that wraps to two lines must not push its box out of line. */
 details .fields { align-items: end; }
+
+/* Label Maker: each image's own search box, and what it does to that image's tags. */
+.tagrev-find { display: flex; align-items: center; gap: var(--s3); margin: var(--s1) 0 var(--s2); }
+.tagrev-find input { flex: 0 1 280px; min-width: 0; }
+.tagrev [data-tag].dim { opacity: 0.28; }
+.tagrev [data-tag].found { outline: 2px solid var(--focus-color); outline-offset: 1px; }
+.tagrev-fold { margin-left: 0; }

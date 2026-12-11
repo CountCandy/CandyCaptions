@@ -5,6 +5,8 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 // Fold-out sections (<details>) that stay as you left them. A page rebuilds its cards whenever a value changes, and
 // a rebuilt fold-out would snap shut; one made with { keep: 'a name' } remembers whether it was open.
+// Each name must belong to one fold-out on the page at a time. Shared by several (one per image, say), closing one
+// is undone by the others: each open one reports "open" again when it is put back on the page.
 const KEPT_OPEN = new Map();
 
 function h(tag, attrs, ...children) {
@@ -348,7 +350,7 @@ function hintBox(id, value, onsave, attrs = {}) {
         status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
         if (onsave) onsave(saved);
     }));
-    return h('div', attrs, h('label', null, 'Hint', status), area, hintTip());
+    return h('div', attrs, h('label', null, 'Hint', status), area);
 }
 
 // What is worth putting in a hint: the few things a vision model reliably gets wrong. From the owner's tests.
@@ -359,8 +361,9 @@ const HINT_TIPS = [
     ['Unusual anatomy and shapes', 'four arms (upper clasped, lower folded); folded mermaid tail (not wings or pants)'],
     ['Who is who', 'left girl (blonde, recurve bow) looks at the right girl (white hair, kyudo outfit)'],
     ['A quick "not"', 'black bow hairband (not rabbit ears); arms empty behind her back (not holding paper)']];
+// Shown once, in Pantry (Images), where the hints are written.
 function hintTip() {
-    return h('details', { class: 'hint-tip', keep: 'hint-tip' }, h('summary', null, 'What makes a good hint?'),
+    return h('details', { class: 'hint-tip', keep: 'pantry-hint-tip' }, h('summary', null, 'What makes a good hint?'),
         h('p', null, 'One to three short phrases are enough. Skip what the model sees anyway (hair color, plain clothing, a standard pose) and spend the words here:'),
         h('ul', null, HINT_TIPS.map(([what, example]) => h('li', null, h('b', null, what), ': ', example))));
 }
