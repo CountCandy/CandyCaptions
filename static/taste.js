@@ -20,7 +20,9 @@
         ['hybrid-b', 'Hybrid B', 'three taggers vote; weak lone tags are dropped by code; the model audits the rest, picks one where tags cannot all be true, and picks the viewpoint, framing and gaze from menus']];
     // Bad Apples (the caption check): which methods run, on which captions, and which results are shown.
     const applePicked = { methods: new Set(['both']), source: 'files', sourceArm: '', recipe: 'critic', thinking: true, show: 'all' };
-    let what = ['caption', 'tags', 'tagging', 'levels', 'apples'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
+    // Your own tags: the list being tried (null until the page gives the dataset's), the prompts, the seeds.
+    const ownPicked = { list: null, arms: new Set(), seeds: '1, 2, 3', thinking: true };
+    let what = ['caption', 'tags', 'tagging', 'levels', 'apples', 'owntags'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
         hints: 'with', notes: 'now', seeds: '1' };
@@ -68,6 +70,7 @@
     // --- Run -----------------------------------------------------------------
 
     function showRequest() {
+        if (what === 'owntags') { toast('The request is built for each image as the test runs. Every answer has a "Request" button once it is done.'); return; }
         if (what === 'apples') { toast('The critic\'s request is built from each caption as the check runs. Every critic result has a "Request" button once it is done.'); return; }
         if (what === 'tagging') { toast('A tagging-system test builds each request from the taggers\' readings as it runs. Every result has a "Request" button once it is done.'); return; }
         if (what === 'tags') {
@@ -97,7 +100,7 @@
     }), 300);
 
     function whatField(busy) {
-        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['tagging', 'Tagging systems'], ['levels', 'Tagger thresholds'], ['apples', 'Caption check']], what, (value) => {
+        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['tagging', 'Tagging systems'], ['levels', 'Tagger thresholds'], ['owntags', 'Your own tags'], ['apples', 'Caption check']], what, (value) => {
             what = value;
             localStorage.setItem('tasteWhat', value);
             warnings = [];
@@ -137,6 +140,7 @@
         if (what === 'tagging') return systemsRunCard();
         if (what === 'levels') return levelsRunCard();
         if (what === 'apples') return applesRunCard();
+        if (what === 'owntags') return ownRunCard();
         const set = inTest();
         const modes = picked.hints === 'both' ? 2 : 1;
         const seeds = picked.seeds.split(/[\s,]+/).filter(Boolean);
@@ -298,6 +302,88 @@
             h('div', { class: 'card-foot' }, go, busy ? stopButton() : null));
     }
 
+
+    // --- Your own tags: trying the list and its meanings -----------------------
+    function ownRunCard() {
+        const busy = running();
+        if (ownPicked.list === null) ownPicked.list = page.own_tags || '';
+        const prompts = book.recipes.filter((r) => r.step === 'owntags');
+        if (!ownPicked.arms.size || ![...ownPicked.arms].every((id) => prompts.some((r) => r.id === id))) ownPicked.arms = new Set([(prompts[0] || {}).id].filter(Boolean));
+        const set = inTest();
+        const seeds = ownPicked.seeds.split(/[\s,]+/).filter(Boolean);
+        const lines = ownPicked.list.split('\n').filter((l) => l.trim()).length;
+        const total = ownPicked.arms.size * set.length * seeds.length;
+        const pinned = page.images.filter((i) => i.pinned).length;
+        const go = h('button', { disabled: busy || !lines || !set.length || !seeds.length || !App.settings.model, onclick: (e) => act(e.target, async () => {
+            live.clear();
+            const started = await api('/api/trials/start', 'POST', { kind: 'owntags', label: picked.label, own_tags: ownPicked.list, arms: [...ownPicked.arms], seeds,
+                thinking: ownPicked.thinking, images: picked.images, limit: picked.limit });
+            page = started;
+            watch();
+            openTrial = started.trial_id;
+            shownHints = null;
+            render();
+        }) }, busy ? 'Running…' : `Run the test (${total} answers)`);
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', null, 'Your own tags', h('span', { class: 't-plain' }, 'does the model place them right?'))),
+            whatField(busy),
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Try your own tags and their meanings on a few images before using them in Label Maker (Tags). Each seed is one request, so you see how steady the answer is. No review and no tag file is changed.'),
+            field('Tags to try', h('textarea', { rows: 5, value: ownPicked.list, disabled: busy, spellcheck: 'true', placeholder: 'horn eyebrows: small horns or spikes where the eyebrows would be',
+                oninput: (e) => { ownPicked.list = e.target.value; }, onchange: () => renderLeft() }),
+                { plain: 'one per line, "tag: what it means"', help: 'It starts as the list from Label Maker. Changes here are only for this test; copy a wording that works back into Label Maker.' }),
+            prompts.length > 1 ? field('Prompts', h('div', { class: 'stack' }, prompts.map((r) => choice('checkbox', `${r.name}${r.edited ? ' · edited' : ''}`, { checked: ownPicked.arms.has(r.id), disabled: busy,
+                onchange: (e) => { if (e.target.checked) ownPicked.arms.add(r.id); else ownPicked.arms.delete(r.id); renderLeft(); } }))), { help: 'Each prompt is an arm on the same images and seeds.' }) : null,
+            field('Images', segmented([['all', `Every image (${page.images.length})`], ['pins', `Pinned (${pinned})`]], picked.images, (value) => { picked.images = value; renderLeft(); }, { label: 'Images', disabled: busy }),
+                { help: 'Pin images where you know the answer, including some that lack a feature: those are the ones worth testing.' }),
+            h('div', { class: 'fields' },
+                field('Seeds', h('input', { type: 'text', value: ownPicked.seeds, disabled: busy, onchange: (e) => { ownPicked.seeds = e.target.value; renderLeft(); } }), { help: 'One answer per seed.' }),
+                field('Time limit', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 30, max: 3600, value: picked.limit, disabled: busy, onchange: (e) => { picked.limit = Number(e.target.value) || 600; } }), h('span', null, 'seconds')))),
+            choice('checkbox', 'Thinking on', { checked: ownPicked.thinking, disabled: busy, onchange: (e) => { ownPicked.thinking = e.target.checked; } }),
+            field('Name this test', h('input', { type: 'text', value: picked.label, disabled: busy, placeholder: 'such as "tail meaning, second wording"', oninput: (e) => { picked.label = e.target.value; } })),
+            h('p', { class: 't-meta' }, `Model: ${App.settings.model || 'none chosen'} · ${App.settings.requests_at_once || 4} at once · the audit's temperature and thinking room`),
+            h('div', { class: 'card-foot' }, go, busy ? stopButton() : null));
+    }
+
+    function ownResultsCard(d) {
+        const zero = (n) => n || h('span', { class: 'muted' }, '0');
+        return h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+                h('h2', null, 'Results', h('span', { class: 't-plain' }, d.label)),
+                h('div', { class: 'row' },
+                    h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
+                    h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request and reply' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Your own tags · ${d.model} · seeds ${d.seeds.join(', ')} · ${d.count} answers · Label Maker asks ${d.votes_in_use === 1 ? 'once' : `${d.votes_in_use} times`} per image and takes the majority`),
+            h('div', { class: 'table-wrap' }, h('table', null,
+                h('thead', null, h('tr', null, d.arms.length > 1 ? h('th', null, 'Prompt') : null, h('th', null, 'Tag'), h('th', { class: 'num' }, 'Images'),
+                    h('th', { class: 'num', title: 'Every seed said the image shows it' }, 'Present on every seed'), h('th', { class: 'num', title: 'No seed said the image shows it' }, 'Present on none'),
+                    h('th', { class: 'num', title: 'Some seeds said present and some absent: the model is unsure on these images' }, 'Seeds disagree'))),
+                h('tbody', null, d.summary.map((s) => h('tr', null, d.arms.length > 1 ? h('td', null, s.name) : null, h('td', { title: s.meaning }, s.tag), h('td', { class: 'num' }, s.images),
+                    h('td', { class: 'num' }, zero(s.always)), h('td', { class: 'num' }, zero(s.never)), h('td', { class: 'num' }, zero(s.split))))))),
+            h('p', { class: 't-help', style: 'margin-top:8px' }, 'How to read it. Go through the images and see whether each tag sits where it should. A tag the seeds disagree on is one the model is unsure of there: say more exactly what to look for in its meaning, and run again. The app does not judge whether an answer is right.'),
+            d.images.map((block) => h('div', { class: 'taste-grid', style: 'grid-template-columns:96px minmax(0, 1fr)' },
+                h('div', null,
+                    h('img', { src: thumbUrl(block.image_id), loading: 'lazy', style: 'cursor:zoom-in', title: 'Click to see the image at full size', onclick: () => viewImage(block.image_id, block.rel), ...pictureSize(block.image_id) }),
+                    h('div', { class: 'hint', style: 'word-break:break-all' }, block.rel),
+                    block.note ? h('p', { class: 'hint' }, h('b', null, 'Hint: '), block.note) : null),
+                h('div', null, d.arms.filter((a) => block.cells[a.id]).map((a) => {
+                    const asked = block.asked[a.id], steady = block.steady[a.id], cells = [...block.cells[a.id]].sort((x, y) => x.seed - y.seed);
+                    return h('div', { class: 'taste-result' },
+                        h('div', { class: 'spread' }, h('b', null, d.arms.length > 1 ? a.name : 'The model\'s answers'), h('span', { class: 't-meta' }, `${asked} of ${cells.length} answers read`)),
+                        h('div', { class: 'chips', style: 'margin:8px 0' }, d.items.map((item) => {
+                            const n = steady[item.tag];
+                            return n === asked && asked ? chip('ok', `${item.tag} · every seed`, { title: item.meaning })
+                                : n === 0 ? tag(`${item.tag} · no seed`, { class: 'taste-below', title: item.meaning })
+                                    : chip('warn', `${item.tag} · ${n} of ${asked}`, { title: `The seeds disagree. ${item.meaning}` });
+                        })),
+                        cells.map((c) => h('details', { keep: `own-${d.id}-${block.image_id}-${a.id}-${c.seed}` },
+                            h('summary', { class: 'hint' }, `Seed ${c.seed}: ${c.error ? 'needs a look' : `present: ${c.present.join(', ') || 'none'}`} · ${c.seconds} s`),
+                            c.error ? notice('warn', c.error) : null,
+                            h('pre', { class: 'payload' }, c.check.reply || '(no reply)'),
+                            c.check.reasoning ? h('details', { class: 'taste-think' }, h('summary', null, 'Thinking'), h('pre', null, c.check.reasoning)) : null,
+                            h('button', { class: 'ghost small', onclick: () => requestOverlay(`${a.name}, ${block.rel}, seed ${c.seed}`, c.check.request, c.check.message || '') }, 'Request'))));
+                })))));
+    }
+
     // --- Bad Apples: the caption check ---------------------------------------
     const APPLE_METHODS = [
         ['code', 'A: cross-checks', 'Code compares each caption with its tags: gaze, framing, eye and hair color, clothing color, things left out. No model is asked, so it takes no time.'],
@@ -403,7 +489,7 @@
             h('div', { class: 'card-head' }, h('h2', null, 'Now running', h('span', { class: 't-plain' }, page.trials.length && page.trials[0].id === job.trial_id ? page.trials[0].label : ''))),
             h('div', { class: 'progress' },
                 h('div', { class: 'progress-top' },
-                    h('span', null, job.step ? `${job.step} · ` : '', `${job.done} of ${job.total} ${job.kind === 'tags' ? 'tag checks' : job.kind === 'tagging' ? 'tag lists' : job.kind === 'apples' ? 'caption checks' : 'captions'} done`, job.failed ? `, ${job.failed} need a look` : ''),
+                    h('span', null, job.step ? `${job.step} · ` : '', `${job.done} of ${job.total} ${job.kind === 'tags' ? 'tag checks' : job.kind === 'tagging' ? 'tag lists' : job.kind === 'apples' ? 'caption checks' : job.kind === 'owntags' ? 'answers' : 'captions'} done`, job.failed ? `, ${job.failed} need a look` : ''),
                     h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the requests in flight finish, no new one starts.'
                         : cards.length ? `${cards.length} in flight now, up to ${job.at_once || 1} at once` : 'Getting ready…')),
                 h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` }))),
@@ -432,7 +518,7 @@
                 h('thead', null, h('tr', null, h('th', null, 'Test'), h('th', null, 'Arms'), h('th', { class: 'num' }, 'Images'), h('th', null, 'Hints'), h('th', { class: 'num' }, 'Results'), h('th'))),
                 h('tbody', null, page.trials.map((t) => h('tr', { class: t.id === openTrial ? 'selected' : '', 'data-trial': t.id },
                     h('td', null, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openTrial = t.id; shownHints = null; markOpenTest(); refreshResults(); } }, t.label),
-                        h('div', { class: 't-meta' }, `${t.kind === 'tags' ? 'Tag check · ' : t.kind === 'tagging' ? 'Tagging systems · ' : t.kind === 'apples' ? 'Caption check · ' : ''}${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
+                        h('div', { class: 't-meta' }, `${t.kind === 'tags' ? 'Tag check · ' : t.kind === 'tagging' ? 'Tagging systems · ' : t.kind === 'apples' ? 'Caption check · ' : t.kind === 'owntags' ? 'Your own tags · ' : ''}${new Date(t.created * 1000).toLocaleString()} · ${t.model || 'model not recorded'}`)),
                     h('td', null, t.arms.join(' · ')),
                     h('td', { class: 'num' }, t.images),
                     h('td', null, t.hints),
@@ -474,6 +560,7 @@
         if (d.kind === 'tags') return tagResultsCard(d);
         if (d.kind === 'tagging') return systemsResultsCard(d);
         if (d.kind === 'apples') return applesResultsCard(d);
+        if (d.kind === 'owntags') return ownResultsCard(d);
         const columns = `120px repeat(${d.arms.length}, minmax(0, 1fr))`;
         const wantsThinking = d.arms.filter((a) => a.thinking).map((a) => a.id);
         const surprise = d.summary.filter((s) => (wantsThinking.includes(s.arm) ? s.thought < s.captions + s.failed : s.thought > 0));
@@ -850,6 +937,8 @@
         }),
         reset: () => { openTrial = null; shownHints = null; resultsSlot = null; },
         // From Recipe Box (Prompts): tick this recipe as an arm, keeping the ones already ticked to compare with.
+        // From Label Maker (Tags): try the dataset's own tags here before the model places them for real.
+        tryOwnTags: () => { ownPicked.list = null; what = 'owntags'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
         // From Recipe Box (Prompts): use this critic prompt in Bad Apples (the caption check).
         useCritic: (id) => { applePicked.recipe = id; what = 'apples'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
         useRecipe: (id) => { picked.arms.add(id); what = 'caption'; localStorage.setItem('tasteWhat', what); showTab('bench'); },

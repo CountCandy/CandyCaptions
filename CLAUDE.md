@@ -51,7 +51,11 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   (Style, Character, Concept) or any kind; tag-check recipes are picked in Label Maker. Built-in prompt text lives in
   `prompts/`.
   A test result is tied to the exact recipe it ran with, and the exact request is always available.
-- The trigger word is never sent to the model, and the tag check (and the hybrid audit) always keeps it.
+- The trigger word is never sent to the model, and the tag check (and the hybrid audit) always keeps it. One
+  exception, off unless the owner ticks it per dataset (`caption_name`): the step that writes the caption is told
+  the character's name is the trigger word (`recipes.NAME_LINE`, `factory.run_recipe`), so the captions carry it
+  too. The fact sheet step, the tag steps and the own-tags stage are never told. A caption without the exact word
+  is flagged by the code checks; the critic and Sweet Talk are told the name is meant.
 - A sampling setting the backend ignores (`backends.py`) is never sent and is grayed out in the UI.
   LM Studio's chat endpoint does not list Min P, so it is not sent there; the owner sets it in LM Studio.
 - Tests and recipes write nothing into the dataset folder. The app's own data lives in its data folder.
@@ -99,6 +103,15 @@ temperature 0.2. Candy Factory's step 7 (`apples.CheckRun`) runs it over the dat
 result with its image (the store's `critique` column); a result belongs to the exact caption it read and is out of
 date once that text changes. Candy Factory and the Sorting Table show it (a high flag is the "bad apple" reason,
 first in the order), and Sweet Talk's first message carries it as possible mistakes, never as facts.
+
+The mass stage in Label Maker puts tags on many images at once, after the check: the owner's mass add
+(`/api/tags/mass`) and the model placing the owner's own tags (`owntags.py`; dataset setting `own_tags`, one
+"tag: meaning" per line; prompt recipe step "owntags", `prompts/own_tags.txt`; JSON with "present" and "absent";
+`audit_votes` requests per image, majority decides). Both are kept in the review record's `mass` part ("you",
+"model", "off", "run") and shown in the FROM MASS ADD row; a mass tag the owner takes off an image goes to "off"
+and the model does not put it back. A new check keeps `mass`. Typed tags go through `tagcheck.typed_tags`: commas
+split, underscores become spaces. Taste Test's "Your own tags" (`owntags.plan`, kind "owntags") runs one request per
+seed and changes no review.
 
 `tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.

@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import natural_key
-from . import apples, factory, multitag, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
+from . import apples, factory, multitag, owntags, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -68,6 +68,7 @@ class State:
     tag_work: "tagcheck.TagWorkJob | None" = None
     factory: "factory.CaptionRun | None" = None
     check: "apples.CheckRun | None" = None
+    own: "owntags.OwnTagsJob | None" = None
 
 
 state = State()
@@ -95,6 +96,8 @@ def something_running() -> str | None:
         return "The captions are being written in the Candy Factory (Run) tab."
     if state.trial_job and state.trial_job.busy:
         return "A taste test is running."
+    if state.own and state.own.busy:
+        return "Your own tags are being placed in the Label Maker (Tags) tab."
     if state.check and state.check.busy:
         return "The captions are being checked in the Candy Factory (Run) tab."
     if state.style_job and state.style_job.busy:
@@ -342,6 +345,7 @@ async def open_dataset(body: dict = Body(...)):
     state.hybrid_job = None
     state.factory = None
     state.check = None
+    state.own = None
     settings = load_settings()
     settings["recent"] = ([str(proj.folder)] + [r for r in settings.get("recent", []) if r != str(proj.folder)])[:5]
     save_settings(settings)
@@ -715,7 +719,8 @@ def trials_payload() -> dict[str, Any]:
                        "notes": len(config.get("notes") or {})})
     job = state.trial_job
     return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"},
-            "hybrid_installed": multitag.status()["installed"], "caption_tests": caption_tests}
+            "hybrid_installed": multitag.status()["installed"], "caption_tests": caption_tests,
+            "own_tags": proj.store.settings().get("own_tags") or ""}
 
 
 @app.get("/api/trials")
@@ -802,6 +807,8 @@ def factory_payload() -> dict[str, Any]:
         "images": rows,
         "job": state.factory.status() if state.factory else {"state": "idle"},
         "check_job": state.check.status() if state.check else {"state": "idle"},
+        # The trigger word, and whether the captions are to carry it as the character's name.
+        "name": {"trigger": (ds.get("trigger") or "").strip(), "on": bool(ds.get("caption_name")), "tagged": sum(1 for r in tag_rows if r["tags_now"])},
         "critic": {"model": settings.get("critic_model") or "", "method": settings.get("critic_method") or "both",
                    "thinking": settings.get("critic_thinking", True) is not False,
                    "methods": [{"id": key, "name": name, "about": about} for key, (name, about) in apples.METHODS.items()]},
@@ -876,7 +883,7 @@ async def factory_start(body: dict = Body(default={})):
     images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     # A run of chosen images ("Write it again") makes their fact sheets again too; so does "Every image" when asked.
-    job.start(images, factory.caption_recipe(proj.store.settings()), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
+    job.start(images, factory.run_recipe(proj), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
     state.factory = job
     return await asyncio.to_thread(factory_payload)
 
@@ -1097,6 +1104,10 @@ def tags_payload() -> dict[str, Any]:
     proj, settings = project(), load_settings()
     ds = proj.store.settings()
     rows = tagcheck.review_rows(proj)
+    own_key = owntags.list_key(owntags.parse_list(ds.get("own_tags") or ""))
+    for r in rows:
+        if r.get("mass_run"):
+            r["mass_run"]["stale"] = r["mass_run"].get("key") != own_key
     return {
         "images": rows,
         "job": state.tag_work.status() if state.tag_work else {"state": "idle"},
@@ -1114,7 +1125,13 @@ def tags_payload() -> dict[str, Any]:
                    "to_do": {s: sum(1 for r in rows if not (r["checked"] and r.get("system") == s and not r.get("stale"))) for s in multitag.SYSTEMS}},
         "jars": [{k: p.get(k) for k in ("id", "name", "why", "tags", "active")} for p in presets_for(load_wordlists(), ds)],
         "lists": {k: ds.get(k) for k in ("trigger", "tags_trigger_first", "tags_first", "tags_never", "tags_drop_general",
-                                         "tags_locked")},
+                                         "tags_locked", "own_tags", "own_recipe")},
+        # The mass stage: the model placing your own tags. How many checked images have no answer for the list as
+        # it is written now, and the prompts it can use.
+        "own": {"job": state.own.status() if state.own else {"state": "idle"}, "items": owntags.parse_list(ds.get("own_tags") or ""),
+                "to_do": len(owntags.todo(proj, "new")), "votes": multitag.config(settings)["audit_votes"],
+                "recipes": [{"id": r["id"], "name": r["name"], "edited": bool(r.get("edited"))} for r in recipes.load_recipes() if r["step"] == "owntags"],
+                "recipe": owntags.own_recipe(ds.get("own_recipe") or "")["id"]},
         "recipes": [{"id": r["id"], "name": r["name"], "default": r["default"], "edited": bool(r.get("edited"))}
                     for r in recipes.load_recipes() if r["step"] == "tags"],
         "recipe": recipes.tag_recipe(ds)["id"],
@@ -1187,7 +1204,62 @@ async def tags_status():
     """Only the progress of the tag check or tag notes, and of the tagger."""
     return {"job": state.tag_work.status() if state.tag_work else {"state": "idle"},
             "tag_job": state.tag_job.status() if state.tag_job else {"state": "idle"},
-            "hybrid_job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"}}
+            "hybrid_job": state.hybrid_job.status() if state.hybrid_job else {"state": "idle"},
+            "own_job": state.own.status() if state.own else {"state": "idle"}}
+
+
+@app.exception_handler(owntags.OwnTagError)
+async def own_tag_error(_: Request, exc: owntags.OwnTagError):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.post("/api/tags/mass")
+async def tags_mass(body: dict = Body(...)):
+    """The owner's mass add: put these tags on every image listed, or take mass tags back off them. Only reviewed
+    images take part, and no tag file changes."""
+    proj = project()
+    tags = tagcheck.typed_tags(str(body.get("tags") or ""))
+    if not tags:
+        raise fail(400, "Type the tags to add, with a comma between them.")
+    held = tagcheck.held_tags(proj)
+    ids = {int(i) for i in body.get("ids") or []}
+    changed = touched = 0
+    for image in proj.store.images():
+        record = image.get("tagcheck") or {}
+        if image["id"] not in ids or not record.get("check"):
+            continue
+        if body.get("action") == "remove":
+            record, moved = tagcheck.mass_remove(dict(record), tags)
+        else:
+            record, moved = tagcheck.mass_add(dict(record), tags, "you", held)
+        if moved:
+            proj.store.update_image(image["id"], tagcheck=record)
+            changed += len(moved)
+            touched += 1
+    return {**await asyncio.to_thread(tags_payload), "mass_result": {"tags": tags, "changes": changed, "images": touched,
+                                                                      "action": "remove" if body.get("action") == "remove" else "add"}}
+
+
+@app.post("/api/tags/own")
+async def tags_own(body: dict = Body(default={})):
+    """The model places your own tags: scope "new" (no answer for the list as it is now) or "all", or the ids given."""
+    proj, settings = project(), load_settings()
+    if (busy := something_running()):
+        raise fail(409, f"{busy} Wait for it to finish first.")
+    ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
+    job = owntags.OwnTagsJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
+    job.start(owntags.todo(proj, "all" if body.get("scope") == "all" else "new", ids))
+    state.own = job
+    return await asyncio.to_thread(tags_payload)
+
+
+@app.get("/api/tags/{image_id}/own")
+async def tags_own_detail(image_id: int):
+    """One image's answer about your own tags: what was sent and each vote's reply and thinking."""
+    run = ((image_or_404(image_id).get("tagcheck") or {}).get("mass") or {}).get("run")
+    if not run:
+        raise fail(404, "The model has not been asked about your own tags on this image yet.")
+    return run
 
 
 @app.post("/api/tags/stop")
@@ -1196,6 +1268,8 @@ async def tags_stop():
         state.tag_work.stop()
     if state.hybrid_job and state.hybrid_job.busy:
         state.hybrid_job.stop()
+    if state.own and state.own.busy:
+        state.own.stop()
     return await asyncio.to_thread(tags_payload)
 
 
@@ -1254,7 +1328,13 @@ async def tags_hand(image_id: int, body: dict = Body(...)):
     image, record = _record(image_id)
     if not record.get("check"):
         raise fail(409, "Check this image's tags first. Hand edits are made on top of the model's check.")
-    record = tagcheck.hand_edit(record, str(body.get("action") or ""), str(body.get("tag") or ""), tagcheck.held_tags(project()))
+    action = str(body.get("action") or "")
+    # A typed line can hold several tags with commas between them; a click on one tag is that tag whole.
+    typed = tagcheck.typed_tags(str(body.get("tag") or "")) if action == "add" else [str(body.get("tag") or "")]
+    if not typed:
+        raise fail(400, "Type the tag to add.")
+    for one in typed:
+        record = tagcheck.hand_edit(record, action, one, tagcheck.held_tags(project()))
     project().store.update_image(image_id, tagcheck=record)
     return tagcheck.view(project().store.image(image_id), tagger.split_tags(project().read_tags(image)), tagcheck.first_tags(project()),
                          tagcheck.held_tags(project()), tagcheck.known_facts(project()))

@@ -11,7 +11,7 @@ Cover these in this order, giving the most words to what is most prominent in th
 
 Rules:
 - Do not describe the character's fixed traits: face, hair, eye color, skin and body. Mention their appearance only where it differs from their usual look, such as a new hairstyle.
-- Do not name the character. Refer to them plainly, such as "the girl" or "the character".
+- Name the character only when the owner gives a name for them ("The character's name is ..."). Then use that name, spelled exactly as given, the first time the character is mentioned, and refer to them plainly after that. When no name is given, do not name the character: refer to them plainly, such as "the girl" or "the character".
 - Describe only what is visible. If you are not sure of something, leave it out. Never guess, and never use words like "appears to", "seems", "possibly", "as if" or "suggesting".
 - Do not mention what is absent. The one exception: a speech or thought bubble with nothing in it is called empty.
 - Never say the subject's own left or right for a body part. Say "one hand" and "the other hand", or place things by the sides of the image.

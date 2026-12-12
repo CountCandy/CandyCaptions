@@ -38,7 +38,11 @@ CHECK_LINE = ("A check of this caption found these possible mistakes. They come 
               "be wrong: look at the image, and act on one only where the owner asks or the image agrees.\n{found}")
 
 
-def first_message(caption: str, tags: str, facts: str, hint: str, says: str, found: str = "") -> str:
+NAME_LINE = ("The character's name is {name}. Keep it in the caption exactly as spelled, even if it looks misspelled, "
+             "unless the owner says to take it out.")
+
+
+def first_message(caption: str, tags: str, facts: str, hint: str, says: str, found: str = "", name: str = "") -> str:
     """The first message, after the image: the caption, the tags, the known facts, the hint, what the caption check
     (Bad Apples) found, then the correction. A line with nothing to say is left out."""
     parts = [f"Caption: {caption.strip()}"]
@@ -48,6 +52,8 @@ def first_message(caption: str, tags: str, facts: str, hint: str, says: str, fou
         parts.append(FACTS_LINE.replace("{facts}", tidy(facts)))
     if tidy(hint):
         parts.append(f"Note from the owner: {tidy(hint)}")
+    if name.strip():
+        parts.append(NAME_LINE.replace("{name}", name.strip()))
     if found.strip():
         parts.append(CHECK_LINE.replace("{found}", found.strip()))
     parts.append(f"The owner says: {says.strip()}")
@@ -55,13 +61,13 @@ def first_message(caption: str, tags: str, facts: str, hint: str, says: str, fou
 
 
 def messages(image_url: str, caption: str, tags: str, facts: str, hint: str, turns: list[dict[str, str]], says: str,
-             http_url: str | None = None, found: str = "") -> list[dict[str, Any]]:
+             http_url: str | None = None, found: str = "", name: str = "") -> list[dict[str, Any]]:
     """The whole chat for one image: the earlier turns (what the owner said, what the model answered), then the
     owner's new words."""
     said = [t["says"] for t in turns] + [says]
     out: list[dict[str, Any]] = [
         {"role": "system", "content": PROMPT},
-        {"role": "user", "content": [image_part(image_url, http_url), text_part(first_message(caption, tags, facts, hint, said[0], found))]},
+        {"role": "user", "content": [image_part(image_url, http_url), text_part(first_message(caption, tags, facts, hint, said[0], found, name))]},
     ]
     for turn, next_says in zip(turns, said[1:]):
         out += [{"role": "assistant", "content": turn.get("reply") or ""}, {"role": "user", "content": next_says.strip()}]
@@ -121,7 +127,8 @@ async def reply(project: Project, app_settings: dict[str, Any], image_id: int, t
     # What the caption check found on this exact caption, when it is current. Once the caption has been edited
     # the check is about an older text and is left out.
     found = apples.talk_lines(row.get("critique"))
-    chat = messages(url, row["text"], tags, facts, hint, turns, says, http_url, found)
+    name = tagcheck.caption_name(project)
+    chat = messages(url, row["text"], tags, facts, hint, turns, says, http_url, found, name)
     client = ModelClient(app_settings)
     try:
         sent = await tagcheck.ask(client, app_settings["model"], chat, bool(app_settings.get("sweet_talk_thinking", False)),
@@ -133,4 +140,4 @@ async def reply(project: Project, app_settings: dict[str, Any], image_id: int, t
     return {"reply": caption, "error": sent["error"], "thinking": sent["reasoning"], "thought": sent["thought"],
             "thinking_asked": sent["thinking"], "seconds": sent["seconds"], "request": sent["request"],
             "changes": changes(row["text"], caption) if caption else [],
-            "flags": checks.check(caption, banned) if caption else [], "told": bool(found)}
+            "flags": checks.check(caption, banned, "", name) if caption else [], "told": bool(found)}

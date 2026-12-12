@@ -33,6 +33,13 @@ DEFAULT_DATASET: dict[str, Any] = {
     "tags_trigger_first": True,
     "tags_first": "",
     "tags_never": "",
+    # Write the trigger word into the captions too, as the character's name (owner, 11 December). The trainer mixes
+    # tags and captions, so a trigger word that is only in the tag file is missing on every caption-only step.
+    "caption_name": False,
+    # Your own tags (Label Maker's mass stage): one per line, "tag: what it means". The model puts each one on the
+    # images that show it. Which recipe (step "owntags") asks; empty: the built-in one.
+    "own_tags": "",
+    "own_recipe": "",
     # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".
     "tags_drop_general": False,
     # Tag files that were already there are never changed by anything automatic: the tagger or the lists.

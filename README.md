@@ -255,6 +255,35 @@ To compare the methods or two critic prompts on the same captions, use **Taste T
 the caption files or one recipe of a caption test, runs any of the three methods side by side, and exports the
 result for scoring. The app does not judge whether a flag is right.
 
+### The trigger word in the captions
+
+For a character LoRA, Candy Factory's step 5 has a **Trigger word** box (the same word as in Label Maker; change
+it in either place) and a checkbox, **Write it in the captions too, as the character's name**. Ticked, the step
+that writes the caption is told her name is that word and to spell it exactly, so each caption names her once.
+The trainer mixes tags and captions, so a trigger word that is only in the tag file is missing on every
+caption-only step. A caption that comes back without the exact word is flagged in step 6. This is the only time
+the trigger word is sent to the model; the tag steps and the fact sheet never see it.
+
+### Mass add: tags for many images at once
+
+Above the list in Label Maker, after the tags are checked:
+
+- **Your mass add.** Type tags with commas between them (`furry forehead, horn_eyebrows`) and click **Add to
+  the images shown**. They go on every image in the list; use the search box or the filter first to add them
+  to only some. **Take back off** undoes it.
+- **Your own tags, placed by the model.** For tags of your own that no tagger knows. Write one per line as
+  `tag: what it means`, such as `horn eyebrows: small horns or spikes where the eyebrows would be`. The model
+  looks at each reviewed image and adds a tag only where the image shows what the meaning says. Each image is
+  asked as many times as the audit's "Votes" setting, and the majority decides.
+
+Both land in each image's **FROM MASS ADD** row, marked "by you" or "by the model"; one click takes a tag off
+that image, and the model will not put it back there. Nothing is written to a tag file until you save. To try
+a list and its wording first, use **Taste Test, "Your own tags"**: it asks about a few images once per seed,
+shows where the seeds disagree, and changes no review.
+
+Anywhere a tag is typed by hand, commas make several tags and an underscore becomes a space: `hairbun,
+long_hair` is `hairbun` and `long hair`.
+
 ### Tags as you type
 
 In Label Maker, the "add a tag by hand" box offers Danbooru tags as you type, most used first, with each tag's
@@ -451,6 +480,7 @@ src/candycaption/
 ├── capstep.py      the caption step: one request with the image, its tags, the dataset hint and its hint
 ├── trials.py       Taste Test: tests run side by side, the one-change warning, and their export
 ├── apples.py       Bad Apples, the caption check: Candy Factory's step 7 and Taste Test's comparison
+├── owntags.py      Label Maker's mass stage: the model places your own tags; its test in Taste Test
 ├── tagbook.py      The Danbooru tag list behind "add a tag by hand"
 ├── crosscheck.py   Bad Apples' method A: a caption against its tags, in code
 ├── tagtests.py     Taste Test: tag-check tests, with your tag notes replayed in every arm
