@@ -255,6 +255,15 @@ To compare the methods or two critic prompts on the same captions, use **Taste T
 the caption files or one recipe of a caption test, runs any of the three methods side by side, and exports the
 result for scoring. The app does not judge whether a flag is right.
 
+### The trigger word in the captions
+
+For a character LoRA, Candy Factory's step 5 has a **Trigger word** box (the same word as in Label Maker; change
+it in either place) and a checkbox, **Write it in the captions too, as the character's name**. Ticked, the step
+that writes the caption is told her name is that word and to spell it exactly, so each caption names her once.
+The trainer mixes tags and captions, so a trigger word that is only in the tag file is missing on every
+caption-only step. A caption that comes back without the exact word is flagged in step 6. This is the only time
+the trigger word is sent to the model; the tag steps and the fact sheet never see it.
+
 ### Mass add: tags for many images at once
 
 Above the list in Label Maker, after the tags are checked:

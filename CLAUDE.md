@@ -51,7 +51,11 @@ uv run candycaption mock         # fake OpenAI-style model server on :1234
   (Style, Character, Concept) or any kind; tag-check recipes are picked in Label Maker. Built-in prompt text lives in
   `prompts/`.
   A test result is tied to the exact recipe it ran with, and the exact request is always available.
-- The trigger word is never sent to the model, and the tag check (and the hybrid audit) always keeps it.
+- The trigger word is never sent to the model, and the tag check (and the hybrid audit) always keeps it. One
+  exception, off unless the owner ticks it per dataset (`caption_name`): the step that writes the caption is told
+  the character's name is the trigger word (`recipes.NAME_LINE`, `factory.run_recipe`), so the captions carry it
+  too. The fact sheet step, the tag steps and the own-tags stage are never told. A caption without the exact word
+  is flagged by the code checks; the critic and Sweet Talk are told the name is meant.
 - A sampling setting the backend ignores (`backends.py`) is never sent and is grayed out in the UI.
   LM Studio's chat endpoint does not list Min P, so it is not sent there; the owner sets it in LM Studio.
 - Tests and recipes write nothing into the dataset folder. The app's own data lives in its data folder.

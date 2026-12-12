@@ -451,6 +451,18 @@ def sheet_key(recipe: dict[str, Any]) -> str:
     return "\n\x1f".join(str(recipe.get(key) or "") for key in ("sheet_system", "sheet_request", "facts_line", "note_line"))
 
 
+# The character's name for the caption: the dataset's trigger word, when the owner has switched that on. It is the
+# one place the trigger word is sent to the model, and only to the step that writes the caption. The spelling is
+# often odd on purpose (a word no model knows), so the line says to keep it.
+NAME_LINE = ("The character's name is {name}. Write it exactly this way, letter for letter, even if it looks misspelled, "
+             "and do not use anything you may know about a character with a similar name.")
+
+
+def named(recipe: dict[str, Any], name: str) -> dict[str, Any]:
+    """The recipe with the character's name to write, or as it was when there is none."""
+    return {**recipe, "character_name": name.strip()} if name.strip() else recipe
+
+
 def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str = "", sheet: str = "") -> str:
     """The message of the caption request: the request (a tag check has none), then the fact sheet (a two-step
     recipe), the tags, the dataset's known facts and the image's hint, each when there is one."""
@@ -464,6 +476,8 @@ def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str
         parts.append(recipe["facts_line"].replace("{facts}", tidy(facts)))
     if note.strip() and recipe.get("note_line"):
         parts.append(recipe["note_line"].replace("{note}", " ".join(note.split())))
+    if recipe.get("character_name") and recipe.get("step", "caption") == "caption":
+        parts.append(NAME_LINE.replace("{name}", recipe["character_name"]))
     return "\n\n".join(parts)
 
 

@@ -23,7 +23,7 @@ from .client import ModelClient, ModelServerError, redact
 from .config import load_settings, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
-from .recipes import SHEET_KEYS, RecipeError, get_recipe, ready, sheet_text, split_tags, two_step, user_text
+from .recipes import SHEET_KEYS, RecipeError, get_recipe, named, ready, sheet_text, split_tags, two_step, user_text
 from . import apples, checks, owntags, multitag, tagcheck, tagsystems, tagtests
 from .store import natural_key
 
@@ -125,7 +125,8 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
                              "the tag check is run in Label Maker (Tags).")
         if (why := ready(recipe)):
             raise TrialError(why)
-        arms.append(copy.deepcopy(recipe))
+        # A dataset that writes the trigger word into its captions does so in a test too, so the test is of the real request.
+        arms.append(named(copy.deepcopy(recipe), tagcheck.caption_name(project)))
     if not arms:
         raise TrialError("Tick at least one recipe to test.")
     if len({arm["id"] for arm in arms}) != len(arms):

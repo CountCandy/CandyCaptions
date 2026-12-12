@@ -91,6 +91,12 @@ def known_facts(project: Project) -> str:
     return tidy_hint(project.store.settings().get("known_facts") or "")
 
 
+def caption_name(project: Project) -> str:
+    """The name captions are to use for the character: the trigger word, when the owner switched that on. Else ""."""
+    ds = project.store.settings()
+    return (ds.get("trigger") or "").strip() if ds.get("caption_name") else ""
+
+
 def held_tags(project: Project) -> list[str]:
     """The tags the model is never shown: the dataset's trigger word (or words)."""
     return split_tags(project.store.settings().get("trigger") or "")

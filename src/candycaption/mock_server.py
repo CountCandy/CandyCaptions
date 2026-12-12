@@ -242,6 +242,10 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
                             f"{', with an image' if image else ', with no image'}."
             if hint:
                 sentence += f" The owner's hint says: {hint.group(1).strip()}"
+            # A name the request gives for the character is used, unless the hint says "mock_noname".
+            called = re.search(r"^The character's name is (\S+?)\. ", text, re.M)
+            if called and "mock_noname" not in lower:
+                sentence = f"{called.group(1)} is shown. {sentence}"
             if "mock_same" in lower:
                 sentence = "A drawing that reads the same whatever the seed."
             return 200, sentence, {}

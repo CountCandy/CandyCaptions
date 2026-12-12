@@ -146,3 +146,40 @@ async def test_the_list_can_be_tried_in_taste_test(settings, project):
     assert "| Your own tags | furry forehead | 3 | 0 | 0 | 3 |" in page and trials.export_json(trial)["kind"] == "your own tags"
     with pytest.raises(owntags.OwnTagError, match="Write the tags to try"):
         owntags.plan(project, {"own_tags": "  "}, settings)
+
+
+async def test_the_trigger_word_can_be_written_into_the_captions_as_her_name(settings, project):
+    from candycaption import apples, checks, factory, sweettalk
+    ds = project.store.settings()
+    project.store.save_settings({**ds, "trigger": "priscccilla", "prefill_id": "character"})
+    recipe = factory.run_recipe(project)
+    assert "character_name" not in recipe and "The character's name is" not in recipes.user_text(recipe, "1girl", "", "")
+    assert tagcheck.caption_name(project) == ""                                    # off until the owner ticks it
+    project.store.save_settings({**project.store.settings(), "caption_name": True})
+    recipe = factory.run_recipe(project)
+    said = recipes.user_text(recipe, "1girl", "A note.", "", "COLOR MODE: full color")
+    assert recipe["id"] == "character-full-2step" and said.endswith(
+        "The character's name is priscccilla. Write it exactly this way, letter for letter, even if it looks misspelled, "
+        "and do not use anything you may know about a character with a similar name.")
+    assert "Name the character only when the owner gives a name for them" in recipe["system"]
+    # The fact sheet step and the tag check are never told the name.
+    assert "priscccilla" not in recipes.sheet_text(recipe, "A note.", "") and "priscccilla" not in tagcheck.user_message(["1girl"], "", None, "")
+    # A run writes it, and a caption that comes back without it is flagged.
+    job = factory.CaptionRun(project, settings, lambda e: None)
+    one = project.store.image_by_rel("a (1).png")
+    project.store.update_image(project.store.image_by_rel("a (2).png")["id"], note="mock_noname")
+    job.start([i for i in project.store.images()], recipe)
+    await job.wait()
+    assert job.state == "done", job.message
+    rows = {r["rel"]: r for r in factory.rows(project, [])}
+    assert rows["a (1).png"]["caption"].startswith("priscccilla is shown.") and rows["a (1).png"]["flags"] == []
+    assert rows["a (2).png"]["flags"][0]["found"]["format"] == ['the name "priscccilla" is missing or misspelled']
+    assert checks.check("Priscilla stands in the snow.", [], "", "priscccilla")[0]["found"]["format"] == ['the name "priscccilla" is missing or misspelled']
+    assert checks.check("Priscccilla stands in the snow.", [], "", "priscccilla") == [] and checks.check("She stands.", [], "", "") == []
+    # The critic and Sweet Talk are told the name is meant; switching it off marks those captions out of date.
+    assert not factory.out_of_date(project, project.store.image(one["id"]))
+    assert "The owner calls the character \"priscccilla\"" in apples.critic_text(recipes.get_recipe("critic"), "priscccilla stands.", name="priscccilla")
+    assert "priscccilla" not in apples.critic_text(recipes.get_recipe("critic"), "She stands.", name="priscccilla")
+    assert "The character's name is priscccilla." in sweettalk.first_message("cap", "", "", "", "fix", "", "priscccilla")
+    project.store.save_settings({**project.store.settings(), "caption_name": False})
+    assert "the name to write in captions changed" in factory.out_of_date(project, project.store.image(one["id"]))

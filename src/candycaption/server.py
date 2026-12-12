@@ -807,6 +807,8 @@ def factory_payload() -> dict[str, Any]:
         "images": rows,
         "job": state.factory.status() if state.factory else {"state": "idle"},
         "check_job": state.check.status() if state.check else {"state": "idle"},
+        # The trigger word, and whether the captions are to carry it as the character's name.
+        "name": {"trigger": (ds.get("trigger") or "").strip(), "on": bool(ds.get("caption_name")), "tagged": sum(1 for r in tag_rows if r["tags_now"])},
         "critic": {"model": settings.get("critic_model") or "", "method": settings.get("critic_method") or "both",
                    "thinking": settings.get("critic_thinking", True) is not False,
                    "methods": [{"id": key, "name": name, "about": about} for key, (name, about) in apples.METHODS.items()]},
@@ -881,7 +883,7 @@ async def factory_start(body: dict = Body(default={})):
     images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     # A run of chosen images ("Write it again") makes their fact sheets again too; so does "Every image" when asked.
-    job.start(images, factory.caption_recipe(proj.store.settings()), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
+    job.start(images, factory.run_recipe(proj), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
     state.factory = job
     return await asyncio.to_thread(factory_payload)
 

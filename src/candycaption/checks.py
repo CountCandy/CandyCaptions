@@ -71,10 +71,13 @@ def _phrase(word: str) -> re.Pattern[str]:
     return re.compile(r"(?<!\w)" + r"[-\s]+".join(parts) + r"(?!\w)", re.I)
 
 
-def check(caption: str, banned: list[str] | None = None, hint: str = "") -> list[dict[str, Any]]:
+def check(caption: str, banned: list[str] | None = None, hint: str = "", name: str = "") -> list[dict[str, Any]]:
     """Every sentence that trips a check: {"sentence", "number" (from 0), "kinds", "found" ({kind: what tripped it})}.
     An empty list means the caption passes. The caption itself is not touched. `hint` is the image's hint: when it
-    speaks of a signature, the word "signature" is not flagged."""
+    speaks of a signature, the word "signature" is not flagged. `name` is the character's name the caption was to
+    use (the trigger word): a caption without it, spelled exactly, is flagged on its first sentence."""
+    unnamed = bool(name.strip()) and bool((caption or "").strip()) and not re.search(
+        r"(?<!\w)" + re.escape(name.strip()) + r"(?!\w)", caption or "", re.I)
     signed = bool(re.search(r"\bsignature\b", hint or "", re.I))
     patterns = [(word.strip(), _phrase(word)) for word in banned or []
                 if word.strip() and not (signed and word.strip().lower() == "signature")]
@@ -87,6 +90,8 @@ def check(caption: str, banned: list[str] | None = None, hint: str = "") -> list
             form.append("a literal \\n")
         if paragraphs and number == 0:
             form.append("more than one paragraph")
+        if unnamed and number == 0:
+            form.append(f"the name \"{name.strip()}\" is missing or misspelled")
         if re.search(r"\S {2,}\S", sentence) or (number == 0 and re.search(r"[.!?\"”] {2,}\S", caption or "")):
             form.append("a double space")
         if re.search(r"\bnot visible\b", plain, re.I):
