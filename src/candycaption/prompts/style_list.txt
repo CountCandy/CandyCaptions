@@ -18,3 +18,8 @@ monochrome: one color in different shades, including black, white and grey only.
 limited palette: only a few colors are used in the whole image.
 traditional media: made by hand on paper or canvas, not digitally.
 watercolor (medium): thin washes of color that bleed and pool, with paper showing through.
+spot color: black and white except for one or two colored things.
+oil painting (medium): thick, layered, glossy oil paint.
+graphite (medium): pencil drawing in grey.
+anime screenshot: an actual frame from an animated show, with the flat look and soft edges of video.
+halftone: shading made of printed-looking dots.

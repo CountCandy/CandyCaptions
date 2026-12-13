@@ -43,7 +43,7 @@ DEFAULT_DATASET: dict[str, Any] = {
     "own_tags": "",
     "own_recipe": "",
     # Styles (owner, 12 December): a second list for the same stage, for style tags the taggers tend to skip. It
-    # starts as the twenty tags in prompts/style_list.txt, has its own prompt (step "styletags") and its own row.
+    # starts as the twenty-five tags in prompts/style_list.txt, has its own prompt (step "styletags") and its own row.
     "style_tags": STYLE_LIST,
     "style_recipe": "",
     # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".

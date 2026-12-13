@@ -190,9 +190,9 @@ async def test_the_trigger_word_can_be_written_into_the_captions_as_her_name(set
 STYLES = "flat color: flat fills, mock yes\nrealistic: lifelike, mock yes\npixel art: square pixels, mock no"
 
 
-def test_a_new_dataset_starts_with_the_twenty_style_tags(project):
+def test_a_new_dataset_starts_with_the_twenty_five_style_tags(project):
     items = owntags.parse_list(project.store.settings()["style_tags"])
-    assert len(items) == 20 and all(i["meaning"] for i in items)
+    assert len(items) == 25 and all(i["meaning"] for i in items)
     assert [i["tag"] for i in items][:4] == ["realistic", "photorealistic", "anime coloring", "toon (style)"]
     recipe = owntags.own_recipe("", "style")
     assert recipe["step"] == "styletags" and recipe["id"] == "style-tags"

@@ -278,7 +278,7 @@ Above the list in Label Maker, after the tags are checked:
 
 - **Styles, placed by the model.** A second list, for style tags the taggers tend to skip, such as
   `anime coloring` or `toon (style)`. Taggers mostly tag a look only when it is unusual, so without these a
-  dataset's usual look has no tag of its own and ends up tied to the trigger word. The list starts with twenty
+  dataset's usual look has no tag of its own and ends up tied to the trigger word. The list starts with twenty-five
   common styles and their meanings; take out the lines a dataset cannot need. It is asked apart from your own
   tags, with its own prompt, and a style an image already has from the taggers is not added a second time.
 

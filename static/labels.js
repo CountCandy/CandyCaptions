@@ -504,7 +504,7 @@
                     : [h('button', { disabled: busy || !own.items.length || !own.to_do, title: busy ? 'The other list is being placed. Wait for it to finish.' : '', onclick: () => ask('new') }, `Ask the model (${plural(own.to_do, 'image')})`),
                         h('button', { class: 'quiet small', disabled: busy || !own.items.length || !rows.length, title: 'Asks again about every image in the list below', onclick: () => ask('all', ids) }, `Ask again about the ${plural(rows.length, 'image')} shown`)],
                 h('button', { class: 'ghost small', title: 'Try the list on a few images first; no review is changed', onclick: () => App.tabs.bench.tryOwnTags(which) }, 'Try it in Taste Test'),
-                starting ? h('button', { class: 'ghost small', disabled: busy, title: 'Puts back the twenty style tags the app starts with, in place of what is written here', onclick: () => save(own.starting_list) }, 'Put the starting list back') : null));
+                starting ? h('button', { class: 'ghost small', disabled: busy, title: 'Puts back the twenty-five style tags the app starts with, in place of what is written here', onclick: () => save(own.starting_list) }, 'Put the starting list back') : null));
     }
     function drawMass() { if (massSlot && massSlot.isConnected) keepFocus(massSlot, () => massSlot.replaceChildren(massBlock())); }
 
