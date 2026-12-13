@@ -1,0 +1,20 @@
+realistic: lifelike proportions, lighting and textures, though still drawn or painted. Not a photograph.
+photorealistic: so lifelike it could be mistaken for a photograph.
+anime coloring: looks like a frame from a TV anime, with clean lines and flat, cel-shaded color.
+toon (style): a western cartoon look, with bold outlines and simple, exaggerated shapes. Not Japanese anime art.
+western comics (style): an American comic book look, with heavy black inks and strong shadows.
+chibi: a tiny body with an oversized head, drawn to look cute.
+retro artstyle: drawn to look like older anime or illustration, with dated shapes, hair and coloring.
+3d: a rendered 3D model, not a drawing.
+photo (medium): an actual photograph.
+pixel art: made of visible square pixels on purpose.
+flat color: flat fills of color with little or no shading or gradients.
+painterly: visible brushwork and blended paint, with soft or missing outlines.
+no lineart: shapes are made by color alone, with no drawn outlines.
+lineart: outlines only, with no color or shading.
+sketch: loose, rough lines that look quick or unfinished.
+thick outlines: very heavy black outlines around shapes.
+monochrome: one color in different shades, including black, white and grey only.
+limited palette: only a few colors are used in the whole image.
+traditional media: made by hand on paper or canvas, not digitally.
+watercolor (medium): thin washes of color that bleed and pool, with paper showing through.

@@ -173,14 +173,14 @@ def create_app(*, chat_logprobs: bool = True, responses: bool = True, responses_
                 answer["objects_setting"] = {"remove": answer.pop("remove")}
             return 200, "```json\n" + json.dumps(answer) + "\n```", {}
 
-        if lower.startswith("you decide which of an owner's own tags belong on one image"):
+        if lower.startswith("you decide which of an owner's own tags belong on one image") or lower.startswith("you decide which style tags fit one image"):
             # Your own tags. A listed tag whose meaning has "mock yes" is present, "mock no" absent; "mock flip" is
             # present on an odd seed only; "mock_prose" anywhere answers without JSON. Any other tag is present.
             if "mock_prose" in text:
                 return 200, "I think the horns are there.", {}
             seed = int(body.get("seed") or 1)
             present, absent = [], []
-            for line in text.split("The owner's tags and what each means:", 1)[-1].split("\n\n", 1)[0].splitlines():
+            for line in re.split(r"The (?:owner's|style) tags and what each means:", text, maxsplit=1)[-1].split("\n\n", 1)[0].splitlines():
                 name, _, meaning = line.strip().lstrip("- ").partition(":")
                 if not name.strip():
                     continue

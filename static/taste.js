@@ -21,7 +21,7 @@
     // Bad Apples (the caption check): which methods run, on which captions, and which results are shown.
     const applePicked = { methods: new Set(['both']), source: 'files', sourceArm: '', recipe: 'critic', thinking: true, show: 'all' };
     // Your own tags: the list being tried (null until the page gives the dataset's), the prompts, the seeds.
-    const ownPicked = { list: null, arms: new Set(), seeds: '1, 2, 3', thinking: true };
+    const ownPicked = { which: 'own', list: null, arms: new Set(), seeds: '1, 2, 3', thinking: true };
     let what = ['caption', 'tags', 'tagging', 'levels', 'apples', 'owntags'].includes(localStorage.getItem('tasteWhat')) ? localStorage.getItem('tasteWhat') : 'caption';
     // The tag-check test's own choices. Its default arms are the thinking test: both on against both off.
     const tagPicked = { arms: [{ recipe: 'prompt-c', check: true, notes: true }, { recipe: 'prompt-c', check: false, notes: false }],
@@ -100,7 +100,7 @@
     }), 300);
 
     function whatField(busy) {
-        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['tagging', 'Tagging systems'], ['levels', 'Tagger thresholds'], ['owntags', 'Your own tags'], ['apples', 'Caption check']], what, (value) => {
+        return field('What to test', segmented([['caption', 'Captions'], ['tags', 'Tag check'], ['tagging', 'Tagging systems'], ['levels', 'Tagger thresholds'], ['owntags', 'Own tags and styles'], ['apples', 'Caption check']], what, (value) => {
             what = value;
             localStorage.setItem('tasteWhat', value);
             warnings = [];
@@ -306,8 +306,9 @@
     // --- Your own tags: trying the list and its meanings -----------------------
     function ownRunCard() {
         const busy = running();
-        if (ownPicked.list === null) ownPicked.list = page.own_tags || '';
-        const prompts = book.recipes.filter((r) => r.step === 'owntags');
+        const styles = ownPicked.which === 'style';
+        if (ownPicked.list === null) ownPicked.list = (styles ? page.style_tags : page.own_tags) || '';
+        const prompts = book.recipes.filter((r) => r.step === (styles ? 'styletags' : 'owntags'));
         if (!ownPicked.arms.size || ![...ownPicked.arms].every((id) => prompts.some((r) => r.id === id))) ownPicked.arms = new Set([(prompts[0] || {}).id].filter(Boolean));
         const set = inTest();
         const seeds = ownPicked.seeds.split(/[\s,]+/).filter(Boolean);
@@ -316,7 +317,7 @@
         const pinned = page.images.filter((i) => i.pinned).length;
         const go = h('button', { disabled: busy || !lines || !set.length || !seeds.length || !App.settings.model, onclick: (e) => act(e.target, async () => {
             live.clear();
-            const started = await api('/api/trials/start', 'POST', { kind: 'owntags', label: picked.label, own_tags: ownPicked.list, arms: [...ownPicked.arms], seeds,
+            const started = await api('/api/trials/start', 'POST', { kind: 'owntags', list: ownPicked.which, label: picked.label, own_tags: ownPicked.list, arms: [...ownPicked.arms], seeds,
                 thinking: ownPicked.thinking, images: picked.images, limit: picked.limit });
             page = started;
             watch();
@@ -325,10 +326,12 @@
             render();
         }) }, busy ? 'Running…' : `Run the test (${total} answers)`);
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, 'Your own tags', h('span', { class: 't-plain' }, 'does the model place them right?'))),
+            h('div', { class: 'card-head' }, h('h2', null, 'Your own tags and styles', h('span', { class: 't-plain' }, 'does the model place them right?'))),
             whatField(busy),
-            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Try your own tags and their meanings on a few images before using them in Label Maker (Tags). Each seed is one request, so you see how steady the answer is. No review and no tag file is changed.'),
-            field('Tags to try', h('textarea', { rows: 5, value: ownPicked.list, disabled: busy, spellcheck: 'true', placeholder: 'horn eyebrows: small horns or spikes where the eyebrows would be',
+            h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'Try your own tags or the style tags, with their meanings, on a few images before using them in Label Maker (Tags). Each seed is one request, so you see how steady the answer is. No review and no tag file is changed.'),
+            field('Which list', segmented([['own', 'Your own tags'], ['style', 'Styles']], ownPicked.which, (value) => { ownPicked.which = value; ownPicked.list = null; ownPicked.arms = new Set(); renderLeft(); }, { label: 'Which list', disabled: busy }),
+                { help: 'The two lists are asked apart, each with its own prompt, as in Label Maker.' }),
+            field('Tags to try', h('textarea', { rows: 5, value: ownPicked.list, disabled: busy, spellcheck: 'true', placeholder: styles ? 'flat color: flat fills of color with little or no shading or gradients.' : 'horn eyebrows: small horns or spikes where the eyebrows would be',
                 oninput: (e) => { ownPicked.list = e.target.value; }, onchange: () => renderLeft() }),
                 { plain: 'one per line, "tag: what it means"', help: 'It starts as the list from Label Maker. Changes here are only for this test; copy a wording that works back into Label Maker.' }),
             prompts.length > 1 ? field('Prompts', h('div', { class: 'stack' }, prompts.map((r) => choice('checkbox', `${r.name}${r.edited ? ' · edited' : ''}`, { checked: ownPicked.arms.has(r.id), disabled: busy,
@@ -352,7 +355,7 @@
                 h('div', { class: 'row' },
                     h('a', { href: `/api/trials/${d.id}/export`, title: 'One page to read, or to hand to another model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Export (.md)')),
                     h('a', { href: `/api/trials/${d.id}/export?format=json`, title: 'The same test with every request and reply' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)')))),
-            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `Your own tags · ${d.model} · seeds ${d.seeds.join(', ')} · ${d.count} answers · Label Maker asks ${d.votes_in_use === 1 ? 'once' : `${d.votes_in_use} times`} per image and takes the majority`),
+            h('p', { class: 't-meta', style: 'margin-bottom:8px' }, `${d.list === 'style' ? 'Styles' : 'Your own tags'} · ${d.model} · seeds ${d.seeds.join(', ')} · ${d.count} answers · Label Maker asks ${d.votes_in_use === 1 ? 'once' : `${d.votes_in_use} times`} per image and takes the majority`),
             h('div', { class: 'table-wrap' }, h('table', null,
                 h('thead', null, h('tr', null, d.arms.length > 1 ? h('th', null, 'Prompt') : null, h('th', null, 'Tag'), h('th', { class: 'num' }, 'Images'),
                     h('th', { class: 'num', title: 'Every seed said the image shows it' }, 'Present on every seed'), h('th', { class: 'num', title: 'No seed said the image shows it' }, 'Present on none'),
@@ -938,7 +941,7 @@
         reset: () => { openTrial = null; shownHints = null; resultsSlot = null; },
         // From Recipe Box (Prompts): tick this recipe as an arm, keeping the ones already ticked to compare with.
         // From Label Maker (Tags): try the dataset's own tags here before the model places them for real.
-        tryOwnTags: () => { ownPicked.list = null; what = 'owntags'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
+        tryOwnTags: (which) => { ownPicked.which = which === 'style' ? 'style' : 'own'; ownPicked.arms = new Set(); ownPicked.list = null; what = 'owntags'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
         // From Recipe Box (Prompts): use this critic prompt in Bad Apples (the caption check).
         useCritic: (id) => { applePicked.recipe = id; what = 'apples'; localStorage.setItem('tasteWhat', what); showTab('bench'); },
         useRecipe: (id) => { picked.arms.add(id); what = 'caption'; localStorage.setItem('tasteWhat', what); showTab('bench'); },

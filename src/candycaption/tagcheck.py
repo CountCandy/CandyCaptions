@@ -295,26 +295,34 @@ def final_tags(record: dict[str, Any], first: list[str] | tuple[str, ...] = (), 
 # image shown) or by the model ("model": the owner's own tags, each with its meaning, which the model puts on the
 # images that show them; see owntags.py). They are kept apart from the check's own ADD line, in the record's
 # `mass` part: {"you": [...], "model": [...], "off": [...], "run": {...}}. "off" holds mass tags the owner took off
-# this image by hand, so a later run of the model does not put them back.
+# this image by hand, so a later run of the model does not put them back. Style tags the model placed from the
+# Styles list are kept the same way, apart: "style" and "style_run" (owner, 12 December), shown in the STYLES row.
+
+MASS_BY = ("you", "model", "style")
 
 def mass_part(record: dict[str, Any]) -> dict[str, Any]:
     mass = record.get("mass") or {}
-    return {"you": list(mass.get("you") or []), "model": list(mass.get("model") or []), "off": list(mass.get("off") or []),
-            "run": mass.get("run")}
+    return {"you": list(mass.get("you") or []), "model": list(mass.get("model") or []), "style": list(mass.get("style") or []),
+            "off": list(mass.get("off") or []), "run": mass.get("run"), "style_run": mass.get("style_run")}
 
 
 def mass_tags(record: dict[str, Any]) -> list[str]:
-    mass = record.get("mass") or {}
-    return list(mass.get("you") or []) + [t for t in mass.get("model") or [] if same(t) not in {same(y) for y in mass.get("you") or []}]
+    mass, out, seen = record.get("mass") or {}, [], set()
+    for tag in [t for by in MASS_BY for t in mass.get(by) or []]:
+        if same(tag) not in seen:
+            seen.add(same(tag))
+            out.append(tag)
+    return out
 
 
 def _without_mass(record: dict[str, Any]) -> dict[str, Any]:
-    return {**record, "mass": {**mass_part(record), "you": [], "model": []}}
+    return {**record, "mass": {**mass_part(record), "you": [], "model": [], "style": []}}
 
 
 def mass_add(record: dict[str, Any], tags: list[str], by: str = "you", held: list[str] | tuple[str, ...] = ()) -> tuple[dict[str, Any], list[str]]:
-    """Put these tags on one image as mass tags. A tag the list already holds some other way is left alone.
-    Returns the record and the tags that were new to this image."""
+    """Put these tags on one image as mass tags: by "you", by the "model" (your own tags) or as a "style". A tag the
+    list already holds some other way (the taggers, the check, a hand edit) is left alone, so no tag is ever there
+    twice. Returns the record and the tags that were new to this image."""
     mass = mass_part(record)
     have = {same(t) for t in final_tags(_without_mass(record), (), held)} | _held(record, held)
     added = []
@@ -325,8 +333,9 @@ def mass_add(record: dict[str, Any], tags: list[str], by: str = "you", held: lis
         if by == "you":
             mass["off"] = [t for t in mass["off"] if same(t) != key]
             mass["model"] = [t for t in mass["model"] if same(t) != key]
-        elif key in {same(t) for t in mass["off"]} or key in {same(t) for t in mass["you"]}:
-            continue                    # the owner took it off this image, or put it there already: that stands
+            mass["style"] = [t for t in mass["style"] if same(t) != key]
+        elif key in {same(t) for other in ("off", "you", "model", "style") if other != by for t in mass[other]}:
+            continue                    # the owner took it off this image, or it is a mass tag here already: that stands
         if key not in {same(t) for t in mass[by]}:
             mass[by].append(tag)
             added.append(tag)
@@ -341,9 +350,9 @@ def mass_remove(record: dict[str, Any], tags: list[str]) -> tuple[dict[str, Any]
     """Take these mass tags back off one image. Only tags that came from the mass stage are touched."""
     mass = mass_part(record)
     keys = {same(t) for t in tags}
-    gone = [t for t in mass["you"] + mass["model"] if same(t) in keys]
-    mass["you"] = [t for t in mass["you"] if same(t) not in keys]
-    mass["model"] = [t for t in mass["model"] if same(t) not in keys]
+    gone = [t for by in MASS_BY for t in mass[by] if same(t) in keys]
+    for by in MASS_BY:
+        mass[by] = [t for t in mass[by] if same(t) not in keys]
     return {**record, "mass": mass}, list(dict.fromkeys(gone))
 
 
@@ -354,7 +363,7 @@ def hand_edit(record: dict[str, Any], action: str, tag: str, held: list[str] | t
         raise TagWorkError("Type the tag to add.")
     key = same(tag)
     mass = mass_part(record)
-    if action == "out" and key in {same(t) for t in mass["you"] + mass["model"]}:
+    if action == "out" and key in {same(t) for by in MASS_BY for t in mass[by]}:
         # A mass tag taken off this one image: it goes, and the model's mass run will not put it back here.
         record, _ = mass_remove(record, [tag])
         record["mass"]["off"] = [t for t in record["mass"]["off"] if same(t) != key] + [tag]
@@ -468,10 +477,13 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         keep_row.append({"tag": tag, "how": how})
     mass = mass_part(record)
     without = {same(t) for t in final_tags(_without_mass(record), first, held)}
-    mass_by = {**{same(t): "model" for t in mass["model"]}, **{same(t): "you" for t in mass["you"]}}
+    mass_by = {**{same(t): "style" for t in mass["style"]}, **{same(t): "model" for t in mass["model"]}, **{same(t): "you" for t in mass["you"]}}
     # FROM MASS ADD: the tags that are in the list only because of the mass stage, each with who put it there.
-    mass_row = [{"tag": t, "by": mass_by[same(t)]} for t in final if same(t) in mass_by and same(t) not in without]
-    in_mass = {same(item["tag"]) for item in mass_row}
+    # STYLES: the same for the style tags the model placed from the Styles list, in a row of their own.
+    from_mass = [{"tag": t, "by": mass_by[same(t)]} for t in final if same(t) in mass_by and same(t) not in without]
+    in_mass = {same(item["tag"]) for item in from_mass}
+    mass_row = [item for item in from_mass if item["by"] != "style"]
+    style_row = [item for item in from_mass if item["by"] == "style"]
     add_row = [{"tag": t, "by": who(same(t), True)} for t in final if same(t) not in {same(o) for o in original} and same(t) not in in_mass]
     remove_row = [{"tag": t, "by": "you" if same(t) in held_keys else who(same(t), False)} for t in in_order(original, first) if same(t) not in final_keys]
     notes_round = record.get("notes_round")
@@ -490,10 +502,13 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
         return {k: one.get(k) for k in ("at", "model", "thinking", "thought", "seconds", "error", "reply", "notes", "audit_reply")} | {
             "problems": list((one.get("settled") or {}).get("notes") or []), "fields": one.get("fields")}
 
-    run = mass.get("run") or {}
+    run, style_run = mass.get("run") or {}, mass.get("style_run") or {}
+    short = ("at", "model", "asked", "present", "already", "error", "votes_asked", "votes_lost", "key")
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row, "mass": mass_row,
-            # The model's mass run on this image, in short: when, what it was asked about and what went wrong.
-            "mass_run": {k: run.get(k) for k in ("at", "model", "asked", "present", "error", "votes_asked", "votes_lost", "key")} if run else None,
+            "styles": style_row,
+            # The model's mass runs on this image, in short: when, what it was asked about and what went wrong.
+            "mass_run": {k: run.get(k) for k in short} if run else None,
+            "style_run": {k: style_run.get(k) for k in short} if style_run else None,
             "remove": remove_row, "unsure": in_order(list(settled.get("unsure") or []), first),
             # The trigger word is held back, not left unplaced: it is never sent, so the model cannot place it.
             "unplaced": in_order([t for t in settled.get("unplaced") or [] if same(t) not in held_keys], first),

@@ -183,3 +183,64 @@ async def test_the_trigger_word_can_be_written_into_the_captions_as_her_name(set
     assert "The character's name is priscccilla." in sweettalk.first_message("cap", "", "", "", "fix", "", "priscccilla")
     project.store.save_settings({**project.store.settings(), "caption_name": False})
     assert "the name to write in captions changed" in factory.out_of_date(project, project.store.image(one["id"]))
+
+
+# -- Styles: a second list, kept apart, in its own row (owner, 12 December) ---------------------------------
+
+STYLES = "flat color: flat fills, mock yes\nrealistic: lifelike, mock yes\npixel art: square pixels, mock no"
+
+
+def test_a_new_dataset_starts_with_the_twenty_style_tags(project):
+    items = owntags.parse_list(project.store.settings()["style_tags"])
+    assert len(items) == 20 and all(i["meaning"] for i in items)
+    assert [i["tag"] for i in items][:4] == ["realistic", "photorealistic", "anime coloring", "toon (style)"]
+    recipe = owntags.own_recipe("", "style")
+    assert recipe["step"] == "styletags" and recipe["id"] == "style-tags"
+    with pytest.raises(owntags.OwnTagError):
+        owntags.own_recipe("own-tags", "style")                    # the two lists do not share a prompt
+
+
+async def test_styles_get_their_own_row_and_a_style_the_taggers_gave_is_not_added_twice(settings, project, monkeypatch):
+    make = project.folder / "a (2).txt"
+    make.write_text("1girl, horns, Flat_Color", encoding="utf-8")       # as if a tagger had placed this style
+    project.scan()
+    await checked(project, settings)
+    project.store.save_settings({**project.store.settings(), "own_tags": OWN, "style_tags": STYLES})
+    sent = []
+    real = owntags.messages
+    monkeypatch.setattr(owntags, "messages", lambda *a, **k: sent.append(real(*a, **k)) or sent[-1])
+    job = owntags.OwnTagsJob(project, settings, lambda e: None, which="style")
+    job.start(owntags.todo(project, "new", None, "style"))
+    await job.wait()
+    assert job.state == "done" and job.status()["which"] == "style", job.message
+    # One request holds only the style list: none of the owner's own tags are in it.
+    text = sent[0][1]["content"][1]["text"]
+    assert "The style tags and what each means:" in text and "horn eyebrows" not in text and "flat color" in text
+    one, two = row(project, "a (1).png"), row(project, "a (2).png")
+    assert one["styles"] == [{"tag": "flat color", "by": "style"}, {"tag": "realistic", "by": "style"}] and one["mass"] == []
+    # The second image had "Flat_Color" already: the model saw it too, and it is there once, where it was.
+    assert two["styles"] == [{"tag": "realistic", "by": "style"}]
+    assert sum(1 for t in two["final"] if tagcheck.same(t) == "flat color") == 1
+    assert two["style_run"]["already"] == ["flat color"] and two["style_run"]["present"] == ["flat color", "realistic"]
+    assert one["mass_run"] is None and owntags.todo(project, "new", None, "style") == [] and len(owntags.todo(project, "new")) == 2
+
+    # Your own tags run after it and the two rows stay apart; a style taken off by hand is not put back.
+    own = owntags.OwnTagsJob(project, settings, lambda e: None)
+    own.start(owntags.todo(project, "new"))
+    await own.wait()
+    one = row(project, "a (1).png")
+    assert [m["tag"] for m in one["mass"]] and all(m["by"] == "model" for m in one["mass"]) and len(one["styles"]) == 2
+    image = project.store.image_by_rel("a (1).png")
+    project.store.update_image(image["id"], tagcheck=tagcheck.hand_edit(image["tagcheck"], "out", "realistic"))
+    again = owntags.OwnTagsJob(project, settings, lambda e: None, which="style")
+    again.start(owntags.todo(project, "all", None, "style"))
+    await again.wait()
+    assert row(project, "a (1).png")["styles"] == [{"tag": "flat color", "by": "style"}]
+
+
+async def test_taste_test_tries_the_style_list_without_changing_a_review(settings, project):
+    await checked(project, settings)
+    config = owntags.plan(project, {"kind": "owntags", "list": "style", "own_tags": STYLES, "seeds": [1, 2]}, settings)
+    assert config["list"] == "style" and config["arms"][0]["id"] == "style-tags" and [i["tag"] for i in config["items"]] == ["flat color", "realistic", "pixel art"]
+    assert "style tags" in owntags.user_text(config["arms"][0], config["items"])
+    assert row(project, "a (1).png")["styles"] == []

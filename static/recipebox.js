@@ -16,13 +16,14 @@
         ['tags', 'Tag check', 'used in Label Maker (Tags)'],
         ['audit', 'Hybrid audit', 'Hybrid B\'s prompt, picked in Label Maker (Tags)'],
         ['owntags', 'Your own tags', 'the mass stage\'s prompt, picked in Label Maker (Tags)'],
+        ['styletags', 'Styles', 'the prompt that places style tags, picked in Label Maker (Tags)'],
         ['critic', 'Caption critic', 'Bad Apples\' prompt (the caption check), picked in Taste Test'],
         ['style', 'Style', 'for a style LoRA'],
         ['character', 'Character', 'for a character LoRA'],
         ['concept', 'Concept', 'for a concept LoRA'],
         ['', 'Any kind', 'tested prompts and the bar to beat'],
     ];
-    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.step === 'audit' ? 'audit' : r.step === 'critic' ? 'critic' : r.step === 'owntags' ? 'owntags' : r.kind || '');
+    const groupOf = (r) => (r.step === 'tags' ? 'tags' : r.step === 'audit' ? 'audit' : r.step === 'critic' ? 'critic' : r.step === 'owntags' ? 'owntags' : r.step === 'styletags' ? 'styletags' : r.kind || '');
     const kindName = (key) => (GROUPS.find(([k]) => k === key) || [])[1] || 'Any kind';
 
     async function load() {
@@ -81,6 +82,10 @@
 
     // The buttons that send a recipe somewhere: Taste Test for a caption recipe, Label Maker for a tag check.
     function useButton(r) {
+        if (r.step === 'styletags') {
+            return h('button', { class: 'quiet', disabled: !App.dataset.open, title: 'Label Maker\'s mass stage uses this prompt on this dataset when the model places the style tags',
+                onclick: (e) => act(e.target, async () => { await api('/api/dataset/settings', 'PUT', { style_recipe: r.id }); toast(`"${r.name}" is the prompt for the style tags on this dataset.`); }) }, 'Use on this dataset');
+        }
         if (r.step === 'owntags') {
             return h('button', { class: 'quiet', disabled: !App.dataset.open, title: 'Label Maker\'s mass stage uses this prompt on this dataset when the model places your own tags',
                 onclick: (e) => act(e.target, async () => { await api('/api/dataset/settings', 'PUT', { own_recipe: r.id }); toast(`"${r.name}" is the prompt for your own tags on this dataset.`); }) }, 'Use on this dataset');
@@ -125,7 +130,7 @@
 
     function defaultButton(r) {
         const key = groupOf(r);
-        if (!key || key === 'audit' || key === 'critic' || key === 'owntags') return null;
+        if (!key || key === 'audit' || key === 'critic' || key === 'owntags' || key === 'styletags') return null;
         const what = key === 'tags' ? 'the default tag check' : `the default for ${kindName(key)}`;
         return h('button', { class: 'quiet', disabled: r.default || dirty,
             title: r.default ? `This is ${what}.` : dirty ? 'Save your changes first.' : `Make this ${what}. ${key === 'tags' ? 'A dataset that has not picked a tag check uses it.' : `Candy Factory (Run) will use it for ${kindName(key)} datasets from build piece 5.`}`,
@@ -139,7 +144,7 @@
     function editorCard() {
         const r = recipe(openId);
         if (!r || !draft) return h('div', { class: 'card' }, h('p', { class: 't-help' }, 'No recipes.'));
-        const critic = r.step === 'critic', own = r.step === 'owntags';
+        const critic = r.step === 'critic', own = r.step === 'owntags' || r.step === 'styletags';
         const audit = r.step === 'audit' || critic || own;
         const tags = r.step === 'tags' || audit;
         let saveButton = null;
@@ -156,9 +161,9 @@
         const who = r.builtin ? (r.edited ? 'built in, edited' : 'built in') : 'yours';
         const twoStep = () => !!(draft.sheet_system || '').trim();
         const kindSelect = h('select', { onchange: (e) => { draft.kind = e.target.value; changed(); } },
-            GROUPS.filter(([key]) => key !== 'tags' && key !== 'audit' && key !== 'critic' && key !== 'owntags').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
+            GROUPS.filter(([key]) => key !== 'tags' && key !== 'audit' && key !== 'critic' && key !== 'owntags' && key !== 'styletags').map(([key, name]) => h('option', { value: key, selected: (draft.kind || '') === key }, name)));
         return h('div', { class: 'card' },
-            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${own ? 'your own tags' : critic ? 'caption critic' : audit ? 'hybrid audit' : tags ? 'tag check' : 'caption'}, ${who}`))),
+            h('div', { class: 'card-head' }, h('h2', null, r.name, h('span', { class: 't-plain' }, `${r.step === 'styletags' ? 'styles' : own ? 'your own tags' : critic ? 'caption critic' : audit ? 'hybrid audit' : tags ? 'tag check' : 'caption'}, ${who}`))),
             h('p', { class: 't-help' }, r.about || 'Your own recipe.'),
             r.not_ready ? notice('warn', 'Not ready to test yet.', r.not_ready) : null,
             h('div', { class: 'fields' },
@@ -179,7 +184,7 @@
                     onchange: (e) => { draft.step2_image = e.target.checked; changed(); render(); } }) : null),
             field(tags ? 'System prompt' : twoStep() ? 'Caption prompt (step 2)' : 'System prompt', box('system', 18, { class: 'recipe-system' }), {
                 plain: r.id === 'old-baseline' ? 'paste your prompt writer here; it is kept on this computer only' : twoStep() && !tags ? draft.step2_image === false ? 'the standing instructions for writing the caption; the model has the fact sheet, not the image' : 'the standing instructions for writing the caption; the model has the image and the fact sheet' : 'the standing instructions for the model',
-                help: own ? 'The mass stage reads JSON with "present" and "absent", so the prompt has to ask for those. Your tags and their meanings are added after it by the app.'
+                help: own ? 'The mass stage reads JSON with "present" and "absent", so the prompt has to ask for those. The tags of the list and their meanings are added after it by the app.'
                     : critic ? 'Bad Apples reads JSON with "ok" and "issues" (each with "category", "severity", "quote" and "problem"), so the prompt has to ask for those. The caption, and for method A + B the tags, are added after it by the app.'
                     : audit ? 'Label Maker reads JSON with "remove", "conflicts", "viewpoint", "framing" and "gaze", so the prompt has to ask for those. The candidate tags, the pick-one groups and the three menus are added after it by the app.'
                     : tags ? 'Label Maker reads the four lines KEEP, REMOVE, ADD and UNSURE, so the prompt has to ask for them.' : null }),

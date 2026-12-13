@@ -21,6 +21,8 @@ from typing import Any
 
 from .config import data_dir
 
+STYLE_LIST = (Path(__file__).parent / "prompts" / "style_list.txt").read_text(encoding="utf-8").strip()
+
 DEFAULT_DATASET: dict[str, Any] = {
     # The kind of dataset: style, character or concept. It picks the caption recipe's default. (The key keeps
     # the name it had when the kinds were the old prefills, so saved datasets keep their kind.)
@@ -40,6 +42,10 @@ DEFAULT_DATASET: dict[str, Any] = {
     # images that show it. Which recipe (step "owntags") asks; empty: the built-in one.
     "own_tags": "",
     "own_recipe": "",
+    # Styles (owner, 12 December): a second list for the same stage, for style tags the taggers tend to skip. It
+    # starts as the twenty tags in prompts/style_list.txt, has its own prompt (step "styletags") and its own row.
+    "style_tags": STYLE_LIST,
+    "style_recipe": "",
     # Drop a plain tag when a more specific tag ending in it is there too: "dress" next to "blue dress".
     "tags_drop_general": False,
     # Tag files that were already there are never changed by anything automatic: the tagger or the lists.

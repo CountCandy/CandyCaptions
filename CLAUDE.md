@@ -113,6 +113,13 @@ and the model does not put it back. A new check keeps `mass`. Typed tags go thro
 split, underscores become spaces. Taste Test's "Your own tags" (`owntags.plan`, kind "owntags") runs one request per
 seed and changes no review.
 
+Styles (12 December) is a second list in the same stage, kept apart (`owntags.LISTS`): dataset setting `style_tags`
+(it starts as the twenty tags in `prompts/style_list.txt`), prompt recipe step "styletags" (`prompts/style_tags.txt`,
+`style_recipe`), the record's `mass` parts "style" and "style_run", and the STYLES row. The two lists are never in
+one request and share one runner, so only one runs at a time. A style the image's list already holds, from the
+taggers or anything else, is never added a second time (`tagcheck.mass_add`); the run lists it under "already".
+Taste Test's "Own tags and styles" tries either list (`list`: "own" or "style").
+
 `tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 

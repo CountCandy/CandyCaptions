@@ -27,7 +27,7 @@
         if (!page) return;
         if ((page.job || {}).state === 'running') watchJob('tags', '/api/tags/status', (status) => [{ type: 'tags_progress', ...status.job }]);
         if ((page.tag_job || {}).state === 'running') watchJob('tagger', '/api/tags/status', (status) => [{ type: 'tag_progress', ...status.tag_job }]);
-        if (((page.own || {}).job || {}).state === 'running') watchJob('own', '/api/tags/status', (status) => [{ type: 'own_progress', ...status.own_job }]);
+        if ((page.own || {}).busy) watchJob('own', '/api/tags/status', (status) => [{ type: 'own_progress', ...status.own_job }]);
         if ((page.hybrid.job || {}).state === 'running') watchJob('hybrid', '/api/tags/status', (status) => [{ type: 'hybrid_progress', ...status.hybrid_job }]);
     }
 
@@ -457,13 +457,6 @@
             if (r.changes && action === 'add') massText = '';
             refreshAll(); drawMass();
         });
-        const typed = h('textarea', { rows: 4, value: page.lists.own_tags || '', spellcheck: 'true', placeholder: 'horn eyebrows: small horns or spikes where the eyebrows would be\nfurry forehead: short fur drawn on the forehead',
-            'aria-label': 'Your own tags and what each means', 'data-focus': 'own-tags',
-            onchange: (e) => act(null, async () => { await saveDataset({ own_tags: e.target.value }); await load(); drawMass(); }) });
-        const ask = (scope, only) => act(null, async () => {
-            page = await api('/api/tags/own', 'POST', only ? { ids: only } : { scope });
-            watch(); drawMass();
-        });
         return h('div', { class: 'tagrev-mass' },
             h('div', { class: 'spread' }, h('span', null, h('b', null, 'Mass add'), h('span', { class: 't-plain' }, 'tags for many images at once')),
                 h('span', { class: 't-meta' }, `${plural(rows.length, 'reviewed image')} shown`)),
@@ -471,31 +464,57 @@
                 h('button', { class: 'quiet small', disabled: !rows.length, title: 'Adds these tags to every image in the list below. Use the search box or the filter first to add them to only some.', onclick: () => send('add') }, `Add to the ${plural(rows.length, 'image')} shown`),
                 h('button', { class: 'ghost small', disabled: !rows.length, title: 'Takes these tags back off the images shown, where they came from a mass add', onclick: () => send('remove') }, 'Take back off')),
             h('p', { class: 't-meta' }, 'Commas separate tags. They show in each image\'s FROM MASS ADD row, where one click takes a tag off that image. Nothing is written to a tag file until you save.'),
-            h('details', { keep: 'labels-own-tags' }, h('summary', null, 'Your own tags, placed by the model', own.items.length ? h('span', { class: 't-plain' }, `${plural(own.items.length, 'tag')} written`) : null),
-                h('p', { class: 't-help' }, 'For tags of your own that no tagger knows. Write one per line as "tag: what it means". The model looks at each reviewed image and adds a tag only where the image shows what the meaning says; a tag it cannot see is left off. ',
-                    `Each image is asked ${own.votes === 1 ? 'once' : `${own.votes} times and the majority decides`} (the audit's "Votes" setting).`),
-                field('Your own tags', typed, { plain: 'one per line', help: 'Say what to look for and where: "white dragon tail: a long furry white tail, visible behind or beside her". Changing a line makes the earlier answers out of date.' }),
-                own.recipes.length > 1 ? field('Prompt', h('select', { disabled: running, onchange: (e) => act(null, async () => { await saveDataset({ own_recipe: e.target.value }); await load(); drawMass(); }) },
-                    own.recipes.map((r) => h('option', { value: r.id, selected: r.id === own.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`)))) : null,
-                running ? h('div', { class: 'progress', role: 'status' },
-                    h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} images asked, ${plural(job.added, 'tag')} added`, job.failed ? `, ${job.failed} need a look` : ''),
-                        h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the requests in flight finish.' : (job.now || []).slice(0, 3).join(', '))),
-                    h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })))
-                    : job.message ? notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message) : null,
-                h('div', { class: 'row' },
-                    running ? h('button', { class: 'quiet', disabled: job.stopping, onclick: () => act(null, async () => { page = await api('/api/tags/stop', 'POST'); drawMass(); }) }, job.stopping ? 'Stopping…' : 'Stop')
-                        : [h('button', { disabled: !own.items.length || !own.to_do, onclick: () => ask('new') }, `Ask the model (${plural(own.to_do, 'image')})`),
-                            h('button', { class: 'quiet small', disabled: !own.items.length || !rows.length, title: 'Asks again about every image in the list below', onclick: () => ask('all', ids) }, `Ask again about the ${plural(rows.length, 'image')} shown`)],
-                    h('button', { class: 'ghost small', title: 'Try the list on a few images first; no review is changed', onclick: () => App.tabs.bench.tryOwnTags() }, 'Try it in Taste Test'))));
+            listFold('own', rows, ids), listFold('style', rows, ids));
+    }
+    // One list the model places: your own tags, or the styles. The two are asked apart, each with its own prompt,
+    // so a request never mixes them, and each has its own row in the review.
+    const MASS_LISTS = {
+        own: { part: 'own', setting: 'own_tags', recipe: 'own_recipe', keep: 'labels-own-tags', title: 'Your own tags, placed by the model', label: 'Your own tags', rows: 4,
+            placeholder: 'horn eyebrows: small horns or spikes where the eyebrows would be\nfurry forehead: short fur drawn on the forehead',
+            intro: 'For tags of your own that no tagger knows. Write one per line as "tag: what it means". The model looks at each reviewed image and adds a tag only where the image shows what the meaning says; a tag it cannot see is left off. ',
+            help: 'Say what to look for and where: "white dragon tail: a long furry white tail, visible behind or beside her". Changing a line makes the earlier answers out of date.' },
+        style: { part: 'styles', setting: 'style_tags', recipe: 'style_recipe', keep: 'labels-style-tags', title: 'Styles, placed by the model', label: 'Style tags', rows: 8,
+            placeholder: 'flat color: flat fills of color with little or no shading or gradients.',
+            intro: 'For style tags the taggers tend to skip, such as "anime coloring" or "toon (style)", so a look has a tag of its own to attach to. One per line as "tag: what it means". The model looks at each reviewed image and adds the styles that fit the whole image, in the STYLES row. A style the image already has from the taggers is not added a second time. ',
+            help: 'Take out the lines this dataset cannot need: fewer tags means fewer wrong answers. Changing a line makes the earlier answers out of date.' },
+    };
+    function listFold(which, rows, ids) {
+        const kind = MASS_LISTS[which], own = page[kind.part], job = own.job || {}, running = job.state === 'running', busy = own.busy;
+        const save = (value) => act(null, async () => { await saveDataset({ [kind.setting]: value }); await load(); drawMass(); });
+        const typed = h('textarea', { rows: kind.rows, value: page.lists[kind.setting] || '', spellcheck: 'true', placeholder: kind.placeholder,
+            'aria-label': `${kind.label} and what each means`, 'data-focus': kind.setting, onchange: (e) => save(e.target.value) });
+        const ask = (scope, only) => act(null, async () => {
+            page = await api('/api/tags/own', 'POST', only ? { ids: only, list: which } : { scope, list: which });
+            watch(); drawMass();
+        });
+        const starting = which === 'style' && (page.lists.style_tags || '').trim() !== (own.starting_list || '').trim();
+        return h('details', { keep: kind.keep }, h('summary', null, kind.title, own.items.length ? h('span', { class: 't-plain' }, `${plural(own.items.length, 'tag')} written`) : null),
+            h('p', { class: 't-help' }, kind.intro,
+                `Each image is asked ${own.votes === 1 ? 'once' : `${own.votes} times and the majority decides`} (the audit's "Votes" setting).`),
+            field(kind.label, typed, { plain: 'one per line', help: kind.help }),
+            own.recipes.length > 1 ? field('Prompt', h('select', { disabled: busy, onchange: (e) => act(null, async () => { await saveDataset({ [kind.recipe]: e.target.value }); await load(); drawMass(); }) },
+                own.recipes.map((r) => h('option', { value: r.id, selected: r.id === own.recipe }, `${r.name}${r.edited ? ' · edited' : ''}`)))) : null,
+            running ? h('div', { class: 'progress', role: 'status' },
+                h('div', { class: 'progress-top' }, h('span', null, `${job.done} of ${job.total} images asked, ${plural(job.added, 'tag')} added`, job.failed ? `, ${job.failed} need a look` : ''),
+                    h('span', { class: 't-meta' }, job.stopping ? 'Stopping: the requests in flight finish.' : (job.now || []).slice(0, 3).join(', '))),
+                h('div', { class: 'progress-bar' }, h('i', { style: `width:${job.total ? (job.done / job.total) * 100 : 0}%` })))
+                : job.message ? notice(job.state === 'failed' ? 'error' : job.state === 'stopped' ? 'info' : 'ok', job.message) : null,
+            h('div', { class: 'row' },
+                running ? h('button', { class: 'quiet', disabled: job.stopping, onclick: () => act(null, async () => { page = await api('/api/tags/stop', 'POST'); drawMass(); }) }, job.stopping ? 'Stopping…' : 'Stop')
+                    : [h('button', { disabled: busy || !own.items.length || !own.to_do, title: busy ? 'The other list is being placed. Wait for it to finish.' : '', onclick: () => ask('new') }, `Ask the model (${plural(own.to_do, 'image')})`),
+                        h('button', { class: 'quiet small', disabled: busy || !own.items.length || !rows.length, title: 'Asks again about every image in the list below', onclick: () => ask('all', ids) }, `Ask again about the ${plural(rows.length, 'image')} shown`)],
+                h('button', { class: 'ghost small', title: 'Try the list on a few images first; no review is changed', onclick: () => App.tabs.bench.tryOwnTags(which) }, 'Try it in Taste Test'),
+                starting ? h('button', { class: 'ghost small', disabled: busy, title: 'Puts back the twenty style tags the app starts with, in place of what is written here', onclick: () => save(own.starting_list) }, 'Put the starting list back') : null));
     }
     function drawMass() { if (massSlot && massSlot.isConnected) keepFocus(massSlot, () => massSlot.replaceChildren(massBlock())); }
 
-    function showOwn(row) {
+    function showOwn(row, which = 'own') {
         act(null, async () => {
-            const d = await api(`/api/tags/${row.id}/own`);
+            const d = await api(`/api/tags/${row.id}/own?list=${which}`);
+            const name = which === 'style' ? 'Styles' : 'Your own tags';
             overlay(h('div', { class: 'modal' },
-                h('h2', null, 'Your own tags: ', row.rel),
-                h('p', { class: 'hint', style: 'margin:6px 0 12px' }, `${d.model}, prompt "${d.prompt || 'Your own tags'}". It was sent this one image and the text below; nothing from any other image is in it.`),
+                h('h2', null, `${name}: `, row.rel),
+                h('p', { class: 'hint', style: 'margin:6px 0 12px' }, `${d.model}, prompt "${d.prompt || name}". It was sent this one image and the text below; nothing from any other image is in it.`),
                 h('h3', null, 'The message sent after the image'), h('pre', { class: 'payload' }, d.message || ''),
                 (d.votes || []).map((v, n) => [h('h3', { style: 'margin-top:12px' }, `Vote ${n + 1}`, h('span', { class: 't-plain' }, v.error ? 'could not be read' : `present: ${(v.present || []).join(', ') || 'none'} · ${v.seconds} s`)),
                     v.error ? notice('warn', v.error) : null, h('pre', { class: 'payload' }, v.reply || '(no reply)'),
@@ -682,6 +701,16 @@
                 row.mass_run.votes_lost ? ` · ${row.mass_run.votes_lost} of ${row.mass_run.votes_asked} votes lost` : '',
                 row.mass_run.stale ? ' · your list has changed since' : '', ' ',
                 h('button', { class: 'ghost small', onclick: () => showOwn(row) }, 'What the model saw')) : null,
+            row.styles.length || row.style_run ? line('STYLES', row.styles.map((item) => mark(chip('info', [`+ ${item.tag}`, h('span', { class: 'plain' }, 'by the model')],
+                { title: 'The model judged that this style fits the image. Click to take it off this image', onclick: () => hand(row.id, 'out', item.tag) }), item.tag)),
+                'Style tags the model placed from your Styles list') : null,
+            row.style_run ? h('p', { class: 't-meta tagrev-massrun' },
+                row.style_run.error ? chip('warn', 'needs a look', { title: row.style_run.error }) : null, row.style_run.error ? ' ' : null,
+                `The model was asked about ${plural((row.style_run.asked || []).length, 'style')} and saw ${(row.style_run.present || []).length}`,
+                (row.style_run.already || []).length ? ` · already in the tags, so not added again: ${row.style_run.already.join(', ')}` : '',
+                row.style_run.votes_lost ? ` · ${row.style_run.votes_lost} of ${row.style_run.votes_asked} votes lost` : '',
+                row.style_run.stale ? ' · your list has changed since' : '', ' ',
+                h('button', { class: 'ghost small', onclick: () => showOwn(row, 'style') }, 'What the model saw')) : null,
             line('REMOVE', gone.model.map(goneChip), row.hybrid ? 'Taken out by the model, by your notes or by you. These are the ones worth checking.' : 'The tags that go'),
             gone.collapsed.length ? h('details', { class: 'tagrev-fold', keep: `labels-collapsed-${row.id}` }, h('summary', { class: 't-help' }, `Collapsed into a more specific tag (${gone.collapsed.length})`),
                 h('p', { class: 't-meta' }, 'Taken out by code, not by the model: a kept tag already says it, such as "skirt" beside "pleated skirt". Click one to put it back.'),
@@ -901,8 +930,10 @@
     });
     on('own_progress', (event) => {
         if (!page || !page.own) return;
-        const was = (page.own.job || {}).state, before = (page.own.job || {}).done;
-        page.own.job = event;
+        const mine = event.which === 'style' ? page.styles : page.own, other = event.which === 'style' ? page.own : page.styles;
+        const was = (mine.job || {}).state, before = (mine.job || {}).done;
+        mine.job = event;
+        mine.busy = other.busy = event.state === 'running';
         watch();
         if (App.tab !== 'labels') return;
         if (was === 'running' && event.state !== 'running') act(null, async () => { await load(); drawList(false); updateFoot(); });

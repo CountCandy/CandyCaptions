@@ -276,10 +276,17 @@ Above the list in Label Maker, after the tags are checked:
   looks at each reviewed image and adds a tag only where the image shows what the meaning says. Each image is
   asked as many times as the audit's "Votes" setting, and the majority decides.
 
-Both land in each image's **FROM MASS ADD** row, marked "by you" or "by the model"; one click takes a tag off
-that image, and the model will not put it back there. Nothing is written to a tag file until you save. To try
-a list and its wording first, use **Taste Test, "Your own tags"**: it asks about a few images once per seed,
-shows where the seeds disagree, and changes no review.
+- **Styles, placed by the model.** A second list, for style tags the taggers tend to skip, such as
+  `anime coloring` or `toon (style)`. Taggers mostly tag a look only when it is unusual, so without these a
+  dataset's usual look has no tag of its own and ends up tied to the trigger word. The list starts with twenty
+  common styles and their meanings; take out the lines a dataset cannot need. It is asked apart from your own
+  tags, with its own prompt, and a style an image already has from the taggers is not added a second time.
+
+The first two land in each image's **FROM MASS ADD** row, marked "by you" or "by the model", and the styles in
+a **STYLES** row of their own. One click takes a tag off that image, and the model will not put it back there.
+Nothing is written to a tag file until you save. To try a list and its wording first, use **Taste Test, "Own
+tags and styles"**: it asks about a few images once per seed, shows where the seeds disagree, and changes no
+review.
 
 Anywhere a tag is typed by hand, commas make several tags and an underscore becomes a space: `hairbun,
 long_hair` is `hairbun` and `long hair`.
@@ -480,7 +487,7 @@ src/candycaption/
 ├── capstep.py      the caption step: one request with the image, its tags, the dataset hint and its hint
 ├── trials.py       Taste Test: tests run side by side, the one-change warning, and their export
 ├── apples.py       Bad Apples, the caption check: Candy Factory's step 7 and Taste Test's comparison
-├── owntags.py      Label Maker's mass stage: the model places your own tags; its test in Taste Test
+├── owntags.py      Label Maker's mass stage: the model places your own tags and the styles; its test in Taste Test
 ├── tagbook.py      The Danbooru tag list behind "add a tag by hand"
 ├── crosscheck.py   Bad Apples' method A: a caption against its tags, in code
 ├── tagtests.py     Taste Test: tag-check tests, with your tag notes replayed in every arm

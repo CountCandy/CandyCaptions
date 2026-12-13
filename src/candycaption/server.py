@@ -34,7 +34,7 @@ from .events import Broadcaster
 from . import similar
 from . import tagger
 from . import style as flavor
-from .store import natural_key
+from .store import STYLE_LIST, natural_key
 from . import apples, factory, multitag, owntags, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
@@ -97,7 +97,7 @@ def something_running() -> str | None:
     if state.trial_job and state.trial_job.busy:
         return "A taste test is running."
     if state.own and state.own.busy:
-        return "Your own tags are being placed in the Label Maker (Tags) tab."
+        return f"{owntags.LISTS[state.own.which]['name']} are being placed in the Label Maker (Tags) tab."
     if state.check and state.check.busy:
         return "The captions are being checked in the Candy Factory (Run) tab."
     if state.style_job and state.style_job.busy:
@@ -720,7 +720,7 @@ def trials_payload() -> dict[str, Any]:
     job = state.trial_job
     return {"images": images, "trials": listed, "job": job.status() if job else {"state": "idle"},
             "hybrid_installed": multitag.status()["installed"], "caption_tests": caption_tests,
-            "own_tags": proj.store.settings().get("own_tags") or ""}
+            "own_tags": proj.store.settings().get("own_tags") or "", "style_tags": proj.store.settings().get("style_tags") or ""}
 
 
 @app.get("/api/trials")
@@ -1104,10 +1104,22 @@ def tags_payload() -> dict[str, Any]:
     proj, settings = project(), load_settings()
     ds = proj.store.settings()
     rows = tagcheck.review_rows(proj)
-    own_key = owntags.list_key(owntags.parse_list(ds.get("own_tags") or ""))
+    keys = {which: owntags.list_key(owntags.parse_list(ds.get(kind["setting"]) or "")) for which, kind in owntags.LISTS.items()}
     for r in rows:
-        if r.get("mass_run"):
-            r["mass_run"]["stale"] = r["mass_run"].get("key") != own_key
+        for which, part in (("own", "mass_run"), ("style", "style_run")):
+            if r.get(part):
+                r[part]["stale"] = r[part].get("key") != keys[which]
+    job_now = state.own.status() if state.own else {"state": "idle"}
+
+    def mass_list(which: str) -> dict[str, Any]:
+        # One list of the mass stage: how many checked images have no answer for it as it is written now, the
+        # prompts it can use, and its run (the two lists share one runner, so only one is ever running).
+        kind = owntags.LISTS[which]
+        return {"job": job_now if job_now.get("which", "own") == which else {"state": "idle"}, "busy": job_now.get("state") == "running",
+                "items": owntags.parse_list(ds.get(kind["setting"]) or ""),
+                "to_do": len(owntags.todo(proj, "new", None, which)), "votes": multitag.config(settings)["audit_votes"],
+                "recipes": [{"id": r["id"], "name": r["name"], "edited": bool(r.get("edited"))} for r in recipes.load_recipes() if r["step"] == kind["step"]],
+                "recipe": owntags.own_recipe(ds.get(kind["recipe"]) or "", which)["id"]}
     return {
         "images": rows,
         "job": state.tag_work.status() if state.tag_work else {"state": "idle"},
@@ -1125,13 +1137,9 @@ def tags_payload() -> dict[str, Any]:
                    "to_do": {s: sum(1 for r in rows if not (r["checked"] and r.get("system") == s and not r.get("stale"))) for s in multitag.SYSTEMS}},
         "jars": [{k: p.get(k) for k in ("id", "name", "why", "tags", "active")} for p in presets_for(load_wordlists(), ds)],
         "lists": {k: ds.get(k) for k in ("trigger", "tags_trigger_first", "tags_first", "tags_never", "tags_drop_general",
-                                         "tags_locked", "own_tags", "own_recipe")},
-        # The mass stage: the model placing your own tags. How many checked images have no answer for the list as
-        # it is written now, and the prompts it can use.
-        "own": {"job": state.own.status() if state.own else {"state": "idle"}, "items": owntags.parse_list(ds.get("own_tags") or ""),
-                "to_do": len(owntags.todo(proj, "new")), "votes": multitag.config(settings)["audit_votes"],
-                "recipes": [{"id": r["id"], "name": r["name"], "edited": bool(r.get("edited"))} for r in recipes.load_recipes() if r["step"] == "owntags"],
-                "recipe": owntags.own_recipe(ds.get("own_recipe") or "")["id"]},
+                                         "tags_locked", "own_tags", "own_recipe", "style_tags", "style_recipe")},
+        # The mass stage: the model placing your own tags, and the style tags from the Styles list.
+        "own": mass_list("own"), "styles": {**mass_list("style"), "starting_list": STYLE_LIST},
         "recipes": [{"id": r["id"], "name": r["name"], "default": r["default"], "edited": bool(r.get("edited"))}
                     for r in recipes.load_recipes() if r["step"] == "tags"],
         "recipe": recipes.tag_recipe(ds)["id"],
@@ -1242,23 +1250,27 @@ async def tags_mass(body: dict = Body(...)):
 
 @app.post("/api/tags/own")
 async def tags_own(body: dict = Body(default={})):
-    """The model places your own tags: scope "new" (no answer for the list as it is now) or "all", or the ids given."""
+    """The model places your own tags, or with "list": "style" the style tags: scope "new" (no answer for the list
+    as it is now) or "all", or the ids given."""
     proj, settings = project(), load_settings()
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
     ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
-    job = owntags.OwnTagsJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
-    job.start(owntags.todo(proj, "all" if body.get("scope") == "all" else "new", ids))
+    which = owntags.which_list(body.get("list"))
+    job = owntags.OwnTagsJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url, which=which)
+    job.start(owntags.todo(proj, "all" if body.get("scope") == "all" else "new", ids, which))
     state.own = job
     return await asyncio.to_thread(tags_payload)
 
 
 @app.get("/api/tags/{image_id}/own")
-async def tags_own_detail(image_id: int):
-    """One image's answer about your own tags: what was sent and each vote's reply and thinking."""
-    run = ((image_or_404(image_id).get("tagcheck") or {}).get("mass") or {}).get("run")
+async def tags_own_detail(image_id: int, list: str = "own"):
+    """One image's answer about your own tags (or, with list=style, the style tags): what was sent and each vote's
+    reply and thinking."""
+    which = owntags.which_list(list)
+    run = ((image_or_404(image_id).get("tagcheck") or {}).get("mass") or {}).get(owntags.LISTS[which]["run"])
     if not run:
-        raise fail(404, "The model has not been asked about your own tags on this image yet.")
+        raise fail(404, f"The model has not been asked about {'the style tags' if which == 'style' else 'your own tags'} on this image yet.")
     return run
 
 
