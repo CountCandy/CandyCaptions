@@ -122,8 +122,8 @@ Taste Test's "Own tags and styles" tries either list (`list`: "own" or "style").
 switch (`tag_thinking_mass`; until it is set it follows the audit's).
 
 Style tags in captions (14 December): the caption step is told which of an image's tags are on the dataset's Styles
-list and to name each one (`recipes.STYLE_LINE`, `recipes.styled`, `tagcheck.style_names`), because a caption took
-its style from the fact sheet alone. Never for a Style recipe. The run keeps them (`styles` in the caption record),
+list (`recipes.STYLE_LINE`, `recipes.styled`, `tagcheck.style_names`), because a caption took its style from the
+fact sheet alone. It is to describe the style in its own words and work each style tag's words into that, not list them. Never for a Style recipe. The run keeps them (`styles` in the caption record),
 a caption that names none of a tag's words is flagged ("a style tag is not named"), and a caption written before
 is out of date ("the style tags to name changed").
 

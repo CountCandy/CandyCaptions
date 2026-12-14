@@ -470,12 +470,14 @@ def named(recipe: dict[str, Any], name: str) -> dict[str, Any]:
 
 # The style tags (owner, 14 December). The Styles list places style tags on the images, but a caption took its style
 # from the fact sheet alone, and the style tags sat unmarked among the other tags, so no caption carried them. The
-# caption step is now told which of an image's tags are style tags and that the caption names each one. Never for
-# a Style recipe, whose captions leave the style out on purpose.
-STYLE_LINE = ("Style tags for this image: {styles}. These are settled for this image. Where the caption describes the style "
-              "and medium, name every one of them, each in the tag's own words written as ordinary words, with brackets "
-              "dropped, alongside what the fact sheet or the image shows of the medium. Do not describe the style in a way "
-              "that contradicts them.")
+# caption step is now told which of an image's tags are style tags. A caption is free prose, so it is not to repeat
+# the tags as a list: it describes the style itself and works each tag's words into that description. Never for a
+# Style recipe, whose captions leave the style out on purpose.
+STYLE_LINE = ("Style tags for this image: {styles}. These are settled for this image. Describe the style and medium in your "
+              "own words first, as the fact sheet and the image show it: the medium, the line work, the shading and how "
+              "color is handled. Work each style tag into that description where it fits, in the tag's own words written "
+              "as ordinary words, with brackets dropped. Do not simply list the tags, and do not describe the style in a "
+              "way that contradicts them.")
 
 
 def styled(recipe: dict[str, Any], names: list[str]) -> dict[str, Any]:

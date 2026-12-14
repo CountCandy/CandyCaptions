@@ -297,7 +297,8 @@ Three more tools sit in the same block:
 Both search boxes take **or** between alternatives: `hood or hood up` finds images (or tags) with either.
 
 Style tags reach the captions too: the step that writes a caption is told which of the image's tags are on the
-Styles list and to name each one. A caption that does not is flagged ("a style tag is not named"). Style
+Styles list. It describes the style in its own words and works each style tag into that description, so the
+caption does not just repeat the tags. A caption that leaves one out is flagged ("a style tag is not named"). Style
 recipes are left alone, since their captions leave the style out on purpose.
 
 The first two land in each image's **FROM MASS ADD** row, marked "by you" or "by the model", and the styles in
