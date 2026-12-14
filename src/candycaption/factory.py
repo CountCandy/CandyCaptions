@@ -30,7 +30,7 @@ from .client import ModelClient, ModelServerError
 from .config import model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
-from .recipes import KINDS, RECIPE_KEYS, default_id, load_recipes, ready, sheet_key, sheet_text, two_step, user_text
+from .recipes import KINDS, RECIPE_KEYS, default_id, load_recipes, named, ready, sheet_key, sheet_text, two_step, user_text
 from .store import natural_key
 from .tagger import split_tags
 
@@ -59,6 +59,11 @@ def caption_recipe(settings: dict[str, Any]) -> dict[str, Any]:
             return recipe
     wanted = default_id(dataset_kind(settings))
     return next(r for r in recipes if r["id"] == wanted)
+
+
+def run_recipe(project: Project) -> dict[str, Any]:
+    """The recipe a run uses, with the character's name to write when the dataset asks for it."""
+    return named(caption_recipe(project.store.settings()), tagcheck.caption_name(project))
 
 
 def image_input(project: Project, image: dict[str, Any]) -> tuple[str, str, str]:
@@ -113,6 +118,8 @@ def out_of_date(project: Project, image: dict[str, Any]) -> str:
     now = next((r for r in load_recipes() if r["id"] == wrote.get("id")), None) if wrote.get("id") else None
     if now and any((now.get(key) or "") != (wrote.get(key) or "") for key in RECIPE_KEYS if key not in ("id", "name", "kind", "thinking")):
         reasons.append("the recipe's prompts changed")
+    if tagcheck.caption_name(project) != (record.get("character_name") or ""):
+        reasons.append("the name to write in captions changed")
     if split_tags(tags) != split_tags(record.get("tags") or ""):
         reasons.append("the tags changed")
     if hint != (record.get("hint") or ""):
@@ -137,7 +144,7 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
             continue
         record = image.get("captionrun") or {}
         caption = record.get("caption") or ""
-        flags = checks.check(caption, banned, image.get("note") or "")
+        flags = checks.check(caption, banned, image.get("note") or "", (record.get("character_name") or "") if caption else "")
         in_file = project.read_caption(image)
         out.append({
             "file": "same" if caption and in_file == caption.strip() else "other" if in_file else "none",
@@ -316,7 +323,7 @@ class CaptionRun:
                                              limit=DEFAULT_LIMIT, settings=settings, facts=facts, sheet=sheet)
                 record = {
                     "at": time.time(), "model": model, "settings": settings,
-                    "recipe": {k: recipe.get(k) for k in RECIPE_KEYS},
+                    "recipe": {k: recipe.get(k) for k in RECIPE_KEYS}, "character_name": recipe.get("character_name") or "",
                     "sheet": {k: (sheet or {}).get(k) for k in ("at", "text", "seconds")} if sheet is not None else None,
                     "tags": tags, "tags_from": tags_from, "hint": hint, "facts": facts,
                     "message": user_text(recipe, tags, hint, facts, (sheet or {}).get("text") or ""),

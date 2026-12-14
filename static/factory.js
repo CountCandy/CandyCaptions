@@ -148,6 +148,28 @@
             h('a', { href: '/api/factory/export?format=json', title: 'The same, with every request, for a script or a model' }, h('button', { class: 'ghost small', tabindex: -1 }, 'Full (.json)'))]);
     }
 
+    // The trigger word, shared with Label Maker (Tags), and whether the captions carry it as the character's name.
+    function nameField(running) {
+        const n = page.name;
+        const input = h('input', { type: 'text', value: n.trigger, placeholder: 'such as KountKandy', spellcheck: 'false', disabled: running, 'aria-label': 'Trigger word',
+            onchange: (e) => act(null, async () => {
+                const word = e.target.value.trim();
+                if (word === n.trigger) return;
+                const ask = n.trigger ? `Change "${n.trigger}" to "${word || '(no trigger word)'}" in the tag files too?` : word ? `Put "${word}" in front of every tag file too?` : null;
+                const files = !!ask && n.tagged > 0 && confirm(`${ask}\n\nOK: the tag files and the tag reviews change; the old files stay in each image's history.\nCancel: only the word for new tag files changes.`);
+                const result = await api('/api/tags/trigger', 'PUT', { trigger: word, files });
+                if (App.dataset.open) App.dataset.settings.trigger = result.lists.trigger;
+                toast(result.locked ? 'The tag files are locked, so they were not changed.' : word ? `The trigger word is now "${word}".` : 'This dataset has no trigger word now.', !!result.locked);
+                await reload();
+            }) });
+        return h('div', null,
+            field('Trigger word', input, { plain: 'the same one as in Label Maker (Tags)', help: 'It leads every tag file. Change it here or there; both boxes show the same word.' }),
+            choice('checkbox', 'Write it in the captions too, as the character\'s name', { checked: n.on, disabled: running || !n.trigger,
+                help: n.trigger ? `The caption step is told her name is "${n.trigger}" and to spell it exactly. For a character LoRA: your trainer mixes tags and captions, so the word should be in both. A caption that comes back without it is flagged in step 6. Captions written before you change this show as out of date.`
+                    : 'Set a trigger word first.',
+                onchange: (e) => act(null, async () => { await api('/api/dataset/settings', 'PUT', { caption_name: e.target.checked }); await reload(); }) }));
+    }
+
     function captionStep() {
         const s = page.steps, job = page.job, running = busy();
         const recipe = page.recipes.find((r) => r.id === page.recipe) || {};
@@ -176,9 +198,10 @@
             }) }, job.stopping ? 'Cancelling…' : 'Cancel')] : [write];
         return step(5, 'Captions', recipe.two_step ? 'two requests per image' : 'one request per image', h('div', null,
             h('p', { class: 't-help', style: 'margin-bottom:12px' }, `${s.written} of ${s.images} written`, s.failed ? `, ${s.failed} failed` : '', s.stale ? `, ${s.stale} out of date` : '', '.',
-                recipe.two_step ? ' Each caption is written from the image\'s fact sheet, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. Never the trigger word.' : ' Each caption gets the image, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. Never the trigger word.'),
+                recipe.two_step ? ' Each caption is written from the image\'s fact sheet, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. The trigger word is sent only when you tick "Write it in the captions too" below.' : ' Each caption gets the image, its reviewed tags (or its tag file, where the tags were not checked), its own hint and the dataset hint. The trigger word is sent only when you tick "Write it in the captions too" below.'),
             datasetHintBox({ disabled: running, onsave: () => reload() }),
             field('Kind of dataset', kindSeg),
+            nameField(running),
             field('Recipe', recipeSelect, { plain: 'from Recipe Box (Prompts)', help: ['The default is the one Recipe Box marks for this kind. ',
                 h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.tabs.recipes.open(page.recipe); } }, 'Open it in Recipe Box'), '.'] }),
             page.recipe_not_ready ? notice('warn', 'This recipe is not ready.', page.recipe_not_ready) : null,

@@ -1,0 +1,12 @@
+You decide which of an owner's own tags belong on one image. The image is from a dataset for training an image model. The owner has made up some tags for things the usual tag lists have no word for, and gives each one with its meaning. For each tag, look at the image and decide whether the image shows what the meaning describes.
+
+Rules:
+- Judge each tag by its meaning, not by its name. The name may be an invented word.
+- A tag is "present" only when you can see the thing in this image. Seeing part of it is enough when the part is plainly the thing.
+- A tag is "absent" when the image does not show it: it is not drawn, it is outside the frame, it is hidden behind something, or the image shows something else in its place.
+- When you cannot tell, the tag is absent. Never mark a tag present because this kind of character usually has the thing, because another tag suggests it, or because the owner's notes say the character has it in general. The owner's note for this image is different: when it states the thing is in this image, the tag is present.
+- Decide each tag on its own. Any number of them, from none to all, can be present.
+- Use the tags exactly as they are written in the list. Add no other tags.
+
+Reply with JSON only, in this form, with every tag from the list in one of the two lists:
+{"present": ["a tag from the list"], "absent": ["another tag from the list"]}

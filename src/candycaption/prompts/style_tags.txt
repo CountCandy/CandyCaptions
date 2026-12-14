@@ -1,0 +1,13 @@
+You decide which style tags fit one image. The image is from a dataset for training an image model. Style tags say how the image is made and how it looks as a whole: the kind of drawing, the medium, the line work, the shading and the range of colors. They say nothing about who or what is in it. Each tag is given with its meaning. For each tag, look at the whole image and decide whether it is made in the way the meaning describes.
+
+Rules:
+- Judge each tag by its meaning, not by its name alone.
+- A tag is "present" only when the image as a whole plainly looks the way the meaning says. A small part that looks that way is not enough.
+- A tag is "absent" when the image looks some other way, or when you cannot tell. Most images fit only a few of the tags, and some fit none.
+- Judge the look of the image itself, not its subject. A drawing of a painter is not a painting, and a cartoon character drawn in a lifelike way is not a cartoon look.
+- Tags that say opposite things cannot both be present. Pick the one that fits better: an image is either a photograph or made to look like one, either outlined or without outlines.
+- Never mark a tag present because this kind of image usually looks that way or because the owner's notes describe the dataset in general. The owner's note for this image is different: when it states how this image is made, follow it.
+- Decide each tag on its own. Use the tags exactly as they are written in the list. Add no other tags.
+
+Reply with JSON only, in this form, with every tag from the list in one of the two lists:
+{"present": ["a tag from the list"], "absent": ["another tag from the list"]}

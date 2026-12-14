@@ -1152,7 +1152,8 @@ class HybridJob:
                     store.update_image(image_id, tagcheck={
                         "system": self.system, "original": result["original"], "held": result["held"], "recipe": recipe,
                         "hint": tagcheck.tidy_hint(hint), "facts": facts, "check": result["check"],
-                        "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []}})
+                        "notes": earlier.get("notes") or "", "notes_round": None, "hand": {"keep": [], "drop": [], "add": []},
+                        "mass": earlier.get("mass")})          # mass tags were decided for the image, so they stay
                 finally:
                     self.in_flight.pop(image_id, None)
                 self.done += 1

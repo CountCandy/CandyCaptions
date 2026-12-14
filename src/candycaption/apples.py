@@ -125,15 +125,20 @@ def plan(project: Project, body: dict[str, Any], app_settings: dict[str, Any]) -
     ids = sorted({int(k.split("|")[0]) for k in captions}, key=lambda n: natural_key(images[n]["rel"]))
     return {"kind": "apples", "arms": arms, "hints": hints, "seeds": seeds, "limit": limit, "image_ids": ids,
             "images": "pins" if body.get("images") == "pins" else "all", "captions": captions, "source": came,
-            "facts": tagcheck.known_facts(project), "critic_model": critic if asks else "",
+            "facts": tagcheck.known_facts(project), "name": tagcheck.caption_name(project), "critic_model": critic if asks else "",
             "same_model": asks and critic == str(app_settings.get("model") or "").strip() and not str(app_settings.get("critic_model") or "").strip(),
             "recipe": {k: recipe.get(k) or "" for k in ("id", "name", "system", "facts_line", "note_line")} if asks else None,
             "median_words": crosscheck.usual_length([c["caption"] for c in captions.values()])}
 
 
-def critic_text(recipe: dict[str, Any], caption: str, tags: str = "", note: str = "", facts: str = "") -> str:
+NAME_LINE = "The owner calls the character \"{name}\". The caption uses that name on purpose; it is not a mistake."
+
+
+def critic_text(recipe: dict[str, Any], caption: str, tags: str = "", note: str = "", facts: str = "", name: str = "") -> str:
     """The message the critic gets after the image: the caption, then the tags (method A + B only), then the hints."""
     parts = [REQUEST, CAPTION_LINE.format(caption=caption)]
+    if name.strip() and name.strip().lower() in caption.lower():
+        parts.append(NAME_LINE.format(name=name.strip()))
     if tags.strip():
         parts.append(TAGS_LINE.format(tags=tags.strip()))
     if facts.strip() and recipe.get("facts_line"):
@@ -144,9 +149,9 @@ def critic_text(recipe: dict[str, Any], caption: str, tags: str = "", note: str 
 
 
 def critic_messages(recipe: dict[str, Any], image_url: str, caption: str, tags: str = "", note: str = "", facts: str = "",
-                    http_url: str | None = None) -> list[dict[str, Any]]:
+                    http_url: str | None = None, name: str = "") -> list[dict[str, Any]]:
     return [{"role": "system", "content": recipe["system"]},
-            {"role": "user", "content": [image_part(image_url, http_url), text_part(critic_text(recipe, caption, tags, note, facts))]}]
+            {"role": "user", "content": [image_part(image_url, http_url), text_part(critic_text(recipe, caption, tags, note, facts, name))]}]
 
 
 def _plain(text: str) -> str:
@@ -194,7 +199,7 @@ async def run_one(client: ModelClient, config: dict[str, Any], arm: dict[str, An
         recipe = config["recipe"]
         # The critic keeps its own low temperature, whatever Candy Shop's is: it reports, it does not write.
         settings = {**MODEL_DEFAULTS, **(settings or {}), "temperature": CRITIC_TEMPERATURE}
-        messages = critic_messages(recipe, url, caption, tags if arm.get("tags") else "", item.get("note") or "", config.get("facts") or "", http_url)
+        messages = critic_messages(recipe, url, caption, tags if arm.get("tags") else "", item.get("note") or "", config.get("facts") or "", http_url, config.get("name") or "")
         route, body = client.build(config["critic_model"], messages, sampling=sampling_for(settings, bool(arm.get("thinking")), seed),
                                    max_tokens=int(settings["max_tokens"]), stream=True, think=True)
         sent = await _send(client, route, body, config["limit"],
@@ -203,7 +208,7 @@ async def run_one(client: ModelClient, config: dict[str, Any], arm: dict[str, An
         found, ok = read_reply(sent["text"], caption)
         out.update(asked=True, seconds=sent["seconds"], ok=ok, error=sent["error"] or (NOT_JSON if found is None else ""),
                    check={"reply": sent["text"] or sent.get("partial") or "", "reasoning": sent["thinking"], "thought": sent["thought"],
-                          "request": redact(body), "message": critic_text(recipe, caption, tags if arm.get("tags") else "", item.get("note") or "", config.get("facts") or "")})
+                          "request": redact(body), "message": critic_text(recipe, caption, tags if arm.get("tags") else "", item.get("note") or "", config.get("facts") or "", config.get("name") or "")})
         out["flags"] += found or []
     out["verdict"] = crosscheck.verdict(out["flags"])
     return out
@@ -459,6 +464,7 @@ class CheckRun:
         every = [caption_now(project, i) for i in store.images()]
         arm = {"id": self.method, "method": self.method, "tags": self.method == "both", "thinking": self.app.get("critic_thinking", True) is not False}
         base = {"recipe": self.recipe, "critic_model": self.model, "limit": 600, "facts": tagcheck.known_facts(project),
+                "name": tagcheck.caption_name(project),
                 "median_words": crosscheck.usual_length([c for c in every if c])}
         client = self.client_factory(self.app)
         gate = asyncio.Semaphore(self.at_once if self.method != "code" else 16)

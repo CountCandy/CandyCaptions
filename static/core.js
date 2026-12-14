@@ -370,11 +370,18 @@ function hintTip() {
 
 // A box for typing a tag, with Danbooru tags offered underneath as you type. Up and Down pick one, Enter or a click
 // takes it, Escape closes the list. `onpick(tag)` is called with the tag taken, or with what was typed.
-function tagInput({ imageId = 0, placeholder = 'add a tag by hand', label = 'Add a tag', onpick, attrs = {} }) {
+// Several tags can be typed with commas between them: the list offers tags for the one being typed (the part after
+// the last comma), and taking one finishes that part and sends the whole line.
+function tagInput({ imageId = 0, placeholder = 'add tags by hand, with commas between them', label = 'Add a tag', onpick, attrs = {} }) {
     const list = h('ul', { class: 'tag-suggest', role: 'listbox', hidden: true });
     let items = [], at = -1, asked = 0;
     const close = () => { list.hidden = true; items = []; at = -1; input.setAttribute('aria-expanded', 'false'); };
-    const take = (text) => { const value = (text || '').trim(); if (!value) return; close(); input.value = ''; onpick(value); };
+    const before = () => { const cut = input.value.lastIndexOf(','); return cut < 0 ? '' : `${input.value.slice(0, cut + 1)} `; };
+    const take = (picked) => {
+        const value = (picked ? before() + picked : input.value).trim().replace(/^,+|,+$/g, '').trim();
+        if (!value) return;
+        close(); input.value = ''; onpick(value);
+    };
     const draw = () => {
         list.replaceChildren(...items.map((item, n) => h('li', { role: 'option', class: n === at ? 'on' : '', 'aria-selected': n === at ? 'true' : 'false',
             onmousedown: (e) => { e.preventDefault(); take(item.tag); } },
@@ -383,7 +390,7 @@ function tagInput({ imageId = 0, placeholder = 'add a tag by hand', label = 'Add
         input.setAttribute('aria-expanded', items.length ? 'true' : 'false');
     };
     const ask = debounce(async () => {
-        const typed = input.value.trim(), mine = ++asked;
+        const typed = input.value.slice(input.value.lastIndexOf(',') + 1).trim(), mine = ++asked;
         if (typed.length < 2) { close(); return; }
         try {
             const found = (await api(`/api/tags/suggest?q=${encodeURIComponent(typed)}&id=${imageId}`)).tags;
@@ -397,11 +404,11 @@ function tagInput({ imageId = 0, placeholder = 'add a tag by hand', label = 'Add
         onkeydown: (e) => {
             if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); at = (at + 1) % items.length; draw(); }
             else if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); at = at <= 0 ? items.length - 1 : at - 1; draw(); }
-            else if (e.key === 'Enter') { e.preventDefault(); take(at >= 0 ? items[at].tag : input.value); }
-            else if (e.key === 'Tab' && at >= 0) { e.preventDefault(); input.value = items[at].tag; close(); }
+            else if (e.key === 'Enter') { e.preventDefault(); take(at >= 0 ? items[at].tag : ''); }
+            else if (e.key === 'Tab' && at >= 0) { e.preventDefault(); input.value = before() + items[at].tag; close(); }
             else if (e.key === 'Escape' && items.length) { e.stopPropagation(); close(); }
         } });
-    return { box: h('div', { class: 'tag-input' }, input, list), input, take: () => take(at >= 0 ? items[at].tag : input.value) };
+    return { box: h('div', { class: 'tag-input' }, input, list), input, take: () => take(at >= 0 ? items[at].tag : '') };
 }
 
 // The dataset hint (stored as known_facts): one line true of every image, sent with every tag check and caption.
