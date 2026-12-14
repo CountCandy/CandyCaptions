@@ -30,7 +30,7 @@ from .client import ModelClient, ModelServerError
 from .config import model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
-from .recipes import KINDS, RECIPE_KEYS, default_id, load_recipes, named, ready, sheet_key, sheet_text, two_step, user_text
+from .recipes import KINDS, RECIPE_KEYS, default_id, load_recipes, named, ready, sheet_key, sheet_text, style_tags_in, styled, two_step, user_text
 from .store import natural_key
 from .tagger import split_tags
 
@@ -62,8 +62,9 @@ def caption_recipe(settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_recipe(project: Project) -> dict[str, Any]:
-    """The recipe a run uses, with the character's name to write when the dataset asks for it."""
-    return named(caption_recipe(project.store.settings()), tagcheck.caption_name(project))
+    """The recipe a run uses, with the character's name to write when the dataset asks for it, and the dataset's
+    style tag names, so the caption is told which of an image's tags are style tags."""
+    return styled(named(caption_recipe(project.store.settings()), tagcheck.caption_name(project)), tagcheck.style_names(project))
 
 
 def image_input(project: Project, image: dict[str, Any]) -> tuple[str, str, str]:
@@ -122,6 +123,9 @@ def out_of_date(project: Project, image: dict[str, Any]) -> str:
         reasons.append("the name to write in captions changed")
     if split_tags(tags) != split_tags(record.get("tags") or ""):
         reasons.append("the tags changed")
+    elif style_tags_in(run_recipe(project), tags) != list(record.get("styles") or []) and (wrote.get("kind") != "style"):
+        # Written before the caption step was told which tags are style tags, or with another Styles list.
+        reasons.append("the style tags to name changed")
     if hint != (record.get("hint") or ""):
         reasons.append("the hint changed")
     if tagcheck.known_facts(project) != (record.get("facts") or ""):
@@ -144,7 +148,8 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
             continue
         record = image.get("captionrun") or {}
         caption = record.get("caption") or ""
-        flags = checks.check(caption, banned, image.get("note") or "", (record.get("character_name") or "") if caption else "")
+        flags = checks.check(caption, banned, image.get("note") or "", (record.get("character_name") or "") if caption else "",
+                             record.get("styles") or [])
         in_file = project.read_caption(image)
         out.append({
             "file": "same" if caption and in_file == caption.strip() else "other" if in_file else "none",
@@ -325,7 +330,7 @@ class CaptionRun:
                     "at": time.time(), "model": model, "settings": settings,
                     "recipe": {k: recipe.get(k) for k in RECIPE_KEYS}, "character_name": recipe.get("character_name") or "",
                     "sheet": {k: (sheet or {}).get(k) for k in ("at", "text", "seconds")} if sheet is not None else None,
-                    "tags": tags, "tags_from": tags_from, "hint": hint, "facts": facts,
+                    "tags": tags, "tags_from": tags_from, "hint": hint, "facts": facts, "styles": style_tags_in(recipe, tags),
                     "message": user_text(recipe, tags, hint, facts, (sheet or {}).get("text") or ""),
                     "thinking_asked": bool((recipe.get("thinking") or {}).get("caption")),
                     **{k: result.get(k) for k in ("caption", "thinking", "thought", "seconds", "words", "error", "request", "shown", "partial")},

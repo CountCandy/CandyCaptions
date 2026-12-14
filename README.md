@@ -282,6 +282,24 @@ Above the list in Label Maker, after the tags are checked:
   common styles and their meanings; take out the lines a dataset cannot need. It is asked apart from your own
   tags, with its own prompt, and a style an image already has from the taggers is not added a second time.
 
+Three more tools sit in the same block:
+
+- **Find and replace.** Type the tag to find and what to put in its place (several tags with commas, or
+  nothing to only remove it), then **Replace on the images shown**. The whole tag has to match, so `hood` does
+  not touch `hood up`. The old tag shows under REMOVE "by you" and the new one in FROM MASS ADD.
+- **Collapse again.** After your edits, takes out a general tag that a more specific one now covers, such as
+  `hood` beside `hood up`. The dropped tags go to each image's "Collapsed" fold-out, where a click puts one
+  back, and a tag you put back is not collapsed a second time. The pairs with different words are listed under
+  "Thresholds for Hybrid B".
+- **Think while placing your own tags and the styles.** Its own switch. Off is faster and cannot run out of
+  thinking room on a long list.
+
+Both search boxes take **or** between alternatives: `hood or hood up` finds images (or tags) with either.
+
+Style tags reach the captions too: the step that writes a caption is told which of the image's tags are on the
+Styles list and to name each one. A caption that does not is flagged ("a style tag is not named"). Style
+recipes are left alone, since their captions leave the style out on purpose.
+
 The first two land in each image's **FROM MASS ADD** row, marked "by you" or "by the model", and the styles in
 a **STYLES** row of their own. One click takes a tag off that image, and the model will not put it back there.
 Nothing is written to a tag file until you save. To try a list and its wording first, use **Taste Test, "Own

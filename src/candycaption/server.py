@@ -1124,7 +1124,8 @@ def tags_payload() -> dict[str, Any]:
         "images": rows,
         "job": state.tag_work.status() if state.tag_work else {"state": "idle"},
         "tag_job": state.tag_job.status() if state.tag_job else None,
-        "thinking": {"check": bool(settings.get("tag_thinking_check", True)), "notes": bool(settings.get("tag_thinking_notes", True))},
+        "thinking": {"check": bool(settings.get("tag_thinking_check", True)), "notes": bool(settings.get("tag_thinking_notes", True)),
+                     "mass": owntags.mass_thinking(settings)},
         "thinking_control": effective_caps(settings).get("thinking_control"),
         "at_once": requests_at_once(settings),
         "tagger": tagger.status(settings),
@@ -1177,7 +1178,7 @@ async def tags_trigger(body: dict = Body(...)):
 @app.put("/api/tags/settings")
 async def tags_settings(body: dict = Body(...)):
     settings = load_settings()
-    for key, name in (("check", "tag_thinking_check"), ("notes", "tag_thinking_notes")):
+    for key, name in (("check", "tag_thinking_check"), ("notes", "tag_thinking_notes"), ("mass", "tag_thinking_mass")):
         if key in body:
             settings[name] = bool(body[key])
     save_settings(settings)
@@ -1223,20 +1224,30 @@ async def own_tag_error(_: Request, exc: owntags.OwnTagError):
 
 @app.post("/api/tags/mass")
 async def tags_mass(body: dict = Body(...)):
-    """The owner's mass add: put these tags on every image listed, or take mass tags back off them. Only reviewed
-    images take part, and no tag file changes."""
+    """The owner's mass add: put these tags on every image listed, or take mass tags back off them. With action
+    "replace", find and replace: where an image's list holds the tag in "find", it is taken out and the tags are put
+    in its place (no tags: it is only taken out). Only reviewed images take part, and no tag file changes."""
     proj = project()
     tags = tagcheck.typed_tags(str(body.get("tags") or ""))
-    if not tags:
+    replace = body.get("action") == "replace"
+    find = tagcheck.typed_tags(str(body.get("find") or "")) if replace else []
+    if replace and len(find) != 1:
+        raise fail(400, "Type the one tag to find.")
+    if not tags and not replace:
         raise fail(400, "Type the tags to add, with a comma between them.")
     held = tagcheck.held_tags(proj)
+    if replace and tagcheck.same(find[0]) in {tagcheck.same(t) for t in held}:
+        raise fail(400, "That is the trigger word. Change it in the trigger word box instead.")
     ids = {int(i) for i in body.get("ids") or []}
     changed = touched = 0
     for image in proj.store.images():
         record = image.get("tagcheck") or {}
         if image["id"] not in ids or not record.get("check"):
             continue
-        if body.get("action") == "remove":
+        if replace:
+            record, had = tagcheck.replace_tag(dict(record), find[0], tags, held)
+            moved = [find[0]] if had else []
+        elif body.get("action") == "remove":
             record, moved = tagcheck.mass_remove(dict(record), tags)
         else:
             record, moved = tagcheck.mass_add(dict(record), tags, "you", held)
@@ -1245,7 +1256,29 @@ async def tags_mass(body: dict = Body(...)):
             changed += len(moved)
             touched += 1
     return {**await asyncio.to_thread(tags_payload), "mass_result": {"tags": tags, "changes": changed, "images": touched,
-                                                                      "action": "remove" if body.get("action") == "remove" else "add"}}
+                                                                      "find": find[0] if replace else "",
+                                                                      "action": "replace" if replace else "remove" if body.get("action") == "remove" else "add"}}
+
+
+@app.post("/api/tags/collapse")
+async def tags_collapse(body: dict = Body(...)):
+    """Collapse again: on the reviewed images listed, take out a general tag that a more specific tag now covers,
+    after the owner's edits. The same rule as the audit's collapse, once over each image; no tag file changes."""
+    proj = project()
+    pairs = multitag.collapse_pairs(multitag.config(load_settings()).get("collapse_list") or "")
+    held = tagcheck.held_tags(proj)
+    ids = {int(i) for i in body.get("ids") or []}
+    changed = touched = 0
+    for image in proj.store.images():
+        record = image.get("tagcheck") or {}
+        if image["id"] not in ids or not record.get("check"):
+            continue
+        record, dropped = multitag.collapse_again(record, pairs, held)
+        if dropped:
+            proj.store.update_image(image["id"], tagcheck=record)
+            changed += len(dropped)
+            touched += 1
+    return {**await asyncio.to_thread(tags_payload), "collapse_result": {"changes": changed, "images": touched}}
 
 
 @app.post("/api/tags/own")

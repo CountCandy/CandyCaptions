@@ -71,11 +71,20 @@ def _phrase(word: str) -> re.Pattern[str]:
     return re.compile(r"(?<!\w)" + r"[-\s]+".join(parts) + r"(?!\w)", re.I)
 
 
-def check(caption: str, banned: list[str] | None = None, hint: str = "", name: str = "") -> list[dict[str, Any]]:
+def style_words(tag: str) -> str:
+    """A style tag as a caption would write it: "toon (style)" is "toon", "photo (medium)" is "photo"."""
+    return " ".join(re.sub(r"\s*\([^)]*\)\s*$", "", tag.replace("_", " ")).split())
+
+
+def check(caption: str, banned: list[str] | None = None, hint: str = "", name: str = "",
+          styles: list[str] | None = None) -> list[dict[str, Any]]:
     """Every sentence that trips a check: {"sentence", "number" (from 0), "kinds", "found" ({kind: what tripped it})}.
     An empty list means the caption passes. The caption itself is not touched. `hint` is the image's hint: when it
     speaks of a signature, the word "signature" is not flagged. `name` is the character's name the caption was to
-    use (the trigger word): a caption without it, spelled exactly, is flagged on its first sentence."""
+    use (the trigger word): a caption without it, spelled exactly, is flagged on its first sentence. `styles` are
+    the style tags the caption was told to name: each one whose words are nowhere in it is flagged the same way."""
+    unstyled = [tag for tag in styles or [] if (caption or "").strip() and style_words(tag)
+                and not _phrase(style_words(tag)).search(caption or "")]
     unnamed = bool(name.strip()) and bool((caption or "").strip()) and not re.search(
         r"(?<!\w)" + re.escape(name.strip()) + r"(?!\w)", caption or "", re.I)
     signed = bool(re.search(r"\bsignature\b", hint or "", re.I))
@@ -92,6 +101,8 @@ def check(caption: str, banned: list[str] | None = None, hint: str = "", name: s
             form.append("more than one paragraph")
         if unnamed and number == 0:
             form.append(f"the name \"{name.strip()}\" is missing or misspelled")
+        if unstyled and number == 0:
+            form.append("a style tag is not named (" + ", ".join(unstyled) + ")")
         if re.search(r"\S {2,}\S", sentence) or (number == 0 and re.search(r"[.!?\"”] {2,}\S", caption or "")):
             form.append("a double space")
         if re.search(r"\bnot visible\b", plain, re.I):

@@ -114,7 +114,11 @@ fox ears / cat ears / rabbit ears -> animal ears
 mary janes / loafers / sneakers / boots -> shoes
 tabi -> socks
 hakama skirt -> hakama
-game boy -> handheld game console"""
+game boy -> handheld game console
+hood up / hood down -> hood
+jacket on shoulders -> jacket
+coat on shoulders -> coat
+sleeves rolled up / sleeves pushed up / sleeves past wrists / sleeves past fingers -> sleeves"""
 # A tag with one of these words says what is done with a thing or where it is, so it never stands in for the thing:
 # "holding wand" does not drop "wand", "arms behind back" does not drop "back".
 ACTION_WORDS = frozenset("holding on in behind over under wearing between against around at with from to into through above "
@@ -161,6 +165,32 @@ def collapse(tags: list[str], pairs: list[tuple[list[str], list[str]]] | None = 
             out[short] = best
     # A tag that is itself dropped still covers what it covered; what matters is that something kept covers each.
     return out
+
+
+def collapse_again(record: dict[str, Any], pairs: list[tuple[list[str], list[str]]], held: list[str] | tuple[str, ...] = ()) -> tuple[dict[str, Any], dict[str, str]]:
+    """The collapse run once more on a reviewed list, after the owner's edits, mass adds and replacements brought in
+    tags that cover others ("hood up" beside "hood"). Asked for by the owner, on the images shown; it is the same
+    rule the audit's collapse uses and it goes round once. A dropped tag is taken out the way a click would take it
+    out, and remembered in the record's `collapsed` part, so the review lists it with the collapsed tags and one
+    click puts it back. A tag the owner put back after a collapse, here or earlier, is left alone.
+    Returns the record and {dropped tag: the tag that covers it}."""
+    keys = {same(t) for t in held} | {same(t) for t in record.get("held") or []}
+    hand = record.get("hand") or {}
+    stays = {same(t) for t in hand.get("keep") or []} | set(record.get("collapsed") or {}) | keys
+    final = tagcheck.final_tags(record, (), held)
+    dropped = {short: long for short, long in collapse(final, pairs).items() if same(short) not in stays}
+    if not dropped:
+        return record, {}
+    record = dict(record)
+    for short in dropped:
+        record = tagcheck.hand_edit(record, "out", short, held)
+        if same(short) not in {same(t) for t in (record.get("hand") or {}).get("drop") or []}:
+            # A mass tag or one typed by hand simply went; keep it findable in the collapsed row all the same.
+            record["hand"] = {**record["hand"], "drop": list(record["hand"].get("drop") or []) + [short]}
+    record["collapsed"] = {**(record.get("collapsed") or {}), **{same(short): long for short, long in dropped.items()}}
+    return record, dropped
+
+
 GAZE_MENU = ["looking at viewer", "looking ahead", "looking away", "looking to the side", "looking back", "looking down",
              "looking up", "looking at another", "looking at object"]
 # Gaze tags are wrong often enough that two taggers agreeing is not enough: they go to the model unless all three vote.

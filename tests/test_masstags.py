@@ -244,3 +244,69 @@ async def test_taste_test_tries_the_style_list_without_changing_a_review(setting
     assert config["list"] == "style" and config["arms"][0]["id"] == "style-tags" and [i["tag"] for i in config["items"]] == ["flat color", "realistic", "pixel art"]
     assert "style tags" in owntags.user_text(config["arms"][0], config["items"])
     assert row(project, "a (1).png")["styles"] == []
+
+
+# -- Tag tools (owner, 14 December): find and replace, collapse again, and style tags in the captions ------------
+
+async def test_find_and_replace_swaps_a_tag_on_the_images_that_have_it(settings, project):
+    await checked(project, settings)
+    one, two = project.store.image_by_rel("a (1).png"), project.store.image_by_rel("a (2).png")
+    record, had = tagcheck.replace_tag(one["tagcheck"], "Apron", tagcheck.typed_tags("maid_apron, frills"))
+    assert had and {"maid apron", "frills"} <= set(tagcheck.final_tags(record))
+    assert "apron" not in tagcheck.final_tags(record)
+    project.store.update_image(one["id"], tagcheck=record)
+    seen = row(project, "a (1).png")
+    assert sorted(m["tag"] for m in seen["mass"]) == ["frills", "maid apron"] and {"tag": "apron", "by": "you"} in seen["remove"]
+    # An image without the tag is left alone, and so is the trigger word.
+    assert tagcheck.replace_tag(two["tagcheck"], "apron", ["maid apron"]) == (two["tagcheck"], False)
+    assert tagcheck.replace_tag(one["tagcheck"], "1girl", ["2girls"], held=["1girl"])[1] is False
+    # No replacement: the tag is only taken out.
+    record, had = tagcheck.replace_tag(two["tagcheck"], "horns", [])
+    assert had and "horns" not in tagcheck.final_tags(record)
+
+
+async def test_collapse_again_drops_a_tag_a_new_tag_covers_and_one_click_puts_it_back(settings, project):
+    from candycaption import multitag
+    (project.folder / "a (2).txt").write_text("1girl, horns, hood, jacket", encoding="utf-8")
+    project.scan()
+    await checked(project, settings)
+    pairs = multitag.collapse_pairs(multitag.COLLAPSE_LIST)
+    assert (["hood", "up"], ["hood"]) in pairs and (["hood", "down"], ["hood"]) in pairs
+    two = project.store.image_by_rel("a (2).png")
+    assert multitag.collapse_again(two["tagcheck"], pairs) == (two["tagcheck"], {})          # nothing covers anything yet
+    record, _ = tagcheck.mass_add(two["tagcheck"], ["hood up", "black jacket"])
+    record, dropped = multitag.collapse_again(record, pairs)
+    assert dropped == {"hood": "hood up", "jacket": "black jacket"}
+    final = tagcheck.final_tags(record)
+    assert "hood" not in final and "jacket" not in final and "hood up" in final and "black jacket" in final
+    project.store.update_image(two["id"], tagcheck=record)
+    seen = row(project, "a (2).png")
+    assert {"tag": "hood", "by": "collapsed"} in seen["remove"] and seen["collapsed"]["hood"] == "hood up"
+    # Put back by hand, it stays: a second run does not take it out again.
+    record = tagcheck.hand_edit(record, "add", "hood")
+    assert "hood" in tagcheck.final_tags(record)
+    again, dropped = multitag.collapse_again(record, pairs)
+    assert dropped == {} and "hood" in tagcheck.final_tags(again)
+
+
+def test_the_caption_step_is_told_which_tags_are_style_tags(project):
+    from candycaption import checks, factory
+    project.store.save_settings({**project.store.settings(), "prefill_id": "character"})
+    recipe = factory.run_recipe(project)
+    assert "toon (style)" in recipe["style_names"] and len(recipe["style_names"]) == 25
+    text = recipes.user_text(recipe, "1girl, Toon_(style), flat color, apron", "", "", "the sheet")
+    assert "Style tags for this image: Toon (style), flat color." in text or "Style tags for this image: Toon_(style), flat color." in text
+    assert "Style tags" not in recipes.user_text(recipe, "1girl, apron", "", "", "the sheet")           # none on this image
+    # A Style recipe leaves the style out of its captions, so it is never told.
+    style = recipes.styled(recipes.get_recipe("style-2step"), ["flat color"])
+    assert "style_names" not in style and "Style tags" not in recipes.user_text(style, "flat color", "", "", "s")
+    # A caption that does not name a style it was given is flagged; brackets do not have to be written.
+    flags = checks.check("A digital drawing. A girl stands.", [], "", "", ["toon (style)", "flat color"])
+    assert "a style tag is not named (toon (style), flat color)" in str(flags)
+    assert checks.check("A toon style drawing with flat-color fills. A girl stands.", [], "", "", ["toon (style)", "flat color"]) == []
+
+
+def test_the_mass_stage_has_its_own_thinking_switch(settings):
+    assert owntags.mass_thinking({"tag_thinking_check": False}) is False                    # follows the audit until it is set
+    assert owntags.mass_thinking({"tag_thinking_check": True, "tag_thinking_mass": False}) is False
+    assert owntags.mass_thinking({"tag_thinking_check": False, "tag_thinking_mass": True}) is True
