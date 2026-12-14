@@ -150,9 +150,11 @@ def collapse(tags: list[str], pairs: list[tuple[list[str], list[str]]] | None = 
             continue
         best = ""
         for long, wl in words.items():
-            if long == short or ACTION_WORDS & set(wl):
+            if long == short:
                 continue
-            covers = len(wl) > len(ws) and wl[-1] == ws[-1] and set(ws[:-1]) <= set(wl)
+            # The automatic rule never lets a tag with an action or place word stand in for the thing. A pair on
+            # the owner's list is a deliberate choice, so it applies all the same ("jacket on shoulders -> jacket").
+            covers = not (ACTION_WORDS & set(wl)) and len(wl) > len(ws) and wl[-1] == ws[-1] and set(ws[:-1]) <= set(wl)
             for specific, general in pairs or ():
                 if covers:
                     break

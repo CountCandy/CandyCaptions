@@ -159,7 +159,7 @@
                     onchange: (e) => setHybrid({ collapse: e.target.checked }) }),
                 field('Pairs with different words', h('textarea', { rows: 8, spellcheck: false, disabled: running || !cfg.collapse, value: cfg.collapse_list,
                     onchange: (e) => setHybrid({ collapse_list: e.target.value }) }),
-                    { plain: 'specific tag -> general tag, one per line', help: 'For a specific tag that does not end in the general tag\'s word. Several specific tags can share a line, split by " / ". The same words before them still count: "sweater vest -> sweater" also drops "grey sweater" under "grey sweater vest".' }),
+                    { plain: 'tag that stays -> tag that goes, one per line', help: 'The tag on the left is kept and the one on the right is dropped when an image has both: "hood up -> hood" keeps "hood up" and takes out "hood". For a specific tag that does not end in the general tag\'s word. Several specific tags can share a line, split by " / ". The same words before them still count: "sweater vest -> sweater" also drops "grey sweater" under "grey sweater vest".' }),
                 h('h3', null, 'The audit\'s model settings', h('span', { class: 't-plain' }, 'for the hybrid audit only')),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     field('Asked', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 1, max: 5, step: 2, value: cfg.audit_votes, disabled: running, title: `Starting value: ${hy.defaults.audit_votes}`,

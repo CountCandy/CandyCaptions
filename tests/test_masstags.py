@@ -272,6 +272,11 @@ async def test_collapse_again_drops_a_tag_a_new_tag_covers_and_one_click_puts_it
     await checked(project, settings)
     pairs = multitag.collapse_pairs(multitag.COLLAPSE_LIST)
     assert (["hood", "up"], ["hood"]) in pairs and (["hood", "down"], ["hood"]) in pairs
+    # The specific tag stays and the general one goes, whichever comes first; a listed pair works even where the
+    # specific tag has a place word, while the automatic rule still leaves "holding wand" beside "wand".
+    assert multitag.collapse(["hood up", "hood"], pairs) == multitag.collapse(["hood", "hood up"], pairs) == {"hood": "hood up"}
+    assert multitag.collapse(["jacket", "jacket on shoulders"], pairs) == {"jacket": "jacket on shoulders"}
+    assert multitag.collapse(["wand", "holding wand"], pairs) == {}
     two = project.store.image_by_rel("a (2).png")
     assert multitag.collapse_again(two["tagcheck"], pairs) == (two["tagcheck"], {})          # nothing covers anything yet
     record, _ = tagcheck.mass_add(two["tagcheck"], ["hood up", "black jacket"])
