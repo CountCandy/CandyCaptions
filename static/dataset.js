@@ -204,7 +204,7 @@
                     return h('div', { class: 'pantry-row' },
                         h('div', { class: 'thumb', title: 'Click to see the image at full size', onclick: open }, picture, unreadable ? null : pin),
                         h('div', { style: 'min-width:0' }, h('b', { title: `${image.width}×${image.height}` }, image.rel), h('div', { class: 'chips', style: 'margin-top:4px' }, captioned, badges)),
-                        hint, saved);
+                        h('div', { class: 'pantry-hintbox' }, hint, hintPicks(hint)), saved);
                 }
                 // A tile: the picture, its name, then at most two chips (style guide, image tiles).
                 const marks = [...badges, captioned, image.note ? chip('info', 'hint', { title: `Hint: ${image.note}` }) : null].filter(Boolean).slice(0, 2);

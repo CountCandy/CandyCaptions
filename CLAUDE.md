@@ -133,6 +133,10 @@ again" (`/api/tags/collapse`, `multitag.collapse_again`): the audit's collapse r
 asked for by the owner, remembered in the record's `collapsed` part and shown with the collapsed tags; a tag put
 back is not collapsed again. Both search boxes take "or" (or "|") between alternatives.
 
+Pantry's hint boxes (and the hint box in the large image view) have quick picks under them (`hintPicks` in `core.js`,
+15 December): shot, gaze, how many, facing and angle. A click writes the phrase as a sentence of its own, a second
+click takes it out, and a group holds one pick at a time. Text typed by hand is never changed.
+
 `tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 

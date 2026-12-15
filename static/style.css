@@ -402,6 +402,13 @@ mark.apple { background: var(--error-bg); border-bottom-color: var(--error-text)
 .apple-quote { color: inherit; text-decoration: underline dotted; }
 .apple-stale { margin: var(--s2) 0; }
 .hint-tip { margin-top: var(--s1); }
+.hint-picks { display: grid; gap: var(--s1); margin-top: var(--s1); }
+.hint-pick-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
+.hint-pick-row > .t-meta { min-width: 64px; }
+.hint-picks .tag[aria-pressed="true"], .hint-picks .tag[aria-pressed="true"]:hover, .hint-picks .tag[aria-pressed="true"]:focus { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.hint-picks .tag:disabled { opacity: .5; cursor: default; }
+.pantry-hintbox { min-width: 0; }
+.pantry-hintbox textarea { width: 100%; }
 .hint-tip > summary { font-size: var(--text-sm); color: var(--text-muted); }
 .hint-tip p, .hint-tip ul { font-size: var(--text-sm); color: var(--text-secondary); line-height: 1.5; }
 .hint-tip ul { list-style: disc; margin: var(--s1) 0 0 var(--s4); }
@@ -515,7 +522,7 @@ select.pantry-order { width: auto; height: var(--h-small); font-size: var(--text
 .pantry-row .thumb { width: 76px; }
 .pantry-row .thumb .pin { width: 22px; height: 22px; font-size: var(--text-xs); top: 3px; right: 3px; }
 .pantry-row b { font-size: var(--text-sm); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 900px) { .pantry-row { grid-template-columns: 76px 1fr; } .pantry-row textarea { grid-column: 1 / -1; } }
+@media (max-width: 900px) { .pantry-row { grid-template-columns: 76px 1fr; } .pantry-row .pantry-hintbox { grid-column: 1 / -1; } }
 /* The image hints are textareas four lines tall, so they have room and spell checkers work in them. */
 .pantry-row textarea.pantry-hint { min-height: 0; }
 .pantry-list.size-small .pantry-row, .pantry-list.size-medium .pantry-row { align-items: start; }

@@ -334,13 +334,13 @@ function viewImage(id, rel, actions = [], hint = null) {
     close = overlay(h('div', { class: 'modal', style: 'width:min(1500px,100%)' },
         h('div', { class: 'spread', style: 'margin-bottom:10px' }, h('b', null, rel),
             h('span', { class: 'row' }, buttons, h('button', { class: 'quiet small', onclick: () => close() }, 'Close'))),
-        hint ? hintBox(id, hint.value, hint.onsave, { style: 'margin-bottom:10px' }) : null,
+        hint ? hintBox(id, hint.value, hint.onsave, { style: 'margin-bottom:10px' }, true) : null,
         h('img', { class: 'zoom', src: thumbUrl(id, 'full'), alt: rel })), { center: true });
 }
 
 // The Hint box: one line telling the model what is in this image. It is sent to the model as fact
 // whenever the image is captioned, and saved the moment you click away.
-function hintBox(id, value, onsave, attrs = {}) {
+function hintBox(id, value, onsave, attrs = {}, picks = false) {
     const status = h('span', { class: 'plain' }, 'telling the model what is in this image');
     const area = keepSaved(h('textarea', {
         rows: 4, value: value || '', spellcheck: 'true', 'aria-label': 'Hint for this image',
@@ -350,7 +350,45 @@ function hintBox(id, value, onsave, attrs = {}) {
         status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
         if (onsave) onsave(saved);
     }));
-    return h('div', attrs, h('label', null, 'Hint', status), area);
+    return h('div', attrs, h('label', null, 'Hint', status), area, picks ? hintPicks(area) : null);
+}
+
+// Quick picks under a hint box (owner, 15 December): the standard things a hint says, one click each. A click
+// writes the phrase into the hint as a short sentence of its own, a second click takes it out again, and within a
+// group picking another one replaces the first. Only a sentence that is exactly the phrase counts, so anything
+// typed by hand is left alone. The box saves the same way as when it is typed in.
+const HINT_PICKS = [
+    ['Shot', ['close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body']],
+    ['Gaze', ['looking at viewer', 'looking away', 'looking to the side', 'looking down', 'looking up', 'looking back', 'eyes closed']],
+    ['How many', ['solo', 'two characters', 'three characters', 'four or more characters', 'no humans']],
+    ['Facing', ['straight-on', 'three-quarter view', 'from side', 'from behind']],
+    ['Angle', ['from above', 'from below', 'dutch angle']]];
+const hintPickRx = (phrase) => new RegExp(`(^|[.!?\\n]\\s*)${phrase.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}\\s*(\\.+|$|(?=\\n))`, 'i');
+function hintPickSet(text, group, phrase) {
+    const had = hintPickRx(phrase).test(text);
+    let out = text;
+    for (const other of group) out = out.replace(hintPickRx(other), (m, lead) => lead);
+    out = out.replace(/[ \t]{2,}/g, ' ').replace(/\n\s*\n/g, '\n').replace(/^[\s.]+/, '').trim();
+    if (had) return out;
+    if (out && !/[.!?]$/.test(out)) out += '.';
+    return `${out ? `${out} ` : ''}${phrase[0].toUpperCase()}${phrase.slice(1)}.`;
+}
+function hintPicks(area) {
+    const buttons = [];
+    const show = () => buttons.forEach(([button, phrase]) => button.setAttribute('aria-pressed', String(hintPickRx(phrase).test(area.value))));
+    const rows = HINT_PICKS.map(([name, group]) => h('div', { class: 'hint-pick-row' }, h('span', { class: 't-meta' }, name),
+        group.map((phrase) => {
+            const button = tag(phrase, { disabled: area.disabled, title: `Write "${phrase}" into the hint, or take it out again`, onclick: () => {
+                area.value = hintPickSet(area.value, group, phrase);
+                area.dispatchEvent(new Event('change', { bubbles: true }));
+                show();
+            } });
+            buttons.push([button, phrase]);
+            return button;
+        })));
+    area.addEventListener('input', show);
+    show();
+    return h('div', { class: 'hint-picks', role: 'group', 'aria-label': 'Quick picks for the hint' }, rows);
 }
 
 // What is worth putting in a hint: the few things a vision model reliably gets wrong. From the owner's tests.
