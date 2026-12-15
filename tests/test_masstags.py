@@ -315,3 +315,19 @@ def test_the_mass_stage_has_its_own_thinking_switch(settings):
     assert owntags.mass_thinking({"tag_thinking_check": False}) is False                    # follows the audit until it is set
     assert owntags.mass_thinking({"tag_thinking_check": True, "tag_thinking_mass": False}) is False
     assert owntags.mass_thinking({"tag_thinking_check": False, "tag_thinking_mass": True}) is True
+
+
+async def test_a_run_can_take_only_the_images_the_model_gave_no_answer_on(settings, project):
+    from candycaption import factory
+    await checked(project, settings)
+    one = project.store.image_by_rel("a (1).png")
+    assert tagcheck.no_answer(one["tagcheck"]) is False and tagcheck.no_answer({}) is False
+    # A lost vote, or an answer that could not be read, puts the image in the "no answer" group.
+    lost = {**one["tagcheck"], "check": {**one["tagcheck"]["check"], "votes": [{"error": "used all its thinking room"}, {}]}}
+    assert tagcheck.no_answer(lost) is True
+    assert tagcheck.no_answer({**one["tagcheck"], "check": {**one["tagcheck"]["check"], "error": "no reply"}}) is True
+    # Captions: only the image whose last try failed is taken, not the ones never written.
+    assert factory.todo(project, "failed") == []
+    project.store.update_image(one["id"], captionrun={"error": "The model used all its thinking room."})
+    assert [i["rel"] for i in factory.todo(project, "failed")] == ["a (1).png"]
+    assert len(factory.todo(project, "new")) >= 2

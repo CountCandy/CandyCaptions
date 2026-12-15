@@ -173,6 +173,7 @@ def rows(project: Project, banned: list[str]) -> list[dict[str, Any]]:
 
 def todo(project: Project, scope: str, ids: list[int] | None = None) -> list[dict[str, Any]]:
     """The images a run takes. scope "new": no caption yet, a failed one, or an out-of-date one. "all": every image.
+    "failed": only the images whose last try failed (most often the model used all its thinking room).
     With `ids`, only those images, whatever their state (the Sorting Table's "Write it again")."""
     images = []
     for image in project.store.images():
@@ -183,7 +184,10 @@ def todo(project: Project, scope: str, ids: list[int] | None = None) -> list[dic
                 images.append(image)
             continue
         record = image.get("captionrun") or {}
-        if scope == "all" or not written(record) or record.get("error") or out_of_date(project, image):
+        if scope == "failed":
+            if record.get("error"):
+                images.append(image)
+        elif scope == "all" or not written(record) or record.get("error") or out_of_date(project, image):
             images.append(image)
     images.sort(key=lambda image: natural_key(image["rel"]))
     return images

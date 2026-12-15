@@ -360,7 +360,7 @@ function hintBox(id, value, onsave, attrs = {}, picks = false) {
 const HINT_PICKS = [
     ['Shot', ['close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body']],
     ['Gaze', ['looking at viewer', 'looking away', 'looking to the side', 'looking down', 'looking up', 'looking back', 'eyes closed']],
-    ['How many', ['solo', 'two characters', 'three characters', 'four or more characters', 'no humans']],
+    ['How many', ['solo', 'solo focus', 'two characters', 'three characters', 'four or more characters', 'no humans']],
     ['Facing', ['straight-on', 'three-quarter view', 'from side', 'from behind']],
     ['Angle', ['from above', 'from below', 'dutch angle']]];
 const hintPickRx = (phrase) => new RegExp(`(^|[.!?\\n]\\s*)${phrase.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}\\s*(\\.+|$|(?=\\n))`, 'i');

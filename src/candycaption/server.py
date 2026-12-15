@@ -827,6 +827,8 @@ def factory_payload() -> dict[str, Any]:
             "not_saved": sum(1 for r in tag_rows if r["checked"] and not r.get("stale") and not r.get("in_file")),
             "written": len(written),
             "failed": sum(1 for r in rows if r["error"] and not r["caption"]),
+            # Every image whose last try failed, with or without an older caption: what "Failed only" writes again.
+            "no_answer": sum(1 for r in rows if r["error"]),
             "warned": sum(1 for r in rows if r["error"] and r["caption"]),
             "stale": sum(1 for r in rows if r["stale"]),
             "to_write": sum(1 for r in rows if not r["caption"] or r["error"] or r["stale"]),
@@ -880,7 +882,7 @@ async def factory_start(body: dict = Body(default={})):
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
     ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
-    images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
+    images = await asyncio.to_thread(factory.todo, proj, body.get("scope") if body.get("scope") in ("all", "failed") else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     # A run of chosen images ("Write it again") makes their fact sheets again too; so does "Every image" when asked.
     job.start(images, factory.run_recipe(proj), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
@@ -1199,7 +1201,7 @@ def _tag_work(kind: str, scope: str = "new") -> dict[str, Any]:
 @app.post("/api/tags/check")
 async def tags_check(body: dict = Body(default={})):
     """Step 2: the model checks every image's tags. scope "new" (not checked yet, or out of date) or "all"."""
-    return _tag_work("check", "all" if body.get("scope") == "all" else "new")
+    return _tag_work("check", body.get("scope") if body.get("scope") in ("all", "failed") else "new")
 
 
 @app.post("/api/tags/adjust")
@@ -1328,7 +1330,7 @@ async def tags_hybrid(body: dict = Body(default={})):
     system = str(body.get("system") or proj.store.settings().get("tag_system") or "")
     job = multitag.HybridJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     try:
-        job.start(system, job.todo("all" if body.get("scope") == "all" else "new", system), again=bool(body.get("again")))
+        job.start(system, job.todo(body.get("scope") if body.get("scope") in ("all", "failed") else "new", system), again=bool(body.get("again")))
     except multitag.MultiTagError as exc:
         raise fail(409, str(exc)) from None
     state.hybrid_job = job

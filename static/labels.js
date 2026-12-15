@@ -79,6 +79,8 @@
     function hybridCard() {
         const hy = page.hybrid, job = hy.job || {}, running = job.state === 'running', system = page.system, b = system === 'hybrid-b';
         const cfg = hy.config, todo = hy.to_do[system], c = page.counts;
+        // Reviewed by this system, but the audit could not be read or lost a vote: what "No answer" runs again.
+        const lost = page.images.filter((r) => r.checked && r.system === system && (r.failed || r.votes_lost)).length;
         const setHybrid = (change) => act(null, async () => {
             try { page = await api('/api/tags/hybrid/settings', 'PUT', change); } finally { renderLeft(); drawList(false); updateFoot(); }
         });
@@ -93,7 +95,7 @@
             ? h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/stop', 'POST'); refreshHybrid(); }) },
                 job.stopping ? 'Stopping after the ones in flight…' : 'Stop')
             : h('button', { disabled: !hy.installed || anyRunning(), onclick: (e) => act(e.target, async () => {
-                const again = hybridScope === 'all' ? c.checked : page.images.filter((r) => r.checked && (r.stale || r.system !== system)).length;
+                const again = hybridScope === 'all' ? c.checked : hybridScope === 'failed' ? lost : page.images.filter((r) => r.checked && (r.stale || r.system !== system)).length;
                 if (again && !confirm(`Run ${SYSTEM_NAMES[system]} on ${plural(again, 'image')} that already ${again === 1 ? 'has' : 'have'} a tag review? The earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again. No tag file changes until you save.`)) return;
                 page = await api('/api/tags/hybrid', 'POST', { system, scope: hybridScope, again: hybridScope === 'all' && hybridAgain });
                 watch();
@@ -125,7 +127,8 @@
             h('div', { class: 'stack', style: 'margin-bottom:8px' },
                 toggle('Think during the audit', { checked: page.thinking.check, disabled: running, onchange: (e) => saveThinking({ check: e.target.checked }) }),
                 toggle('Think when applying tag notes', { checked: page.thinking.notes, disabled: running, onchange: (e) => saveThinking({ notes: e.target.checked }) })),
-            field('Which images', segmented([['new', `New or out of date (${todo})`], ['all', `Every image (${c.images})`]], hybridScope, (value) => { hybridScope = value; renderLeft(); }, { label: 'Which images', disabled: running })),
+            field('Which images', segmented([['new', `New or out of date (${todo})`], ['failed', `No answer (${lost})`], ['all', `Every image (${c.images})`]], hybridScope, (value) => { hybridScope = value; renderLeft(); }, { label: 'Which images', disabled: running }),
+                { help: '"No answer" takes only the images where the audit could not be read or lost a vote, most often because the model used all its thinking room. The taggers are not run again for them.' }),
             hybridScope === 'all' ? choice('checkbox', 'Run the three taggers again too', { checked: hybridAgain, disabled: running,
                 help: `${hy.scored} of ${c.images} images already have all three readings; without this they are reused.`,
                 onchange: (e) => { hybridAgain = e.target.checked; } }) : null,
@@ -268,7 +271,7 @@
             ? h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/stop', 'POST'); refreshLive(); }) },
                 job.stopping ? 'Stopping after the ones in flight…' : 'Stop')
             : h('button', { disabled: !c.tagged, onclick: (e) => act(e.target, async () => {
-                const again = scope === 'all' ? c.checked : page.images.filter((r) => r.checked && r.stale).length;
+                const again = scope === 'all' ? c.checked : scope === 'failed' ? page.images.filter((r) => r.checked && r.failed).length : page.images.filter((r) => r.checked && r.stale).length;
                 if (again && !confirm(`Check the tags of ${plural(again, 'image')} again? The model's earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again.`)) return;
                 page = await api('/api/tags/check', 'POST', { scope });
                 watch();
@@ -291,7 +294,8 @@
             h('p', { class: 't-help', style: 'margin-bottom:16px' }, 'Both on is the decided method; both off is the middle option, the fallback.'),
             page.thinking_control ? null : notice('warn', 'The app cannot switch thinking for each request yet.',
                 'Click "Test connection" in Candy Shop (Connect) with the model loaded. Until then the model thinks or not as LM Studio is set; each result says whether thinking was seen.'),
-            field('Which images', segmented([['new', `New or out of date (${c.to_check})`], ['all', `Every tagged image (${c.tagged})`]], scope, (value) => { scope = value; }, { label: 'Which images', disabled: running })),
+            field('Which images', segmented([['new', `New or out of date (${c.to_check})`], ['failed', `No answer (${page.images.filter((r) => r.checked && r.failed).length})`], ['all', `Every tagged image (${c.tagged})`]], scope, (value) => { scope = value; }, { label: 'Which images', disabled: running }),
+                { help: '"No answer" takes only the images where the model\'s reply could not be read, most often because it used all its thinking room.' }),
             checkSlot,
             h('div', { class: 'card-foot' }, go,
                 h('span', { class: 'push' },

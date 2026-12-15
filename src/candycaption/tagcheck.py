@@ -97,6 +97,17 @@ def caption_name(project: Project) -> str:
     return (ds.get("trigger") or "").strip() if ds.get("caption_name") else ""
 
 
+def no_answer(record: dict[str, Any]) -> bool:
+    """Whether the model failed to answer on this image's tag review: the check or audit could not be read, or one
+    of the audit's votes was lost (most often it used all its thinking room and never answered). These are the
+    images the "No answer" choice runs again (owner, 15 December)."""
+    check = record.get("check") or {}
+    if not check:
+        return False
+    return (bool(check.get("error")) or not (check.get("settled") or {}).get("whole", False)
+            or any(v.get("error") for v in check.get("votes") or []))
+
+
 def style_names(project: Project) -> list[str]:
     """The tags on the dataset's Styles list, without their meanings: the tags a caption is told are style tags."""
     out = []
@@ -671,7 +682,8 @@ class TagWorkJob:
     # -- what each kind works on --
 
     def check_todo(self, scope: str) -> list[dict[str, Any]]:
-        """Images with tags to check. scope: "new" (never checked, or out of date) or "all"."""
+        """Images with tags to check. scope: "new" (never checked, or out of date), "all", or "failed" (checked, but
+        the model gave no answer that could be used)."""
         project = self.project
         todo = []
         for image in project.store.images():
@@ -681,7 +693,10 @@ class TagWorkJob:
             if not tags:
                 continue
             record = image.get("tagcheck") or {}
-            if scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or "", known_facts(project)):
+            if scope == "failed":
+                if no_answer(record):
+                    todo.append(image)
+            elif scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or "", known_facts(project)):
                 todo.append(image)
         return todo
 

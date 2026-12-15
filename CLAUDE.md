@@ -137,6 +137,10 @@ Pantry's hint boxes (and the hint box in the large image view) have quick picks 
 15 December): shot, gaze, how many, facing and angle. A click writes the phrase as a sentence of its own, a second
 click takes it out, and a group holds one pick at a time. Text typed by hand is never changed.
 
+"Which images" has a third choice in the tag runs and the caption run (15 December): only the images the model gave
+no answer on, most often because it used all its thinking room (`tagcheck.no_answer`: a failed check or audit, or a
+lost vote; `factory.todo` scope "failed": the last try has an error). The owner starts it; it is a new run, not a retry loop.
+
 `tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.
 

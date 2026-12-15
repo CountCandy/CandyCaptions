@@ -1105,7 +1105,8 @@ class HybridJob:
             await self._task
 
     def todo(self, scope: str, system: str) -> list[dict[str, Any]]:
-        """scope "new": images with no review from this system, or whose review is out of date. "all": every image."""
+        """scope "new": images with no review from this system, or whose review is out of date. "all": every image.
+        "failed": images this system reviewed where the model gave no answer or lost a vote."""
         project = self.project
         facts = tagcheck.known_facts(project)
         out = []
@@ -1115,7 +1116,10 @@ class HybridJob:
             record = image.get("tagcheck") or {}
             fresh = record.get("check") and record.get("system") == system and not tagcheck.out_of_date(
                 record, tagcheck.split_tags(project.read_tags(image)), image.get("note") or "", facts)
-            if scope == "all" or not fresh:
+            if scope == "failed":
+                if record.get("system") == system and tagcheck.no_answer(record):
+                    out.append(image)
+            elif scope == "all" or not fresh:
                 out.append(image)
         return out
 

@@ -188,7 +188,7 @@
             syncFlights(page.job.in_flight);
             watch();
             render();
-        }) }, `Write the captions (${scope === 'all' ? s.images : s.to_write})`);
+        }) }, `Write the captions (${scope === 'all' ? s.images : scope === 'failed' ? s.no_answer : s.to_write})`);
         const controls = running ? [
             job.state === 'paused' ? h('button', { onclick: (e) => act(e.target, () => control('resume')) }, 'Resume')
                 : h('button', { class: 'quiet', disabled: job.pausing || job.stopping, onclick: (e) => act(e.target, () => control('pause')) }, job.pausing ? 'Pausing…' : 'Pause'),
@@ -207,8 +207,9 @@
             page.recipe_not_ready ? notice('warn', 'This recipe is not ready.', page.recipe_not_ready) : null,
             !page.model ? notice('warn', 'No model is chosen.', 'Pick one in Candy Shop (Connect).') : null,
             recipe.two_step ? h('p', { class: 't-help', style: 'margin-bottom:12px' }, 'This recipe works in two steps, each over every image before the next starts. Step 1: the model looks at each image with your hints, and no tags, and fills in a fact sheet. Step 2: it gets the image again with the fact sheet, the tags and your hints, and writes each caption (a recipe can switch the image off in step 2, in Recipe Box). A fact sheet is kept and reused until the image, its hint, the dataset hint or the fact sheet prompt changes.') : null,
-            field('Which images', segmented([['new', `Not written, failed or out of date (${s.to_write})`], ['all', `Every image (${s.images})`]], scope,
-                (value) => { scope = value; refreshSteps(); }, { label: 'Which images', disabled: running })),
+            field('Which images', segmented([['new', `Not written, failed or out of date (${s.to_write})`], ['failed', `Failed only (${s.no_answer})`], ['all', `Every image (${s.images})`]], scope,
+                (value) => { scope = value; refreshSteps(); }, { label: 'Which images', disabled: running }),
+                { help: '"Failed only" takes just the images whose last try gave no caption, most often because the model used all its thinking room. Out-of-date captions are left as they are.' }),
             recipe.two_step && scope === 'all' ? choice('checkbox', 'Make the fact sheets again too', { checked: freshSheets, disabled: running,
                 help: 'Unticked: a fact sheet that is still good is reused, and only the captions are written again.',
                 onchange: (e) => { freshSheets = e.target.checked; } }) : null),
