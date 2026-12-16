@@ -334,9 +334,10 @@ biggest single gain in every test. The **dataset hint** is a hint for every imag
 such as who the character is. It is in Pantry, Label Maker (Tags) and Candy Factory (Run), one setting shown in
 three places. It helps most for a character or concept dataset. Changing a hint or the dataset hint marks that image's tag check and caption out of date; nothing is redone by itself.
 
-In Pantry, each hint box has **quick picks** under it for the standard things: shot (portrait, upper body,
-cowboy shot...), gaze, how many characters, facing and angle. A click writes the phrase into the hint, a second
-click takes it out, and each group holds one pick at a time.
+In Pantry, each hint box has **quick picks** under it for the standard things: framing (portrait, upper body,
+cowboy shot...), perspective, how many characters, breasts size, gaze direction, time and location, and style.
+A click writes the phrase into the hint and a second click takes it out. Most rows take several picks at once;
+the shot sizes, the counts and the breast sizes replace each other.
 
 **What makes a good hint.** One to three short phrases. Skip what the model sees anyway (hair color, plain
 clothing, a standard pose) and spend the words on what vision models reliably get wrong:

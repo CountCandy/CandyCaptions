@@ -403,8 +403,9 @@ mark.apple { background: var(--error-bg); border-bottom-color: var(--error-text)
 .apple-stale { margin: var(--s2) 0; }
 .hint-tip { margin-top: var(--s1); }
 .hint-picks { display: grid; gap: var(--s1); margin-top: var(--s1); }
-.hint-pick-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
-.hint-pick-row > .t-meta { min-width: 64px; }
+.hint-pick-row { display: grid; grid-template-columns: 112px 1fr; align-items: start; gap: var(--s1); }
+.hint-pick-row > .t-meta { padding-top: 3px; }
+.hint-pick-tags { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .hint-picks .tag[aria-pressed="true"], .hint-picks .tag[aria-pressed="true"]:hover, .hint-picks .tag[aria-pressed="true"]:focus { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .hint-picks .tag:disabled { opacity: .5; cursor: default; }
 .pantry-hintbox { min-width: 0; }

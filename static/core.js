@@ -354,15 +354,24 @@ function hintBox(id, value, onsave, attrs = {}, picks = false) {
 }
 
 // Quick picks under a hint box (owner, 15 December): the standard things a hint says, one click each. A click
-// writes the phrase into the hint as a short sentence of its own, a second click takes it out again, and within a
-// group picking another one replaces the first. Only a sentence that is exactly the phrase counts, so anything
-// typed by hand is left alone. The box saves the same way as when it is typed in.
+// writes the phrase into the hint as a short sentence of its own, and a second click takes it out again. Only a
+// sentence that is exactly the phrase counts, so anything typed by hand is left alone. The box saves the same way
+// as when it is typed in.
+// The categories and tags are the owner's list (16 December). Most rows take several picks at once ("indoors" and
+// "night"). The third item says which picks replace each other: true for the whole row, or a list of them, such
+// as the shot sizes, where an image has only one.
 const HINT_PICKS = [
-    ['Shot', ['close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body']],
-    ['Gaze', ['looking at viewer', 'looking away', 'looking to the side', 'looking down', 'looking up', 'looking back', 'eyes closed']],
-    ['How many', ['solo', 'solo focus', 'two characters', 'three characters', 'four or more characters', 'no humans']],
-    ['Facing', ['straight-on', 'three-quarter view', 'from side', 'from behind']],
-    ['Angle', ['from above', 'from below', 'dutch angle']]];
+    ['Framing', ['face', 'eyes', 'close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body', 'wide shot', 'very wide shot', 'fingernails', 'bad hands', 'lips'],
+        ['close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body', 'wide shot', 'very wide shot']],
+    ['Perspective', ['facing viewer', 'profile', 'from side', 'from above', 'from below', 'facing away', 'from behind', 'dutch angle', 'straight-on', 'three quarter view'],
+        ['from above', 'from below']],
+    ['How many', ['solo', 'solo focus', 'two characters', 'three characters', 'four or more characters', 'no humans'], true],
+    ['Breasts size', ['flat chest', 'small breasts', 'medium breasts', 'large breasts', 'huge breasts', 'gigantic breasts', 'hyper breasts'], true],
+    ['Gaze direction', ['looking at viewer', 'looking ahead', 'looking afar', 'looking at another', 'looking to the side', 'looking down', 'looking up', 'looking back', 'looking away',
+        'sideways glance', 'averting eyes', 'facing to the side', 'eyes closed']],
+    ['Time and location', ['indoors', 'outdoors', 'day', 'sunset', 'evening', 'morning', 'sunrise', 'night', 'dark', 'very dark', 'dark theme', 'dim lighting', 'twilight', 'overcast'],
+        ['indoors', 'outdoors']],
+    ['Style', ['3d', 'anime screenshot', 'anime coloring', 'realistic', 'flat color']]];
 const hintPickRx = (phrase) => new RegExp(`(^|[.!?\\n]\\s*)${phrase.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}\\s*(\\.+|$|(?=\\n))`, 'i');
 function hintPickSet(text, group, phrase) {
     const had = hintPickRx(phrase).test(text);
@@ -376,16 +385,18 @@ function hintPickSet(text, group, phrase) {
 function hintPicks(area) {
     const buttons = [];
     const show = () => buttons.forEach(([button, phrase]) => button.setAttribute('aria-pressed', String(hintPickRx(phrase).test(area.value))));
-    const rows = HINT_PICKS.map(([name, group]) => h('div', { class: 'hint-pick-row' }, h('span', { class: 't-meta' }, name),
-        group.map((phrase) => {
+    const rows = HINT_PICKS.map(([name, group, one]) => h('div', { class: 'hint-pick-row' }, h('span', { class: 't-meta' }, name),
+        h('div', { class: 'hint-pick-tags' }, group.map((phrase) => {
+            // The picks this one replaces: the whole row, the listed ones it belongs to, or only itself.
+            const swaps = one === true ? group : Array.isArray(one) && one.includes(phrase) ? one : [phrase];
             const button = tag(phrase, { disabled: area.disabled, title: `Write "${phrase}" into the hint, or take it out again`, onclick: () => {
-                area.value = hintPickSet(area.value, group, phrase);
+                area.value = hintPickSet(area.value, swaps, phrase);
                 area.dispatchEvent(new Event('change', { bubbles: true }));
                 show();
             } });
             buttons.push([button, phrase]);
             return button;
-        })));
+        }))));
     area.addEventListener('input', show);
     show();
     return h('div', { class: 'hint-picks', role: 'group', 'aria-label': 'Quick picks for the hint' }, rows);
