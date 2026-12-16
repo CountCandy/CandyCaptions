@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import STYLE_LIST, natural_key
-from . import apples, factory, multitag, owntags, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
+from . import apples, factory, hintpicks, multitag, owntags, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -286,6 +286,43 @@ async def put_wordlists(body: dict = Body(...)):
         lists = {"leave_out": lists["leave_out"], "tag_groups": lists["tag_groups"]}
         save_wordlists(lists)
     return {"wordlists": load_wordlists()}
+
+
+# -- quick picks under the hint boxes ---------------------------------------
+
+def hintpicks_payload(data: dict[str, Any]) -> dict[str, Any]:
+    return {**data, "images": {tag: f"/api/hintpicks/image/{file}" for tag, file in data["images"].items()}}
+
+
+@app.get("/api/hintpicks")
+async def get_hintpicks():
+    """The quick picks: the categories, each tag's description and the owner's example images."""
+    return hintpicks_payload(hintpicks.load())
+
+
+@app.put("/api/hintpicks")
+async def put_hintpicks(body: dict = Body(...)):
+    try:
+        return hintpicks_payload(hintpicks.reset() if body.get("reset") else hintpicks.save(body))
+    except hintpicks.HintPickError as exc:
+        raise fail(422, str(exc)) from None
+
+
+@app.put("/api/hintpicks/image")
+async def put_hintpicks_image(body: dict = Body(...)):
+    """The owner's example image for one tag, sent as a data URL; empty "data" removes it."""
+    try:
+        return hintpicks_payload(await asyncio.to_thread(hintpicks.set_image, str(body.get("tag") or ""), str(body.get("data") or "")))
+    except hintpicks.HintPickError as exc:
+        raise fail(422, str(exc)) from None
+
+
+@app.get("/api/hintpicks/image/{file}")
+async def get_hintpicks_image(file: str):
+    path = hintpicks.image_path(file)
+    if path is None:
+        raise fail(404, "That example image is not there any more.")
+    return FileResponse(path, headers={"Cache-Control": "max-age=31536000, immutable"})
 
 
 # -- dataset ---------------------------------------------------------------

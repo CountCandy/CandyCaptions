@@ -134,9 +134,13 @@ asked for by the owner, remembered in the record's `collapsed` part and shown wi
 back is not collapsed again. Both search boxes take "or" (or "|") between alternatives.
 
 Pantry's hint boxes (and the hint box in the large image view) have quick picks under them (`hintPicks` in `core.js`,
-15 December; the owner's categories since 16 December): framing, perspective, how many, breasts size, gaze direction,
-time and location, style. A click writes the phrase as a sentence of its own and a second click takes it out. Most
-rows take several picks; `HINT_PICKS` says which ones replace each other. Text typed by hand is never changed.
+15 December). A click writes the tag as a sentence of its own and a second click takes it out; text typed by hand is
+never changed. The categories, each tag's description and the owner's example images are data (`hintpicks.py`,
+`/api/hintpicks`), edited in Recipe Box under "Quick picks for hints" (17 December): framing, perspective, how many,
+arms and hands, breasts size, gaze direction, time and location, style to start with. A category's `one` says which
+picks replace each other ("all", "some" with `group`, or none). Hovering over a pick for a second shows its description
+and example image. The app ships descriptions and no images (Danbooru's pictures belong to their artists); the owner's
+images are kept in the data folder (`hintpicks/`), never in a dataset or the repository.
 
 "Which images" has a third choice in the tag runs and the caption run (15 December): only the images the model gave
 no answer on, most often because it used all its thinking room (`tagcheck.no_answer`: a failed check or audit, or a

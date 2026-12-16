@@ -270,6 +270,112 @@
             }));
     }
 
+    // Quick picks for hints (owner, 17 December): the buttons under Pantry's hint boxes. The categories and their
+    // tags, each tag's description, and your own example image for it, which the popup shows on hover. The app
+    // ships no images of its own. Category and description changes wait for "Save quick picks"; an image is kept
+    // the moment it is chosen.
+    let picks = null, picksDraft = null, picksDirty = false, picksSlot = null;
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+    const pickKey = (tag) => String(tag).toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    const pickList = (text) => {
+        const out = [];
+        for (const part of String(text).split(',')) {
+            const tag = part.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+            if (tag && !out.some((t) => pickKey(t) === pickKey(tag))) out.push(tag);
+        }
+        return out;
+    };
+    function takePicks(data) {
+        picks = data;
+        picksDraft = { categories: JSON.parse(JSON.stringify(data.categories)), notes: { ...data.notes } };
+        picksDirty = false;
+    }
+    // A chosen file, made small in the browser before it is sent: no side over 640 pixels.
+    async function smallPicture(file) {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+        const canvas = h('canvas', { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) });
+        const pen = canvas.getContext('2d');
+        pen.fillStyle = '#fff';
+        pen.fillRect(0, 0, canvas.width, canvas.height);
+        pen.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.9);
+    }
+    function drawPicks() {
+        if (!picksSlot || !picksDraft) return;
+        const cats = picksDraft.categories;
+        const touched = () => { picksDirty = true; const s = picksSlot.querySelector('.picks-state'); if (s) s.textContent = 'Changes not saved yet.'; };
+        const move = (i, by) => { const [c] = cats.splice(i, 1); cats.splice(i + by, 0, c); touched(); keepFocus(picksSlot, drawPicks); };
+        const setImage = (tag, data) => act(null, async () => {
+            picks = await api('/api/hintpicks/image', 'PUT', { tag, data });
+            await loadHintPicks(true);
+            keepFocus(picksSlot, drawPicks);
+            toast(data ? `Example image for "${tag}" saved.` : `Example image for "${tag}" removed.`);
+        });
+        const noteRow = (tag) => {
+            const image = picks.images[pickKey(tag)];
+            const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: (e) => act(null, async () => {
+                const chosen = e.target.files[0];
+                if (!chosen) return;
+                let data;
+                try { data = await smallPicture(chosen); } catch (err) { throw new Error('That file could not be read as an image.'); }
+                await setImage(tag, data);
+            }) });
+            return h('div', { class: 'picks-note' },
+                h('b', null, tag),
+                h('textarea', { rows: 2, spellcheck: 'true', value: picksDraft.notes[pickKey(tag)] || '', placeholder: 'What this tag means, in a sentence', 'aria-label': `Description of ${tag}`,
+                    'data-focus': `pick-note-${pickKey(tag)}`, oninput: (e) => { picksDraft.notes[pickKey(tag)] = e.target.value; touched(); } }),
+                h('div', { class: 'row' }, image ? h('img', { src: image, alt: `Example of ${tag}` }) : null, file,
+                    h('button', { class: 'quiet small', onclick: () => file.click() }, image ? 'Change image' : 'Add an image'),
+                    image ? h('button', { class: 'ghost small', onclick: () => setImage(tag, '') }, 'Remove') : null));
+        };
+        const block = (c, i) => h('div', { class: 'picks-cat' },
+            h('div', { class: 'picks-head' },
+                h('input', { type: 'text', value: c.name, placeholder: 'Category name', spellcheck: 'true', 'aria-label': 'Category name', 'data-focus': `pick-name-${i}`, oninput: (e) => { c.name = e.target.value; touched(); } }),
+                h('button', { class: 'ghost small', disabled: i === 0, title: 'Move this category up', onclick: () => move(i, -1) }, 'Up'),
+                h('button', { class: 'ghost small', disabled: i === cats.length - 1, title: 'Move this category down', onclick: () => move(i, 1) }, 'Down'),
+                h('button', { class: 'ghost small', onclick: () => {
+                    if (!confirm(`Delete the category "${c.name || 'without a name'}" and its ${plural(c.tags.length, 'tag')}? Descriptions and images are kept in case you add a tag back.`)) return;
+                    cats.splice(i, 1); touched(); keepFocus(picksSlot, drawPicks);
+                } }, 'Delete category')),
+            field('Tags', h('textarea', { rows: 2, spellcheck: 'true', value: c.tags.join(', '), 'aria-label': `Tags in ${c.name}`, 'data-focus': `pick-tags-${i}`,
+                onchange: (e) => { c.tags = pickList(e.target.value); touched(); keepFocus(picksSlot, drawPicks); } }),
+                { plain: 'with commas between them, in the order the buttons show' }),
+            field('How many at once', h('select', { 'aria-label': `How many picks at once in ${c.name}`, onchange: (e) => { c.one = e.target.value; touched(); keepFocus(picksSlot, drawPicks); } },
+                [['', 'Any number at once'], ['all', 'Only one in this row'], ['some', 'Only one among some of them']].map(([value, name]) => h('option', { value, selected: c.one === value }, name))),
+                { help: 'Where only one fits an image, such as a shot size, picking another replaces the first.' }),
+            c.one === 'some' ? field('Only one of these', h('input', { type: 'text', value: (c.group || []).join(', '), spellcheck: 'true', 'data-focus': `pick-group-${i}`,
+                onchange: (e) => { c.group = pickList(e.target.value); touched(); } }), { plain: 'tags from this row, with commas' }) : null,
+            h('details', { keep: `recipes-picks-notes-${i}` }, h('summary', null, 'Descriptions and example images', h('span', { class: 't-plain' }, `${plural(c.tags.length, 'tag')}, ${c.tags.filter((t) => picks.images[pickKey(t)]).length} with an image`)),
+                c.tags.length ? c.tags.map(noteRow) : h('p', { class: 't-meta' }, 'Add tags above first.')));
+        picksSlot.replaceChildren(
+            h('p', { class: 't-help', style: 'margin:12px 0 0' }, 'These are the buttons under each hint box in Pantry (Dataset). Hovering over a button for a second shows its description and example image. ',
+                'The app comes with a description for each of its own tags and with no images: the pictures on Danbooru belong to their artists, so add your own examples here. They stay on this computer, in the app\'s data folder.'),
+            cats.map(block),
+            h('div', { class: 'card-foot' },
+                h('button', { onclick: (e) => act(e.target, async () => {
+                    takePicks(await api('/api/hintpicks', 'PUT', picksDraft));
+                    await loadHintPicks(true);
+                    drawPicks();
+                    toast('Quick picks saved.');
+                }) }, 'Save quick picks'),
+                h('button', { class: 'quiet', onclick: () => { cats.push({ name: '', tags: [], one: '', group: [] }); touched(); keepFocus(picksSlot, drawPicks); } }, 'Add a category'),
+                picks.changed ? h('button', { class: 'quiet', onclick: (e) => act(e.target, async () => {
+                    if (!confirm('Put the quick picks back as they came? Your categories and descriptions are replaced. Your example images are kept.')) return;
+                    takePicks(await api('/api/hintpicks', 'PUT', { reset: true }));
+                    await loadHintPicks(true);
+                    drawPicks();
+                    toast('Quick picks put back as they came.');
+                }) }, 'Put the starting list back') : null,
+                h('span', { class: 't-meta picks-state' }, picksDirty ? 'Changes not saved yet.' : '')));
+    }
+    function picksCard() {
+        picksSlot = h('div', null);
+        drawPicks();
+        return h('details', { class: 'card', style: 'margin-top:24px', keep: 'recipes-hint-picks' },
+            h('summary', null, 'Quick picks for hints: the buttons under a hint box, their descriptions and example images'), picksSlot);
+    }
+
     // The word lists: the Leave-Out Jars and the tag groups a jar can take in. Kept here, below the recipes, as one block of JSON.
     function wordlistCard() {
         const area = h('textarea', { class: 'mono', rows: 16, spellcheck: 'false', 'aria-label': 'Word lists, as JSON' }, JSON.stringify(App.wordlists, null, 2));
@@ -300,13 +406,14 @@
     function render(openJar = null) {
         const open = new Set([...panel.querySelectorAll('details.jar-edit[open]')].map((d) => d.dataset.jar));
         if (openJar) open.add(openJar);
-        panel.replaceChildren(h('div', { class: 'cols side-left' }, h('div', null, listCard()), h('div', null, editorCard())), jarsCard(), wordlistCard());
+        panel.replaceChildren(h('div', { class: 'cols side-left' }, h('div', null, listCard()), h('div', null, editorCard())), picksCard(), jarsCard(), wordlistCard());
         panel.querySelectorAll('details.jar-edit').forEach((d) => { if (open.has(d.dataset.jar)) d.open = true; });
     }
 
     App.tabs.recipes = {
         show: () => act(null, async () => {
-            await Promise.all([load(), App.wordlists ? null : App.loadWordlists(), api('/api/wordlists/jars').then((d) => { jars = d.jars; })]);
+            await Promise.all([load(), App.wordlists ? null : App.loadWordlists(), api('/api/wordlists/jars').then((d) => { jars = d.jars; }),
+                picksDirty ? null : api('/api/hintpicks').then(takePicks)]);
             render();
         }),
         // Open one recipe, such as the tag check Label Maker (Tags) uses.

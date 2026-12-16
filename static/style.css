@@ -408,6 +408,17 @@ mark.apple { background: var(--error-bg); border-bottom-color: var(--error-text)
 .hint-pick-tags { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .hint-picks .tag[aria-pressed="true"], .hint-picks .tag[aria-pressed="true"]:hover, .hint-picks .tag[aria-pressed="true"]:focus { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .hint-picks .tag:disabled { opacity: .5; cursor: default; }
+.hint-pop { position: fixed; z-index: 90; width: 300px; max-width: calc(100vw - 16px); padding: var(--s3); background: var(--select-option-bg); border: 1px solid var(--glass-border);
+    border-radius: var(--r-card); box-shadow: var(--glass-shadow); color: var(--text-primary); pointer-events: none; }
+.hint-pop img { display: block; width: 100%; max-height: 300px; object-fit: contain; border-radius: var(--r-control); margin-bottom: var(--s2); background: var(--field-bg); }
+.hint-pop p { margin: var(--s1) 0 0; color: var(--text-secondary); }
+.picks-cat { border-top: 1px solid var(--glass-border); padding-top: var(--s4); margin-top: var(--s4); }
+.picks-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s3); }
+.picks-head input { flex: 1 1 220px; }
+.picks-note { display: grid; grid-template-columns: 170px 1fr 220px; gap: var(--s3); align-items: start; padding: var(--s2) 0; }
+.picks-note img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--r-control); }
+.picks-note .row { align-items: center; }
+@media (max-width: 900px) { .picks-note { grid-template-columns: 1fr; } }
 .pantry-hintbox { min-width: 0; }
 .pantry-hintbox textarea { width: 100%; }
 .hint-tip > summary { font-size: var(--text-sm); color: var(--text-muted); }

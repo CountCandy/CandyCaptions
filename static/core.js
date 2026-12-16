@@ -357,21 +357,48 @@ function hintBox(id, value, onsave, attrs = {}, picks = false) {
 // writes the phrase into the hint as a short sentence of its own, and a second click takes it out again. Only a
 // sentence that is exactly the phrase counts, so anything typed by hand is left alone. The box saves the same way
 // as when it is typed in.
-// The categories and tags are the owner's list (16 December). Most rows take several picks at once ("indoors" and
-// "night"). The third item says which picks replace each other: true for the whole row, or a list of them, such
-// as the shot sizes, where an image has only one.
-const HINT_PICKS = [
-    ['Framing', ['face', 'eyes', 'close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body', 'wide shot', 'very wide shot', 'fingernails', 'bad hands', 'lips'],
-        ['close-up', 'portrait', 'upper body', 'cowboy shot', 'full body', 'lower body', 'wide shot', 'very wide shot']],
-    ['Perspective', ['facing viewer', 'profile', 'from side', 'from above', 'from below', 'facing away', 'from behind', 'dutch angle', 'straight-on', 'three quarter view'],
-        ['from above', 'from below']],
-    ['How many', ['solo', 'solo focus', 'two characters', 'three characters', 'four or more characters', 'no humans'], true],
-    ['Breasts size', ['flat chest', 'small breasts', 'medium breasts', 'large breasts', 'huge breasts', 'gigantic breasts', 'hyper breasts'], true],
-    ['Gaze direction', ['looking at viewer', 'looking ahead', 'looking afar', 'looking at another', 'looking to the side', 'looking down', 'looking up', 'looking back', 'looking away',
-        'sideways glance', 'averting eyes', 'facing to the side', 'eyes closed']],
-    ['Time and location', ['indoors', 'outdoors', 'day', 'sunset', 'evening', 'morning', 'sunrise', 'night', 'dark', 'very dark', 'dark theme', 'dim lighting', 'twilight', 'overcast'],
-        ['indoors', 'outdoors']],
-    ['Style', ['3d', 'anime screenshot', 'anime coloring', 'realistic', 'flat color']]];
+// The categories, each tag's description and the owner's example images come from the app (hintpicks.py) and are
+// edited in Recipe Box (Prompts). A category says which of its picks replace each other: the whole row, some of
+// them (the shot sizes), or none. Hovering over a pick for a second shows its description and example image.
+let hintPickData = null;
+function loadHintPicks(again = false) {
+    if (again || !hintPickData) hintPickData = api('/api/hintpicks').catch((err) => { hintPickData = null; throw err; });
+    return hintPickData;
+}
+const hintPickKey = (tag) => String(tag).toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+
+// The one popup, shared by every pick: it waits a second, then shows next to the button until the pointer leaves.
+let hintPop = null, hintPopTimer = null;
+function hideHintPop() {
+    clearTimeout(hintPopTimer);
+    if (hintPop) hintPop.hidden = true;
+}
+function showHintPop(button, tag, data) {
+    if (!button.isConnected) return;
+    if (!hintPop) {
+        hintPop = h('div', { class: 'hint-pop', role: 'tooltip', hidden: true });
+        document.body.append(hintPop);
+        window.addEventListener('scroll', hideHintPop, true);
+    }
+    const note = data.notes[hintPickKey(tag)], image = data.images[hintPickKey(tag)];
+    hintPop.replaceChildren(
+        image ? h('img', { src: image, alt: `Example of ${tag}` }) : null,
+        h('b', null, tag),
+        h('p', null, note || 'No description yet.'),
+        image ? null : h('p', { class: 't-meta' }, 'No example image. Add your own in Recipe Box (Prompts), under "Quick picks for hints".'));
+    hintPop.hidden = false;
+    const at = button.getBoundingClientRect(), box = hintPop.getBoundingClientRect();
+    const left = Math.max(8, Math.min(at.left, window.innerWidth - box.width - 8));
+    const below = at.bottom + 8, top = below + box.height > window.innerHeight - 8 ? Math.max(8, at.top - box.height - 8) : below;
+    hintPop.style.left = `${left}px`;
+    hintPop.style.top = `${top}px`;
+}
+function hintPopOn(button, tag, data) {
+    const wait = () => { clearTimeout(hintPopTimer); hintPopTimer = setTimeout(() => showHintPop(button, tag, data), 1000); };
+    button.addEventListener('mouseenter', wait);
+    button.addEventListener('focus', wait);
+    for (const gone of ['mouseleave', 'blur', 'click']) button.addEventListener(gone, hideHintPop);
+}
 const hintPickRx = (phrase) => new RegExp(`(^|[.!?\\n]\\s*)${phrase.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}\\s*(\\.+|$|(?=\\n))`, 'i');
 function hintPickSet(text, group, phrase) {
     const had = hintPickRx(phrase).test(text);
@@ -383,23 +410,28 @@ function hintPickSet(text, group, phrase) {
     return `${out ? `${out} ` : ''}${phrase[0].toUpperCase()}${phrase.slice(1)}.`;
 }
 function hintPicks(area) {
-    const buttons = [];
-    const show = () => buttons.forEach(([button, phrase]) => button.setAttribute('aria-pressed', String(hintPickRx(phrase).test(area.value))));
-    const rows = HINT_PICKS.map(([name, group, one]) => h('div', { class: 'hint-pick-row' }, h('span', { class: 't-meta' }, name),
-        h('div', { class: 'hint-pick-tags' }, group.map((phrase) => {
-            // The picks this one replaces: the whole row, the listed ones it belongs to, or only itself.
-            const swaps = one === true ? group : Array.isArray(one) && one.includes(phrase) ? one : [phrase];
-            const button = tag(phrase, { disabled: area.disabled, title: `Write "${phrase}" into the hint, or take it out again`, onclick: () => {
-                area.value = hintPickSet(area.value, swaps, phrase);
-                area.dispatchEvent(new Event('change', { bubbles: true }));
-                show();
-            } });
-            buttons.push([button, phrase]);
-            return button;
-        }))));
-    area.addEventListener('input', show);
-    show();
-    return h('div', { class: 'hint-picks', role: 'group', 'aria-label': 'Quick picks for the hint' }, rows);
+    const box = h('div', { class: 'hint-picks', role: 'group', 'aria-label': 'Quick picks for the hint' });
+    loadHintPicks().then((data) => {
+        const buttons = [];
+        const show = () => buttons.forEach(([button, phrase]) => button.setAttribute('aria-pressed', String(hintPickRx(phrase).test(area.value))));
+        box.replaceChildren(...data.categories.filter((c) => c.tags.length).map((c) => h('div', { class: 'hint-pick-row' }, h('span', { class: 't-meta' }, c.name),
+            h('div', { class: 'hint-pick-tags' }, c.tags.map((phrase) => {
+                // The picks this one replaces: the whole row, the listed ones it belongs to, or only itself.
+                const some = c.group.map(hintPickKey);
+                const swaps = c.one === 'all' ? c.tags : c.one === 'some' && some.includes(hintPickKey(phrase)) ? c.tags.filter((t) => some.includes(hintPickKey(t))) : [phrase];
+                const button = tag(phrase, { disabled: area.disabled, 'aria-label': `${phrase}: write it into the hint, or take it out again`, onclick: () => {
+                    area.value = hintPickSet(area.value, swaps, phrase);
+                    area.dispatchEvent(new Event('change', { bubbles: true }));
+                    show();
+                } });
+                hintPopOn(button, phrase, data);
+                buttons.push([button, phrase]);
+                return button;
+            })))));
+        area.addEventListener('input', show);
+        show();
+    }).catch(() => { box.replaceChildren(h('span', { class: 't-meta' }, 'The quick picks could not be loaded.')); });
+    return box;
 }
 
 // What is worth putting in a hint: the few things a vision model reliably gets wrong. From the owner's tests.
