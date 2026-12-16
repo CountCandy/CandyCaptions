@@ -150,6 +150,14 @@ def _settings(app: dict[str, Any]) -> tuple[dict[str, Any], int]:
     return {**model_settings(app), "temperature": cfg["audit_temperature"], "max_tokens_thinking": cfg["audit_thinking"]}, int(cfg["audit_votes"])
 
 
+def mass_thinking(app: dict[str, Any]) -> bool:
+    """Whether the model thinks while it places your own tags and the styles. Its own switch since 14 December
+    (`tag_thinking_mass`): a long list can use up the thinking room before any answer is written. Until the owner
+    sets it, it follows the audit's switch, as it did before."""
+    own = app.get("tag_thinking_mass")
+    return bool(app.get("tag_thinking_check", True)) if own is None else bool(own)
+
+
 def todo(project: Project, scope: str = "new", ids: list[int] | None = None, which: str = "own") -> list[dict[str, Any]]:
     """The images a run takes: checked ones, and for "new" only those with no run on the list as it is now."""
     kind = LISTS[which]
@@ -225,7 +233,7 @@ class OwnTagsJob:
         settings, votes = _settings(self.app)
         background = store.settings().get("background", "#ffffff")
         facts, held, key = tagcheck.known_facts(project), tagcheck.held_tags(project), list_key(self.items)
-        thinking = bool(self.app.get("tag_thinking_check", True))
+        thinking = mass_thinking(self.app)
         model = self.app["model"]
         by, run_key = self.kind["by"], self.kind["run"]
         client = self.client_factory(self.app)

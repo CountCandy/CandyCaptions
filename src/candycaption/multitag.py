@@ -114,7 +114,11 @@ fox ears / cat ears / rabbit ears -> animal ears
 mary janes / loafers / sneakers / boots -> shoes
 tabi -> socks
 hakama skirt -> hakama
-game boy -> handheld game console"""
+game boy -> handheld game console
+hood up / hood down -> hood
+jacket on shoulders -> jacket
+coat on shoulders -> coat
+sleeves rolled up / sleeves pushed up / sleeves past wrists / sleeves past fingers -> sleeves"""
 # A tag with one of these words says what is done with a thing or where it is, so it never stands in for the thing:
 # "holding wand" does not drop "wand", "arms behind back" does not drop "back".
 ACTION_WORDS = frozenset("holding on in behind over under wearing between against around at with from to into through above "
@@ -146,9 +150,11 @@ def collapse(tags: list[str], pairs: list[tuple[list[str], list[str]]] | None = 
             continue
         best = ""
         for long, wl in words.items():
-            if long == short or ACTION_WORDS & set(wl):
+            if long == short:
                 continue
-            covers = len(wl) > len(ws) and wl[-1] == ws[-1] and set(ws[:-1]) <= set(wl)
+            # The automatic rule never lets a tag with an action or place word stand in for the thing. A pair on
+            # the owner's list is a deliberate choice, so it applies all the same ("jacket on shoulders -> jacket").
+            covers = not (ACTION_WORDS & set(wl)) and len(wl) > len(ws) and wl[-1] == ws[-1] and set(ws[:-1]) <= set(wl)
             for specific, general in pairs or ():
                 if covers:
                     break
@@ -161,6 +167,32 @@ def collapse(tags: list[str], pairs: list[tuple[list[str], list[str]]] | None = 
             out[short] = best
     # A tag that is itself dropped still covers what it covered; what matters is that something kept covers each.
     return out
+
+
+def collapse_again(record: dict[str, Any], pairs: list[tuple[list[str], list[str]]], held: list[str] | tuple[str, ...] = ()) -> tuple[dict[str, Any], dict[str, str]]:
+    """The collapse run once more on a reviewed list, after the owner's edits, mass adds and replacements brought in
+    tags that cover others ("hood up" beside "hood"). Asked for by the owner, on the images shown; it is the same
+    rule the audit's collapse uses and it goes round once. A dropped tag is taken out the way a click would take it
+    out, and remembered in the record's `collapsed` part, so the review lists it with the collapsed tags and one
+    click puts it back. A tag the owner put back after a collapse, here or earlier, is left alone.
+    Returns the record and {dropped tag: the tag that covers it}."""
+    keys = {same(t) for t in held} | {same(t) for t in record.get("held") or []}
+    hand = record.get("hand") or {}
+    stays = {same(t) for t in hand.get("keep") or []} | set(record.get("collapsed") or {}) | keys
+    final = tagcheck.final_tags(record, (), held)
+    dropped = {short: long for short, long in collapse(final, pairs).items() if same(short) not in stays}
+    if not dropped:
+        return record, {}
+    record = dict(record)
+    for short in dropped:
+        record = tagcheck.hand_edit(record, "out", short, held)
+        if same(short) not in {same(t) for t in (record.get("hand") or {}).get("drop") or []}:
+            # A mass tag or one typed by hand simply went; keep it findable in the collapsed row all the same.
+            record["hand"] = {**record["hand"], "drop": list(record["hand"].get("drop") or []) + [short]}
+    record["collapsed"] = {**(record.get("collapsed") or {}), **{same(short): long for short, long in dropped.items()}}
+    return record, dropped
+
+
 GAZE_MENU = ["looking at viewer", "looking ahead", "looking away", "looking to the side", "looking back", "looking down",
              "looking up", "looking at another", "looking at object"]
 # Gaze tags are wrong often enough that two taggers agreeing is not enough: they go to the model unless all three vote.
@@ -1073,7 +1105,8 @@ class HybridJob:
             await self._task
 
     def todo(self, scope: str, system: str) -> list[dict[str, Any]]:
-        """scope "new": images with no review from this system, or whose review is out of date. "all": every image."""
+        """scope "new": images with no review from this system, or whose review is out of date. "all": every image.
+        "failed": images this system reviewed where the model gave no answer or lost a vote."""
         project = self.project
         facts = tagcheck.known_facts(project)
         out = []
@@ -1083,7 +1116,10 @@ class HybridJob:
             record = image.get("tagcheck") or {}
             fresh = record.get("check") and record.get("system") == system and not tagcheck.out_of_date(
                 record, tagcheck.split_tags(project.read_tags(image)), image.get("note") or "", facts)
-            if scope == "all" or not fresh:
+            if scope == "failed":
+                if record.get("system") == system and tagcheck.no_answer(record):
+                    out.append(image)
+            elif scope == "all" or not fresh:
                 out.append(image)
         return out
 

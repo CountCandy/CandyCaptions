@@ -17,7 +17,7 @@
     let listSlot = null, footSlot = null, checkSlot = null, taggerSlot = null, filterSlot = null, hybridSlot = null;
     let hybridScope = 'new', hybridAgain = false;          // which images a hybrid run takes, and whether the taggers run again
 
-    const BY = { check: 'by the check', notes: 'by your notes', you: 'by you' };
+    const BY = { check: 'by the check', notes: 'by your notes', you: 'by you', collapsed: 'collapsed' };
     const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
     async function load() { page = await api('/api/tags'); watch(); }
@@ -79,6 +79,8 @@
     function hybridCard() {
         const hy = page.hybrid, job = hy.job || {}, running = job.state === 'running', system = page.system, b = system === 'hybrid-b';
         const cfg = hy.config, todo = hy.to_do[system], c = page.counts;
+        // Reviewed by this system, but the audit could not be read or lost a vote: what "No answer" runs again.
+        const lost = page.images.filter((r) => r.checked && r.system === system && (r.failed || r.votes_lost)).length;
         const setHybrid = (change) => act(null, async () => {
             try { page = await api('/api/tags/hybrid/settings', 'PUT', change); } finally { renderLeft(); drawList(false); updateFoot(); }
         });
@@ -93,7 +95,7 @@
             ? h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/stop', 'POST'); refreshHybrid(); }) },
                 job.stopping ? 'Stopping after the ones in flight…' : 'Stop')
             : h('button', { disabled: !hy.installed || anyRunning(), onclick: (e) => act(e.target, async () => {
-                const again = hybridScope === 'all' ? c.checked : page.images.filter((r) => r.checked && (r.stale || r.system !== system)).length;
+                const again = hybridScope === 'all' ? c.checked : hybridScope === 'failed' ? lost : page.images.filter((r) => r.checked && (r.stale || r.system !== system)).length;
                 if (again && !confirm(`Run ${SYSTEM_NAMES[system]} on ${plural(again, 'image')} that already ${again === 1 ? 'has' : 'have'} a tag review? The earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again. No tag file changes until you save.`)) return;
                 page = await api('/api/tags/hybrid', 'POST', { system, scope: hybridScope, again: hybridScope === 'all' && hybridAgain });
                 watch();
@@ -125,7 +127,8 @@
             h('div', { class: 'stack', style: 'margin-bottom:8px' },
                 toggle('Think during the audit', { checked: page.thinking.check, disabled: running, onchange: (e) => saveThinking({ check: e.target.checked }) }),
                 toggle('Think when applying tag notes', { checked: page.thinking.notes, disabled: running, onchange: (e) => saveThinking({ notes: e.target.checked }) })),
-            field('Which images', segmented([['new', `New or out of date (${todo})`], ['all', `Every image (${c.images})`]], hybridScope, (value) => { hybridScope = value; renderLeft(); }, { label: 'Which images', disabled: running })),
+            field('Which images', segmented([['new', `New or out of date (${todo})`], ['failed', `No answer (${lost})`], ['all', `Every image (${c.images})`]], hybridScope, (value) => { hybridScope = value; renderLeft(); }, { label: 'Which images', disabled: running }),
+                { help: '"No answer" takes only the images where the audit could not be read or lost a vote, most often because the model used all its thinking room. The taggers are not run again for them.' }),
             hybridScope === 'all' ? choice('checkbox', 'Run the three taggers again too', { checked: hybridAgain, disabled: running,
                 help: `${hy.scored} of ${c.images} images already have all three readings; without this they are reused.`,
                 onchange: (e) => { hybridAgain = e.target.checked; } }) : null,
@@ -159,7 +162,7 @@
                     onchange: (e) => setHybrid({ collapse: e.target.checked }) }),
                 field('Pairs with different words', h('textarea', { rows: 8, spellcheck: false, disabled: running || !cfg.collapse, value: cfg.collapse_list,
                     onchange: (e) => setHybrid({ collapse_list: e.target.value }) }),
-                    { plain: 'specific tag -> general tag, one per line', help: 'For a specific tag that does not end in the general tag\'s word. Several specific tags can share a line, split by " / ". The same words before them still count: "sweater vest -> sweater" also drops "grey sweater" under "grey sweater vest".' }),
+                    { plain: 'tag that stays -> tag that goes, one per line', help: 'The tag on the left is kept and the one on the right is dropped when an image has both: "hood up -> hood" keeps "hood up" and takes out "hood". For a specific tag that does not end in the general tag\'s word. Several specific tags can share a line, split by " / ". The same words before them still count: "sweater vest -> sweater" also drops "grey sweater" under "grey sweater vest".' }),
                 h('h3', null, 'The audit\'s model settings', h('span', { class: 't-plain' }, 'for the hybrid audit only')),
                 h('div', { class: 'fields', style: '--cols: 3' },
                     field('Asked', h('div', { class: 'with-unit' }, h('input', { type: 'number', class: 'narrow', min: 1, max: 5, step: 2, value: cfg.audit_votes, disabled: running, title: `Starting value: ${hy.defaults.audit_votes}`,
@@ -268,7 +271,7 @@
             ? h('button', { class: 'quiet', disabled: job.stopping, onclick: (e) => act(e.target, async () => { page = await api('/api/tags/stop', 'POST'); refreshLive(); }) },
                 job.stopping ? 'Stopping after the ones in flight…' : 'Stop')
             : h('button', { disabled: !c.tagged, onclick: (e) => act(e.target, async () => {
-                const again = scope === 'all' ? c.checked : page.images.filter((r) => r.checked && r.stale).length;
+                const again = scope === 'all' ? c.checked : scope === 'failed' ? page.images.filter((r) => r.checked && r.failed).length : page.images.filter((r) => r.checked && r.stale).length;
                 if (again && !confirm(`Check the tags of ${plural(again, 'image')} again? The model's earlier answers and your hand edits on them are replaced. Your tag notes are kept, ready to send again.`)) return;
                 page = await api('/api/tags/check', 'POST', { scope });
                 watch();
@@ -291,7 +294,8 @@
             h('p', { class: 't-help', style: 'margin-bottom:16px' }, 'Both on is the decided method; both off is the middle option, the fallback.'),
             page.thinking_control ? null : notice('warn', 'The app cannot switch thinking for each request yet.',
                 'Click "Test connection" in Candy Shop (Connect) with the model loaded. Until then the model thinks or not as LM Studio is set; each result says whether thinking was seen.'),
-            field('Which images', segmented([['new', `New or out of date (${c.to_check})`], ['all', `Every tagged image (${c.tagged})`]], scope, (value) => { scope = value; }, { label: 'Which images', disabled: running })),
+            field('Which images', segmented([['new', `New or out of date (${c.to_check})`], ['failed', `No answer (${page.images.filter((r) => r.checked && r.failed).length})`], ['all', `Every tagged image (${c.tagged})`]], scope, (value) => { scope = value; }, { label: 'Which images', disabled: running }),
+                { help: '"No answer" takes only the images where the model\'s reply could not be read, most often because it used all its thinking room.' }),
             checkSlot,
             h('div', { class: 'card-foot' }, go,
                 h('span', { class: 'push' },
@@ -393,12 +397,15 @@
 
     // How tags are compared: "Red_Hair" and "red hair" are the same.
     const same = (text) => String(text).toLowerCase().replace(/_/g, ' ').split(/\s+/).filter(Boolean).join(' ');
-    const hit = (tagText) => !!query && same(tagText).includes(query);
+    // A search can name alternatives: "hood or hood up" (or "hood | hood up") finds either.
+    const terms = (text) => String(text).split(/\s+or\s+|\|/i).map(same).filter(Boolean);
+    let queryTerms = [];
+    const hit = (tagText) => queryTerms.some((q) => same(tagText).includes(q));
     function rowTags(row) {
         return [...row.tags_now, ...(row.final || []), ...(row.remove || []).map((r) => r.tag), ...(row.add || []).map((a) => a.tag), ...(row.unsure || [])];
     }
     function found(row) {
-        return !query || same(row.rel).includes(query) || rowTags(row).some(hit);
+        return !queryTerms.length || queryTerms.some((q) => same(row.rel).includes(q)) || rowTags(row).some(hit);
     }
 
     function shown(row) {
@@ -420,9 +427,9 @@
     // Find the images that have a tag (or part of one), or by file name. The tags it finds are marked.
     let searchCount = null;
     function searchBox() {
-        const input = h('input', { type: 'search', value: query, placeholder: 'Find images by tag or file name, such as apron or floof',
+        const input = h('input', { type: 'search', value: query, placeholder: 'Find images by tag or file name. Put "or" between alternatives: hood or hood up',
             'aria-label': 'Find images by tag or file name', spellcheck: 'false',
-            oninput: debounce((e) => { query = same(e.target.value); drawList(true); }, 150) });
+            title: 'Finds images with a tag or file name that holds what you type. With "or" between them, any one of several: hood or hood up', oninput: debounce((e) => { query = e.target.value; queryTerms = terms(query); drawList(true); }, 150) });
         searchCount = h('span', { class: 't-meta' });
         return h('div', { class: 'tagrev-search' }, input, searchCount);
     }
@@ -440,13 +447,29 @@
     // --- The mass stage: tags for many images at once --------------------------
     // By you (typed once, put on every image shown) or by the model (your own tags, each with its meaning, which it
     // puts on the images that show them). Both land in each image's FROM MASS ADD row.
-    let massSlot = null, massText = '';
+    let massSlot = null, massText = '', findText = '', replaceText = '';
     const massRows = () => page.images.filter((row) => row.checked && shown(row));
     function massBlock() {
         const own = page.own, job = own.job || {}, running = job.state === 'running';
         const rows = massRows(), ids = rows.map((row) => row.id);
         const input = h('input', { type: 'text', value: massText, placeholder: 'such as: furry forehead, horn eyebrows', spellcheck: 'true', 'aria-label': 'Tags to add to the images shown',
             'data-focus': 'mass-add', oninput: (e) => { massText = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') send('add'); } });
+        const swap = () => act(null, async () => {
+            if (!findText.trim()) { toast('Type the tag to find first.'); return; }
+            const result = await api('/api/tags/mass', 'POST', { action: 'replace', find: findText, tags: replaceText, ids });
+            page = result;
+            const r = result.mass_result;
+            toast(r.images ? `"${r.find}" ${r.tags.length ? `replaced with ${r.tags.join(', ')}` : 'taken out'} on ${plural(r.images, 'image')}.` : `None of the images shown has the tag "${r.find}".`);
+            if (r.images) { findText = ''; replaceText = ''; }
+            refreshAll(); drawMass();
+        });
+        const again = () => act(null, async () => {
+            const result = await api('/api/tags/collapse', 'POST', { ids });
+            page = result;
+            const r = result.collapse_result;
+            toast(r.changes ? `${plural(r.changes, 'tag')} collapsed on ${plural(r.images, 'image')}.` : 'Nothing to collapse: no tag on these images is covered by a more specific one.');
+            refreshAll(); drawMass();
+        });
         const send = (action) => act(null, async () => {
             if (!massText.trim()) { toast('Type the tags first, with a comma between them.'); return; }
             const result = await api('/api/tags/mass', 'POST', { tags: massText, ids, action });
@@ -464,6 +487,17 @@
                 h('button', { class: 'quiet small', disabled: !rows.length, title: 'Adds these tags to every image in the list below. Use the search box or the filter first to add them to only some.', onclick: () => send('add') }, `Add to the ${plural(rows.length, 'image')} shown`),
                 h('button', { class: 'ghost small', disabled: !rows.length, title: 'Takes these tags back off the images shown, where they came from a mass add', onclick: () => send('remove') }, 'Take back off')),
             h('p', { class: 't-meta' }, 'Commas separate tags. They show in each image\'s FROM MASS ADD row, where one click takes a tag off that image. Nothing is written to a tag file until you save.'),
+            h('div', { class: 'row tagrev-mass-row' },
+                h('input', { type: 'text', value: findText, placeholder: 'find this tag', spellcheck: 'true', 'aria-label': 'The tag to find', 'data-focus': 'mass-find', oninput: (e) => { findText = e.target.value; } }),
+                h('input', { type: 'text', value: replaceText, placeholder: 'replace with (leave empty to only remove)', spellcheck: 'true', 'aria-label': 'The tags to put in its place', 'data-focus': 'mass-replace',
+                    oninput: (e) => { replaceText = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') swap(); } }),
+                h('button', { class: 'quiet small', disabled: !rows.length, title: 'Where an image in the list below has the first tag, it is taken out and the second put in its place. The whole tag has to match: "hood" does not touch "hood up".', onclick: () => swap() }, `Replace on the ${plural(rows.length, 'image')} shown`)),
+            h('p', { class: 't-meta' }, 'Find and replace swaps one tag for another (or for several, with commas). The old tag shows under REMOVE "by you" and the new one in FROM MASS ADD, so either can be undone with a click.'),
+            h('div', { class: 'row tagrev-mass-row' },
+                h('button', { class: 'quiet small', disabled: !rows.length, title: 'Runs the collapse once more on the images in the list below, with the pairs under "Thresholds for Hybrid B"', onclick: () => again() }, `Collapse again on the ${plural(rows.length, 'image')} shown`),
+                h('span', { class: 't-meta' }, 'After your edits: takes out a general tag that a more specific one now covers, such as "hood" beside "hood up". They go to each image\'s "Collapsed" fold-out, where a click puts one back.')),
+            toggle('Think while placing your own tags and the styles', { checked: page.thinking.mass, disabled: page.own.busy, onchange: async (e) => { await saveThinking({ mass: e.target.checked }); drawMass(); },
+                title: 'Off is faster and cannot run out of thinking room on a long list. It is its own switch; the audit keeps its own.' }),
             listFold('own', rows, ids), listFold('style', rows, ids));
     }
     // One list the model places: your own tags, or the styles. The two are asked apart, each with its own prompt,
@@ -639,20 +673,20 @@
     // others are dimmed, and a fold-out with a match in it opens.
     const finds = new Map();
     function applyFind(block, id) {
-        const typed = same(finds.get(id) || '');
+        const typed = terms(finds.get(id) || '');
         const tags = [...block.querySelectorAll('[data-tag]')];
         let found = 0;
         for (const el of tags) {
-            const yes = !!typed && el.dataset.tag.includes(typed);
+            const yes = typed.some((q) => el.dataset.tag.includes(q));
             el.classList.toggle('found', yes);
-            el.classList.toggle('dim', !!typed && !yes);
+            el.classList.toggle('dim', !!typed.length && !yes);
             if (yes) { found += 1; const fold = el.closest('details'); if (fold) fold.open = true; }
         }
         const count = block.querySelector('.tagrev-find .t-meta');
-        if (count) count.textContent = typed ? (found ? `${plural(found, 'tag')} found` : 'no tag here has that') : '';
+        if (count) count.textContent = typed.length ? (found ? `${plural(found, 'tag')} found` : 'no tag here has that') : '';
     }
     function findBox(row) {
-        const input = h('input', { type: 'search', value: finds.get(row.id) || '', placeholder: 'Find a tag in this image', spellcheck: 'false',
+        const input = h('input', { type: 'search', value: finds.get(row.id) || '', placeholder: 'Find a tag in this image (hood or hood up)', spellcheck: 'false',
             'aria-label': `Find a tag in ${row.rel}`, 'data-focus': `find-${row.id}`,
             oninput: (e) => { if (e.target.value.trim()) finds.set(row.id, e.target.value); else finds.delete(row.id); applyFind(e.target.closest('.tagrev'), row.id); } });
         return h('div', { class: 'tagrev-find' }, input, h('span', { class: 't-meta' }));
@@ -686,8 +720,9 @@
             h('div', { class: 'chips' }, items.length ? items : h('span', { class: 't-meta' }, 'none')));
         // What went, by who took it out. Only the model's removals (and your own) are in the REMOVE line; what code
         // took out sits in fold-outs under it, since those need no checking.
-        const goneChip = (item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, byWhom(row, item))], { title: `${because(row, item.tag)}Click to put this tag back`, onclick: () => hand(row.id, 'back', item.tag) }), item.tag);
-        const who = (item) => (row.hybrid && item.by === 'check' ? (!row.hybrid.by[item.tag] ? 'taggers' : row.hybrid.by[item.tag].startsWith('collapsed') ? 'collapsed' : 'model') : 'model');
+        const covered = (item) => (item.by === 'collapsed' && (row.collapsed || {})[item.tag] ? `Collapsed again after your edits: covered by "${row.collapsed[item.tag]}". ` : '');
+        const goneChip = (item) => mark(chip('bad', [h('s', null, item.tag), h('span', { class: 'plain' }, byWhom(row, item))], { title: `${covered(item) || because(row, item.tag)}Click to put this tag back`, onclick: () => hand(row.id, item.by === 'collapsed' ? 'add' : 'back', item.tag) }), item.tag);
+        const who = (item) => (item.by === 'collapsed' ? 'collapsed' : row.hybrid && item.by === 'check' ? (!row.hybrid.by[item.tag] ? 'taggers' : row.hybrid.by[item.tag].startsWith('collapsed') ? 'collapsed' : 'model') : 'model');
         const gone = { model: row.remove.filter((i) => who(i) === 'model'), collapsed: row.remove.filter((i) => who(i) === 'collapsed'), taggers: row.remove.filter((i) => who(i) === 'taggers') };
         return h('div', { class: 'tagrev-fields' },
             line('KEEP', row.keep.map((item) => kept(row, item)), 'The tags that stay'),
@@ -713,7 +748,7 @@
                 h('button', { class: 'ghost small', onclick: () => showOwn(row, 'style') }, 'What the model saw')) : null,
             line('REMOVE', gone.model.map(goneChip), row.hybrid ? 'Taken out by the model, by your notes or by you. These are the ones worth checking.' : 'The tags that go'),
             gone.collapsed.length ? h('details', { class: 'tagrev-fold', keep: `labels-collapsed-${row.id}` }, h('summary', { class: 't-help' }, `Collapsed into a more specific tag (${gone.collapsed.length})`),
-                h('p', { class: 't-meta' }, 'Taken out by code, not by the model: a kept tag already says it, such as "skirt" beside "pleated skirt". Click one to put it back.'),
+                h('p', { class: 't-meta' }, 'Taken out by code, not by the model: a kept tag already says it, such as "skirt" beside "pleated skirt" or "hood" beside "hood up". Click one to put it back.'),
                 h('div', { class: 'chips', style: 'margin-top:8px' }, gone.collapsed.map(goneChip))) : null,
             gone.taggers.length ? h('details', { class: 'tagrev-fold', keep: `labels-bytaggers-${row.id}` }, h('summary', { class: 't-help' }, `Taken out by the taggers' votes (${gone.taggers.length})`),
                 h('p', { class: 't-meta' }, 'Taken out by code, not by the model: the three taggers did not back it. Click one to put it back.'),
@@ -852,8 +887,8 @@
         const focusKey = active && active.closest && active.closest('[data-focus]') ? active.closest('[data-focus]').dataset.focus || active.dataset.focus : active && active.dataset ? active.dataset.focus : null;
         const y = window.scrollY;
         listSlot.replaceChildren(...(nodes.length ? nodes : [h('p', { class: 't-help' },
-            query ? 'No image here has a tag or file name with those words.' : showing === 'all' ? 'No images in this folder.' : 'No image here right now.')]));
-        if (searchCount) searchCount.textContent = query ? `${plural(rows.length, 'image')} found` : '';
+            queryTerms.length ? 'No image here has a tag or file name with those words.' : showing === 'all' ? 'No images in this folder.' : 'No image here right now.')]));
+        if (searchCount) searchCount.textContent = queryTerms.length ? `${plural(rows.length, 'image')} found` : '';
         if (window.scrollY !== y) window.scrollTo(0, y);
         if (focusKey && !listSlot.contains(active)) {
             const again = $(`[data-focus="${focusKey}"]`, listSlot);

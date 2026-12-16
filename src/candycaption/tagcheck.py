@@ -97,6 +97,27 @@ def caption_name(project: Project) -> str:
     return (ds.get("trigger") or "").strip() if ds.get("caption_name") else ""
 
 
+def no_answer(record: dict[str, Any]) -> bool:
+    """Whether the model failed to answer on this image's tag review: the check or audit could not be read, or one
+    of the audit's votes was lost (most often it used all its thinking room and never answered). These are the
+    images the "No answer" choice runs again (owner, 15 December)."""
+    check = record.get("check") or {}
+    if not check:
+        return False
+    return (bool(check.get("error")) or not (check.get("settled") or {}).get("whole", False)
+            or any(v.get("error") for v in check.get("votes") or []))
+
+
+def style_names(project: Project) -> list[str]:
+    """The tags on the dataset's Styles list, without their meanings: the tags a caption is told are style tags."""
+    out = []
+    for line in str(project.store.settings().get("style_tags") or "").splitlines():
+        tags = typed_tags(line.strip().lstrip("-*• ").partition(":")[0])
+        if len(tags) == 1 and same(tags[0]) not in {same(t) for t in out}:
+            out.append(tags[0])
+    return out
+
+
 def held_tags(project: Project) -> list[str]:
     """The tags the model is never shown: the dataset's trigger word (or words)."""
     return split_tags(project.store.settings().get("trigger") or "")
@@ -356,6 +377,18 @@ def mass_remove(record: dict[str, Any], tags: list[str]) -> tuple[dict[str, Any]
     return {**record, "mass": mass}, list(dict.fromkeys(gone))
 
 
+def replace_tag(record: dict[str, Any], find: str, tags: list[str], held: list[str] | tuple[str, ...] = ()) -> tuple[dict[str, Any], bool]:
+    """Find and replace on one image: where the reviewed list holds `find`, it is taken out and `tags` are put in
+    its place as mass tags by the owner (none: the tag is only taken out). The trigger word is never replaced.
+    Returns the record and whether this image had the tag."""
+    key = same(find)
+    if not key or key in _held(record, held) or key not in {same(t) for t in final_tags(record, (), held)}:
+        return record, False
+    record = hand_edit(dict(record), "out", find, held)
+    record, _ = mass_add(record, [t for t in tags if same(t) != key], "you", held)
+    return record, True
+
+
 def hand_edit(record: dict[str, Any], action: str, tag: str, held: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
     """Apply one hand edit. "out" takes a tag out of the list, "back" puts it back, "add" types one in."""
     tag = " ".join(tag.replace(",", " ").split())
@@ -485,7 +518,14 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
     mass_row = [item for item in from_mass if item["by"] != "style"]
     style_row = [item for item in from_mass if item["by"] == "style"]
     add_row = [{"tag": t, "by": who(same(t), True)} for t in final if same(t) not in {same(o) for o in original} and same(t) not in in_mass]
-    remove_row = [{"tag": t, "by": "you" if same(t) in held_keys else who(same(t), False)} for t in in_order(original, first) if same(t) not in final_keys]
+    # A tag that "Collapse again" took out after your edits (multitag.collapse_again) is shown with the collapsed
+    # tags, not as one you removed, for as long as it stays out.
+    again = {k: v for k, v in (record.get("collapsed") or {}).items() if k in hand_drop}
+    remove_row = [{"tag": t, "by": "you" if same(t) in held_keys else "collapsed" if same(t) in again else who(same(t), False)}
+                  for t in in_order(original, first) if same(t) not in final_keys]
+    # A tag that was added (by the check or by hand) and then collapsed is no longer in the original list: show it too.
+    remove_row += [{"tag": t, "by": "collapsed"} for t in hand.get("drop") or []
+                   if same(t) in again and same(t) not in final_keys and same(t) not in {same(o) for o in original}]
     notes_round = record.get("notes_round")
     changed_by_notes = None
     if notes_round and round_ok(notes_round) and check_settled:
@@ -505,7 +545,7 @@ def view(image: dict[str, Any], tags_now: list[str], first: list[str] | tuple[st
     run, style_run = mass.get("run") or {}, mass.get("style_run") or {}
     short = ("at", "model", "asked", "present", "already", "error", "votes_asked", "votes_lost", "key")
     return {**base, "checked": True, "original": original, "final": final, "keep": keep_row, "add": add_row, "mass": mass_row,
-            "styles": style_row,
+            "styles": style_row, "collapsed": {t: again[same(t)] for t in hand.get("drop") or [] if same(t) in again},
             # The model's mass runs on this image, in short: when, what it was asked about and what went wrong.
             "mass_run": {k: run.get(k) for k in short} if run else None,
             "style_run": {k: style_run.get(k) for k in short} if style_run else None,
@@ -642,7 +682,8 @@ class TagWorkJob:
     # -- what each kind works on --
 
     def check_todo(self, scope: str) -> list[dict[str, Any]]:
-        """Images with tags to check. scope: "new" (never checked, or out of date) or "all"."""
+        """Images with tags to check. scope: "new" (never checked, or out of date), "all", or "failed" (checked, but
+        the model gave no answer that could be used)."""
         project = self.project
         todo = []
         for image in project.store.images():
@@ -652,7 +693,10 @@ class TagWorkJob:
             if not tags:
                 continue
             record = image.get("tagcheck") or {}
-            if scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or "", known_facts(project)):
+            if scope == "failed":
+                if no_answer(record):
+                    todo.append(image)
+            elif scope == "all" or not record.get("check") or out_of_date(record, tags, image.get("note") or "", known_facts(project)):
                 todo.append(image)
         return todo
 

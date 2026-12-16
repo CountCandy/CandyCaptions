@@ -334,13 +334,13 @@ function viewImage(id, rel, actions = [], hint = null) {
     close = overlay(h('div', { class: 'modal', style: 'width:min(1500px,100%)' },
         h('div', { class: 'spread', style: 'margin-bottom:10px' }, h('b', null, rel),
             h('span', { class: 'row' }, buttons, h('button', { class: 'quiet small', onclick: () => close() }, 'Close'))),
-        hint ? hintBox(id, hint.value, hint.onsave, { style: 'margin-bottom:10px' }) : null,
+        hint ? hintBox(id, hint.value, hint.onsave, { style: 'margin-bottom:10px' }, true) : null,
         h('img', { class: 'zoom', src: thumbUrl(id, 'full'), alt: rel })), { center: true });
 }
 
 // The Hint box: one line telling the model what is in this image. It is sent to the model as fact
 // whenever the image is captioned, and saved the moment you click away.
-function hintBox(id, value, onsave, attrs = {}) {
+function hintBox(id, value, onsave, attrs = {}, picks = false) {
     const status = h('span', { class: 'plain' }, 'telling the model what is in this image');
     const area = keepSaved(h('textarea', {
         rows: 4, value: value || '', spellcheck: 'true', 'aria-label': 'Hint for this image',
@@ -350,7 +350,88 @@ function hintBox(id, value, onsave, attrs = {}) {
         status.textContent = saved ? 'saved; used the next time this image is captioned' : 'cleared';
         if (onsave) onsave(saved);
     }));
-    return h('div', attrs, h('label', null, 'Hint', status), area);
+    return h('div', attrs, h('label', null, 'Hint', status), area, picks ? hintPicks(area) : null);
+}
+
+// Quick picks under a hint box (owner, 15 December): the standard things a hint says, one click each. A click
+// writes the phrase into the hint as a short sentence of its own, and a second click takes it out again. Only a
+// sentence that is exactly the phrase counts, so anything typed by hand is left alone. The box saves the same way
+// as when it is typed in.
+// The categories, each tag's description and the owner's example images come from the app (hintpicks.py) and are
+// edited in Recipe Box (Prompts). A category says which of its picks replace each other: the whole row, some of
+// them (the shot sizes), or none. Hovering over a pick for a second shows its description and example image.
+let hintPickData = null;
+function loadHintPicks(again = false) {
+    if (again || !hintPickData) hintPickData = api('/api/hintpicks').catch((err) => { hintPickData = null; throw err; });
+    return hintPickData;
+}
+const hintPickKey = (tag) => String(tag).toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+
+// The one popup, shared by every pick: it waits a second, then shows next to the button until the pointer leaves.
+let hintPop = null, hintPopTimer = null;
+function hideHintPop() {
+    clearTimeout(hintPopTimer);
+    if (hintPop) hintPop.hidden = true;
+}
+function showHintPop(button, tag, data) {
+    if (!button.isConnected) return;
+    if (!hintPop) {
+        hintPop = h('div', { class: 'hint-pop', role: 'tooltip', hidden: true });
+        document.body.append(hintPop);
+        window.addEventListener('scroll', hideHintPop, true);
+    }
+    const note = data.notes[hintPickKey(tag)], image = data.images[hintPickKey(tag)];
+    hintPop.replaceChildren(
+        image ? h('img', { src: image, alt: `Example of ${tag}` }) : null,
+        h('b', null, tag),
+        h('p', null, note || 'No description yet.'),
+        image ? null : h('p', { class: 't-meta' }, 'No example image. Add your own in Recipe Box (Prompts), under "Quick picks for hints".'));
+    hintPop.hidden = false;
+    const at = button.getBoundingClientRect(), box = hintPop.getBoundingClientRect();
+    const left = Math.max(8, Math.min(at.left, window.innerWidth - box.width - 8));
+    const below = at.bottom + 8, top = below + box.height > window.innerHeight - 8 ? Math.max(8, at.top - box.height - 8) : below;
+    hintPop.style.left = `${left}px`;
+    hintPop.style.top = `${top}px`;
+}
+function hintPopOn(button, tag, data) {
+    const wait = () => { clearTimeout(hintPopTimer); hintPopTimer = setTimeout(() => showHintPop(button, tag, data), 1000); };
+    button.addEventListener('mouseenter', wait);
+    button.addEventListener('focus', wait);
+    for (const gone of ['mouseleave', 'blur', 'click']) button.addEventListener(gone, hideHintPop);
+}
+const hintPickRx = (phrase) => new RegExp(`(^|[.!?\\n]\\s*)${phrase.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}\\s*(\\.+|$|(?=\\n))`, 'i');
+function hintPickSet(text, group, phrase) {
+    const had = hintPickRx(phrase).test(text);
+    let out = text;
+    for (const other of group) out = out.replace(hintPickRx(other), (m, lead) => lead);
+    out = out.replace(/[ \t]{2,}/g, ' ').replace(/\n\s*\n/g, '\n').replace(/^[\s.]+/, '').trim();
+    if (had) return out;
+    if (out && !/[.!?]$/.test(out)) out += '.';
+    return `${out ? `${out} ` : ''}${phrase[0].toUpperCase()}${phrase.slice(1)}.`;
+}
+function hintPicks(area) {
+    const box = h('div', { class: 'hint-picks', role: 'group', 'aria-label': 'Quick picks for the hint' });
+    loadHintPicks().then((data) => {
+        const buttons = [];
+        const show = () => buttons.forEach(([button, phrase]) => button.setAttribute('aria-pressed', String(hintPickRx(phrase).test(area.value))));
+        box.replaceChildren(...data.categories.filter((c) => c.tags.length).map((c) => h('div', { class: 'hint-pick-row' }, h('span', { class: 't-meta' }, c.name),
+            h('div', { class: 'hint-pick-tags' }, c.tags.map((phrase) => {
+                // The picks this one replaces: the whole row, the listed ones it belongs to, or only itself.
+                const some = c.group.map(hintPickKey);
+                const swaps = c.one === 'all' ? c.tags : c.one === 'some' && some.includes(hintPickKey(phrase)) ? c.tags.filter((t) => some.includes(hintPickKey(t))) : [phrase];
+                const button = tag(phrase, { disabled: area.disabled, 'aria-label': `${phrase}: write it into the hint, or take it out again`, onclick: () => {
+                    area.value = hintPickSet(area.value, swaps, phrase);
+                    area.dispatchEvent(new Event('change', { bubbles: true }));
+                    show();
+                } });
+                hintPopOn(button, phrase, data);
+                buttons.push([button, phrase]);
+                return button;
+            })))));
+        area.addEventListener('input', show);
+        show();
+    }).catch(() => { box.replaceChildren(h('span', { class: 't-meta' }, 'The quick picks could not be loaded.')); });
+    return box;
 }
 
 // What is worth putting in a hint: the few things a vision model reliably gets wrong. From the owner's tests.

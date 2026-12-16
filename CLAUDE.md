@@ -118,7 +118,33 @@ Styles (12 December) is a second list in the same stage, kept apart (`owntags.LI
 `style_recipe`), the record's `mass` parts "style" and "style_run", and the STYLES row. The two lists are never in
 one request and share one runner, so only one runs at a time. A style the image's list already holds, from the
 taggers or anything else, is never added a second time (`tagcheck.mass_add`); the run lists it under "already".
-Taste Test's "Own tags and styles" tries either list (`list`: "own" or "style").
+Taste Test's "Own tags and styles" tries either list (`list`: "own" or "style"). The stage has its own thinking
+switch (`tag_thinking_mass`; until it is set it follows the audit's).
+
+Style tags in captions (14 December): the caption step is told which of an image's tags are on the dataset's Styles
+list (`recipes.STYLE_LINE`, `recipes.styled`, `tagcheck.style_names`), because a caption took its style from the
+fact sheet alone. It is to describe the style in its own words and work each style tag's words into that, not list them. Never for a Style recipe. The run keeps them (`styles` in the caption record),
+a caption that names none of a tag's words is flagged ("a style tag is not named"), and a caption written before
+is out of date ("the style tags to name changed").
+
+Tag tools in the mass stage (14 December): find and replace (`/api/tags/mass`, action "replace",
+`tagcheck.replace_tag`: the old tag goes out as a hand edit, the new ones in as mass tags by "you"), and "Collapse
+again" (`/api/tags/collapse`, `multitag.collapse_again`): the audit's collapse rule once more on the reviewed list,
+asked for by the owner, remembered in the record's `collapsed` part and shown with the collapsed tags; a tag put
+back is not collapsed again. Both search boxes take "or" (or "|") between alternatives.
+
+Pantry's hint boxes (and the hint box in the large image view) have quick picks under them (`hintPicks` in `core.js`,
+15 December). A click writes the tag as a sentence of its own and a second click takes it out; text typed by hand is
+never changed. The categories, each tag's description and the owner's example images are data (`hintpicks.py`,
+`/api/hintpicks`), edited in Recipe Box under "Quick picks for hints" (17 December): framing, perspective, how many,
+arms and hands, breasts size, gaze direction, time and location, style to start with. A category's `one` says which
+picks replace each other ("all", "some" with `group`, or none). Hovering over a pick for a second shows its description
+and example image. The app ships descriptions and no images (Danbooru's pictures belong to their artists); the owner's
+images are kept in the data folder (`hintpicks/`), never in a dataset or the repository.
+
+"Which images" has a third choice in the tag runs and the caption run (15 December): only the images the model gave
+no answer on, most often because it used all its thinking room (`tagcheck.no_answer`: a failed check or audit, or a
+lost vote; `factory.todo` scope "failed": the last try has an error). The owner starts it; it is a new run, not a retry loop.
 
 `tagbook.py` offers Danbooru tags for Label Maker's "add a tag by hand" box from `tagdata/danbooru_tags.csv`
 (name, category, count; from a1111-sd-webui-tagcomplete, MIT). Prose and tag boxes keep spell checking on.

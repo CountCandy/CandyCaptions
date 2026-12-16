@@ -35,7 +35,7 @@ from . import similar
 from . import tagger
 from . import style as flavor
 from .store import STYLE_LIST, natural_key
-from . import apples, factory, multitag, owntags, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
+from . import apples, factory, hintpicks, multitag, owntags, tagbook, recipes, sorting, sweettalk, tagcheck, tagsystems, tagtests, trials, thresholds
 from .wordlists import DEFAULT_WORDLISTS, edit_jar, leave_out_phrases, load_wordlists, presets_for, save_wordlists
 
 logger = logging.getLogger(__name__)
@@ -286,6 +286,43 @@ async def put_wordlists(body: dict = Body(...)):
         lists = {"leave_out": lists["leave_out"], "tag_groups": lists["tag_groups"]}
         save_wordlists(lists)
     return {"wordlists": load_wordlists()}
+
+
+# -- quick picks under the hint boxes ---------------------------------------
+
+def hintpicks_payload(data: dict[str, Any]) -> dict[str, Any]:
+    return {**data, "images": {tag: f"/api/hintpicks/image/{file}" for tag, file in data["images"].items()}}
+
+
+@app.get("/api/hintpicks")
+async def get_hintpicks():
+    """The quick picks: the categories, each tag's description and the owner's example images."""
+    return hintpicks_payload(hintpicks.load())
+
+
+@app.put("/api/hintpicks")
+async def put_hintpicks(body: dict = Body(...)):
+    try:
+        return hintpicks_payload(hintpicks.reset() if body.get("reset") else hintpicks.save(body))
+    except hintpicks.HintPickError as exc:
+        raise fail(422, str(exc)) from None
+
+
+@app.put("/api/hintpicks/image")
+async def put_hintpicks_image(body: dict = Body(...)):
+    """The owner's example image for one tag, sent as a data URL; empty "data" removes it."""
+    try:
+        return hintpicks_payload(await asyncio.to_thread(hintpicks.set_image, str(body.get("tag") or ""), str(body.get("data") or "")))
+    except hintpicks.HintPickError as exc:
+        raise fail(422, str(exc)) from None
+
+
+@app.get("/api/hintpicks/image/{file}")
+async def get_hintpicks_image(file: str):
+    path = hintpicks.image_path(file)
+    if path is None:
+        raise fail(404, "That example image is not there any more.")
+    return FileResponse(path, headers={"Cache-Control": "max-age=31536000, immutable"})
 
 
 # -- dataset ---------------------------------------------------------------
@@ -827,6 +864,8 @@ def factory_payload() -> dict[str, Any]:
             "not_saved": sum(1 for r in tag_rows if r["checked"] and not r.get("stale") and not r.get("in_file")),
             "written": len(written),
             "failed": sum(1 for r in rows if r["error"] and not r["caption"]),
+            # Every image whose last try failed, with or without an older caption: what "Failed only" writes again.
+            "no_answer": sum(1 for r in rows if r["error"]),
             "warned": sum(1 for r in rows if r["error"] and r["caption"]),
             "stale": sum(1 for r in rows if r["stale"]),
             "to_write": sum(1 for r in rows if not r["caption"] or r["error"] or r["stale"]),
@@ -880,7 +919,7 @@ async def factory_start(body: dict = Body(default={})):
     if (busy := something_running()):
         raise fail(409, f"{busy} Wait for it to finish first.")
     ids = [int(i) for i in body["ids"]] if isinstance(body.get("ids"), list) else None
-    images = await asyncio.to_thread(factory.todo, proj, "all" if body.get("scope") == "all" else "new", ids)
+    images = await asyncio.to_thread(factory.todo, proj, body.get("scope") if body.get("scope") in ("all", "failed") else "new", ids)
     job = factory.CaptionRun(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     # A run of chosen images ("Write it again") makes their fact sheets again too; so does "Every image" when asked.
     job.start(images, factory.run_recipe(proj), fresh_sheets=ids is not None or bool(body.get("fresh_sheets")))
@@ -1124,7 +1163,8 @@ def tags_payload() -> dict[str, Any]:
         "images": rows,
         "job": state.tag_work.status() if state.tag_work else {"state": "idle"},
         "tag_job": state.tag_job.status() if state.tag_job else None,
-        "thinking": {"check": bool(settings.get("tag_thinking_check", True)), "notes": bool(settings.get("tag_thinking_notes", True))},
+        "thinking": {"check": bool(settings.get("tag_thinking_check", True)), "notes": bool(settings.get("tag_thinking_notes", True)),
+                     "mass": owntags.mass_thinking(settings)},
         "thinking_control": effective_caps(settings).get("thinking_control"),
         "at_once": requests_at_once(settings),
         "tagger": tagger.status(settings),
@@ -1177,7 +1217,7 @@ async def tags_trigger(body: dict = Body(...)):
 @app.put("/api/tags/settings")
 async def tags_settings(body: dict = Body(...)):
     settings = load_settings()
-    for key, name in (("check", "tag_thinking_check"), ("notes", "tag_thinking_notes")):
+    for key, name in (("check", "tag_thinking_check"), ("notes", "tag_thinking_notes"), ("mass", "tag_thinking_mass")):
         if key in body:
             settings[name] = bool(body[key])
     save_settings(settings)
@@ -1198,7 +1238,7 @@ def _tag_work(kind: str, scope: str = "new") -> dict[str, Any]:
 @app.post("/api/tags/check")
 async def tags_check(body: dict = Body(default={})):
     """Step 2: the model checks every image's tags. scope "new" (not checked yet, or out of date) or "all"."""
-    return _tag_work("check", "all" if body.get("scope") == "all" else "new")
+    return _tag_work("check", body.get("scope") if body.get("scope") in ("all", "failed") else "new")
 
 
 @app.post("/api/tags/adjust")
@@ -1223,20 +1263,30 @@ async def own_tag_error(_: Request, exc: owntags.OwnTagError):
 
 @app.post("/api/tags/mass")
 async def tags_mass(body: dict = Body(...)):
-    """The owner's mass add: put these tags on every image listed, or take mass tags back off them. Only reviewed
-    images take part, and no tag file changes."""
+    """The owner's mass add: put these tags on every image listed, or take mass tags back off them. With action
+    "replace", find and replace: where an image's list holds the tag in "find", it is taken out and the tags are put
+    in its place (no tags: it is only taken out). Only reviewed images take part, and no tag file changes."""
     proj = project()
     tags = tagcheck.typed_tags(str(body.get("tags") or ""))
-    if not tags:
+    replace = body.get("action") == "replace"
+    find = tagcheck.typed_tags(str(body.get("find") or "")) if replace else []
+    if replace and len(find) != 1:
+        raise fail(400, "Type the one tag to find.")
+    if not tags and not replace:
         raise fail(400, "Type the tags to add, with a comma between them.")
     held = tagcheck.held_tags(proj)
+    if replace and tagcheck.same(find[0]) in {tagcheck.same(t) for t in held}:
+        raise fail(400, "That is the trigger word. Change it in the trigger word box instead.")
     ids = {int(i) for i in body.get("ids") or []}
     changed = touched = 0
     for image in proj.store.images():
         record = image.get("tagcheck") or {}
         if image["id"] not in ids or not record.get("check"):
             continue
-        if body.get("action") == "remove":
+        if replace:
+            record, had = tagcheck.replace_tag(dict(record), find[0], tags, held)
+            moved = [find[0]] if had else []
+        elif body.get("action") == "remove":
             record, moved = tagcheck.mass_remove(dict(record), tags)
         else:
             record, moved = tagcheck.mass_add(dict(record), tags, "you", held)
@@ -1245,7 +1295,29 @@ async def tags_mass(body: dict = Body(...)):
             changed += len(moved)
             touched += 1
     return {**await asyncio.to_thread(tags_payload), "mass_result": {"tags": tags, "changes": changed, "images": touched,
-                                                                      "action": "remove" if body.get("action") == "remove" else "add"}}
+                                                                      "find": find[0] if replace else "",
+                                                                      "action": "replace" if replace else "remove" if body.get("action") == "remove" else "add"}}
+
+
+@app.post("/api/tags/collapse")
+async def tags_collapse(body: dict = Body(...)):
+    """Collapse again: on the reviewed images listed, take out a general tag that a more specific tag now covers,
+    after the owner's edits. The same rule as the audit's collapse, once over each image; no tag file changes."""
+    proj = project()
+    pairs = multitag.collapse_pairs(multitag.config(load_settings()).get("collapse_list") or "")
+    held = tagcheck.held_tags(proj)
+    ids = {int(i) for i in body.get("ids") or []}
+    changed = touched = 0
+    for image in proj.store.images():
+        record = image.get("tagcheck") or {}
+        if image["id"] not in ids or not record.get("check"):
+            continue
+        record, dropped = multitag.collapse_again(record, pairs, held)
+        if dropped:
+            proj.store.update_image(image["id"], tagcheck=record)
+            changed += len(dropped)
+            touched += 1
+    return {**await asyncio.to_thread(tags_payload), "collapse_result": {"changes": changed, "images": touched}}
 
 
 @app.post("/api/tags/own")
@@ -1295,7 +1367,7 @@ async def tags_hybrid(body: dict = Body(default={})):
     system = str(body.get("system") or proj.store.settings().get("tag_system") or "")
     job = multitag.HybridJob(proj, settings, state.broadcaster.publish, image_base_url=state.base_url)
     try:
-        job.start(system, job.todo("all" if body.get("scope") == "all" else "new", system), again=bool(body.get("again")))
+        job.start(system, job.todo(body.get("scope") if body.get("scope") in ("all", "failed") else "new", system), again=bool(body.get("again")))
     except multitag.MultiTagError as exc:
         raise fail(409, str(exc)) from None
     state.hybrid_job = job

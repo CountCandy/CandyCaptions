@@ -23,7 +23,7 @@ from .client import ModelClient, ModelServerError, redact
 from .config import load_settings, model_settings, requests_at_once
 from .dataset import Project
 from .imaging import prepare_data_url
-from .recipes import SHEET_KEYS, RecipeError, get_recipe, named, ready, sheet_text, split_tags, two_step, user_text
+from .recipes import SHEET_KEYS, RecipeError, get_recipe, named, ready, sheet_text, split_tags, style_tags_in, styled, two_step, user_text
 from . import apples, checks, owntags, multitag, tagcheck, tagsystems, tagtests
 from .store import natural_key
 
@@ -126,7 +126,8 @@ def plan(project: Project, body: dict[str, Any]) -> dict[str, Any]:
         if (why := ready(recipe)):
             raise TrialError(why)
         # A dataset that writes the trigger word into its captions does so in a test too, so the test is of the real request.
-        arms.append(named(copy.deepcopy(recipe), tagcheck.caption_name(project)))
+        # The same goes for the style tags: an arm is told which tags are on the dataset's Styles list.
+        arms.append(styled(named(copy.deepcopy(recipe), tagcheck.caption_name(project)), tagcheck.style_names(project)))
     if not arms:
         raise TrialError("Tick at least one recipe to test.")
     if len({arm["id"] for arm in arms}) != len(arms):
@@ -365,6 +366,7 @@ class TrialJob:
                 self.in_flight.pop(order, None)
             finished[order] = {"image_id": image_id, "rel": image["rel"], "arm": arm["id"], "seed": seed,
                                "hints": with_hints, "tags": ", ".join(split_tags(tags)), "tags_from": tags_from, "note": note.strip(),
+                               "styles": style_tags_in(arm, tags),
                                "message": user_text(arm, tags, note, config.get("facts") or "", ((result.get("sheet") or {}).get("text") or "")),
                                **result}
             self.done += 1
@@ -472,7 +474,7 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
             "seed", "caption", "words", "seconds", "thought", "thinking", "error", "shown") if k in result} | {
             "partial": result.get("partial", ""), "request": result.get("request"), "message": result.get("message", ""),
             "sheet": {k: (result.get("sheet") or {}).get(k) for k in ("text", "seconds", "thinking", "error", "request")} if result.get("sheet") else None,
-            "flags": checks.check(result.get("caption") or "", banned, result.get("note") or "")})
+            "flags": checks.check(result.get("caption") or "", banned, result.get("note") or "", "", result.get("styles") or [])})
         cell = block["cells"][key][-1]
         cell["flag_line"] = checks.summary(cell["flags"]) if cell["flags"] else ""
     same_text = 0
@@ -496,7 +498,7 @@ def detail(trial: dict[str, Any], banned: list[str] | None = None) -> dict[str, 
                 "words_low": min((r["words"] for r in mine), default=0), "words_high": max((r["words"] for r in mine), default=0),
                 "seconds": round(sum(r["seconds"] for r in asked) / len(asked), 1) if asked else 0,
                 "thought": sum(1 for r in asked if r["thought"]),
-                "flagged": sum(1 for r in mine if checks.check(r["caption"], banned, r.get("note") or "")),
+                "flagged": sum(1 for r in mine if checks.check(r["caption"], banned, r.get("note") or "", "", r.get("styles") or [])),
             })
     return {"kind": "caption", "id": trial["id"], "label": trial["label"], "created": trial["created"], "state": trial["state"],
             "model": config.get("model"), "hints": config["hints"], "seeds": config["seeds"], "arms": arms,
@@ -539,7 +541,7 @@ def export_json(trial: dict[str, Any], banned: list[str] | None = None) -> dict[
         "results": [{k: r.get(k) for k in ("rel", "arm", "seed", "hints", "tags", "tags_from", "note", "message", "caption", "words",
                                             "seconds", "thought", "thinking", "error", "shown", "request")}
                     | ({"fact_sheet": {k: r["sheet"].get(k) for k in ("text", "seconds", "thinking", "error", "request")}} if r.get("sheet") else {})
-                    | {"flags": checks.check(r.get("caption") or "", banned, r.get("note") or "")}
+                    | {"flags": checks.check(r.get("caption") or "", banned, r.get("note") or "", "", r.get("styles") or [])}
                     for r in trial["results"]],
     }
 
@@ -616,7 +618,7 @@ def export_markdown(trial: dict[str, Any], banned: list[str] | None = None) -> s
             if r.get("sheet"):
                 lines += [f"<details><summary>Fact sheet (step 1, {r['sheet'].get('seconds')} s)</summary>", "", "```text",
                           r["sheet"].get("text") or f"(failed: {r['sheet'].get('error')})", "```", "", "</details>", ""]
-            flags = checks.check(r["caption"] or "", banned, r.get("note") or "")
+            flags = checks.check(r["caption"] or "", banned, r.get("note") or "", "", r.get("styles") or [])
             if flags:
                 lines += [f"Code checks: {checks.summary(flags)}", *[f"- \"{f['sentence']}\"" for f in flags], ""]
     return "\n".join(lines).rstrip() + "\n"

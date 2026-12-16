@@ -282,6 +282,25 @@ Above the list in Label Maker, after the tags are checked:
   common styles and their meanings; take out the lines a dataset cannot need. It is asked apart from your own
   tags, with its own prompt, and a style an image already has from the taggers is not added a second time.
 
+Three more tools sit in the same block:
+
+- **Find and replace.** Type the tag to find and what to put in its place (several tags with commas, or
+  nothing to only remove it), then **Replace on the images shown**. The whole tag has to match, so `hood` does
+  not touch `hood up`. The old tag shows under REMOVE "by you" and the new one in FROM MASS ADD.
+- **Collapse again.** After your edits, takes out a general tag that a more specific one now covers, such as
+  `hood` beside `hood up`. The dropped tags go to each image's "Collapsed" fold-out, where a click puts one
+  back, and a tag you put back is not collapsed a second time. The pairs with different words are listed under
+  "Thresholds for Hybrid B".
+- **Think while placing your own tags and the styles.** Its own switch. Off is faster and cannot run out of
+  thinking room on a long list.
+
+Both search boxes take **or** between alternatives: `hood or hood up` finds images (or tags) with either.
+
+Style tags reach the captions too: the step that writes a caption is told which of the image's tags are on the
+Styles list. It describes the style in its own words and works each style tag into that description, so the
+caption does not just repeat the tags. A caption that leaves one out is flagged ("a style tag is not named"). Style
+recipes are left alone, since their captions leave the style out on purpose.
+
 The first two land in each image's **FROM MASS ADD** row, marked "by you" or "by the model", and the styles in
 a **STYLES** row of their own. One click takes a tag off that image, and the model will not put it back there.
 Nothing is written to a tag file until you save. To try a list and its wording first, use **Taste Test, "Own
@@ -314,6 +333,16 @@ and plays an ocarina." It is given to the model as true with that image's tag ch
 biggest single gain in every test. The **dataset hint** is a hint for every image: what is true of all of them,
 such as who the character is. It is in Pantry, Label Maker (Tags) and Candy Factory (Run), one setting shown in
 three places. It helps most for a character or concept dataset. Changing a hint or the dataset hint marks that image's tag check and caption out of date; nothing is redone by itself.
+
+In Pantry, each hint box has **quick picks** under it for the standard things: framing (portrait, upper body,
+cowboy shot...), perspective, how many characters, arms and hands, breasts size, gaze direction, time and
+location, and style. A click writes the tag into the hint and a second click takes it out. Hover over a button
+for a second to see what the tag means, with an example image if you have added one.
+
+The categories are yours to change in **Recipe Box, "Quick picks for hints"**: rename, reorder, add or delete
+categories and tags, say which picks replace each other, rewrite a description, and add your own example image
+for any tag. The app comes with a description for each of its own tags and no images, since the pictures on
+Danbooru belong to their artists. Your images stay on your computer, in the app's data folder.
 
 **What makes a good hint.** One to three short phrases. Skip what the model sees anyway (hair color, plain
 clothing, a standard pose) and spend the words on what vision models reliably get wrong:
@@ -487,6 +516,7 @@ src/candycaption/
 ├── capstep.py      the caption step: one request with the image, its tags, the dataset hint and its hint
 ├── trials.py       Taste Test: tests run side by side, the one-change warning, and their export
 ├── apples.py       Bad Apples, the caption check: Candy Factory's step 7 and Taste Test's comparison
+├── hintpicks.py    The quick picks under the hint boxes: categories, descriptions, your example images
 ├── owntags.py      Label Maker's mass stage: the model places your own tags and the styles; its test in Taste Test
 ├── tagbook.py      The Danbooru tag list behind "add a tag by hand"
 ├── crosscheck.py   Bad Apples' method A: a caption against its tags, in code

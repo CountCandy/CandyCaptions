@@ -468,6 +468,31 @@ def named(recipe: dict[str, Any], name: str) -> dict[str, Any]:
     return {**recipe, "character_name": name.strip()} if name.strip() else recipe
 
 
+# The style tags (owner, 14 December). The Styles list places style tags on the images, but a caption took its style
+# from the fact sheet alone, and the style tags sat unmarked among the other tags, so no caption carried them. The
+# caption step is now told which of an image's tags are style tags. A caption is free prose, so it is not to repeat
+# the tags as a list: it describes the style itself and works each tag's words into that description. Never for a
+# Style recipe, whose captions leave the style out on purpose.
+STYLE_LINE = ("Style tags for this image: {styles}. These are settled for this image. Describe the style and medium in your "
+              "own words first, as the fact sheet and the image show it: the medium, the line work, the shading and how "
+              "color is handled. Work each style tag into that description where it fits, in the tag's own words written "
+              "as ordinary words, with brackets dropped. Do not simply list the tags, and do not describe the style in a "
+              "way that contradicts them.")
+
+
+def styled(recipe: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """The recipe with the dataset's style tag names (the Styles list), or as it was for a Style recipe or no list."""
+    if not names or recipe.get("kind") == "style" or recipe.get("step", "caption") != "caption":
+        return recipe
+    return {**recipe, "style_names": list(names)}
+
+
+def style_tags_in(recipe: dict[str, Any], tags: str) -> list[str]:
+    """Which of these tags are style tags the caption is to name: those on the dataset's Styles list."""
+    wanted = {" ".join(name.lower().replace("_", " ").split()) for name in recipe.get("style_names") or []}
+    return [tag for tag in split_tags(tags) if " ".join(tag.lower().replace("_", " ").split()) in wanted]
+
+
 def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str = "", sheet: str = "") -> str:
     """The message of the caption request: the request (a tag check has none), then the fact sheet (a two-step
     recipe), the tags, the dataset's known facts and the image's hint, each when there is one."""
@@ -481,6 +506,9 @@ def user_text(recipe: dict[str, Any], tags: str = "", note: str = "", facts: str
         parts.append(recipe["facts_line"].replace("{facts}", tidy(facts)))
     if note.strip() and recipe.get("note_line"):
         parts.append(recipe["note_line"].replace("{note}", " ".join(note.split())))
+    styles = style_tags_in(recipe, tags)
+    if styles:
+        parts.append(STYLE_LINE.replace("{styles}", ", ".join(styles)))
     if recipe.get("character_name") and recipe.get("step", "caption") == "caption":
         parts.append(NAME_LINE.replace("{name}", recipe["character_name"]))
     return "\n\n".join(parts)
